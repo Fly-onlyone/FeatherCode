@@ -965,6 +965,34 @@ async fn test_a_launch_that_fails_takes_the_worktree_back(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn test_a_window_that_closes_leaves_no_worktree(cx: &mut TestAppContext) {
+    let shown = project_folder(true);
+    let app = shown.path().join("app");
+    let (_, workspace, mut cx) = open_project(&app, cx).await;
+    let cx = &mut cx;
+    use_session_tabs(cx);
+    let before = git(&app, &["worktree", "list"]);
+
+    let project = workspace.update(cx, |workspace, cx| load_project(workspace, cx));
+    let project = project.await.unwrap();
+    let started = cx.update(|window, cx| {
+        let started = start_session(
+            workspace.downgrade(),
+            project,
+            request(SessionAgent::Agent(Agent::Stub)),
+            Cancellation::default(),
+            window,
+            cx,
+        );
+        window.remove_window();
+        started
+    });
+    assert!(started.await.is_err());
+    assert_eq!(git(&app, &["worktree", "list"]), before);
+    assert_eq!(git(&app, &["branch", "--list", "feather/*"]), "");
+}
+
+#[gpui::test]
 async fn test_a_script_learns_why_nothing_was_started(cx: &mut TestAppContext) {
     let shown = project_folder(false);
     let app = shown.path().join("app");

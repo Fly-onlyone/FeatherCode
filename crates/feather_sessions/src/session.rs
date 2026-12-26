@@ -19,7 +19,9 @@ use git_ui_core::{
     feather_session_worktree::open_session_worktrees,
     worktree_service::classify_worktrees,
 };
-use gpui::{App, AsyncWindowContext, Entity, Global, SharedString, Task, WeakEntity, Window};
+use gpui::{
+    App, AsyncApp, AsyncWindowContext, Entity, Global, SharedString, Task, WeakEntity, Window,
+};
 use notifications::status_toast::StatusToast;
 use project::{git_store::Repository, project_settings::ProjectSettings};
 use settings::Settings as _;
@@ -267,7 +269,7 @@ pub fn start_session(
 
         // The project was opened at the real folder, without links and short names on the way, and
         // the session is looked up there.
-        let fs = cx.update(|_, cx| <dyn Fs>::global(cx))?;
+        let fs = AsyncApp::update(cx, |cx| <dyn Fs>::global(cx));
         let mut worktree_paths = Vec::new();
         for created in &created {
             let path = fs.canonicalize(&created.path).await;
@@ -294,7 +296,7 @@ pub fn start_session(
                 .collect(),
         };
         // Without the record the worktree would be there and nobody would know it is a session.
-        let saved = cx.update(|_, cx| save_session(&record, cx))?;
+        let saved = AsyncApp::update(cx, |cx| save_session(&record, cx));
         saved
             .await
             .context("The session was created and could not be saved.")?;
@@ -305,9 +307,10 @@ pub fn start_session(
             .context("The session has no worktree.")?;
         let start = conversation_start(&request, title.into());
         let started = start_in_worktree(&session_workspace, start, folder.clone(), cx).await;
+        let is_window_open = cx.update(|_, _| ()).is_ok();
         let conversation = match started {
             Ok(conversation) => conversation,
-            Err(error) if request.is_from_outside => {
+            Err(error) if request.is_from_outside || !is_window_open => {
                 return Err(
                     take_back(&sources, created, &record, session_workspace, error, cx).await,
                 );
@@ -317,7 +320,7 @@ pub fn start_session(
             }
         };
         record.conversation = Some(serde_json::to_string(&conversation)?);
-        cx.update(|_, cx| save_session(&record, cx))?.await?;
+        AsyncApp::update(cx, |cx| save_session(&record, cx)).await?;
         Ok(StartedSession {
             conversation,
             workspace: session_workspace,
@@ -367,10 +370,11 @@ async fn take_back(
 ) -> anyhow::Error {
     let mut record = record.clone();
     while let Some(repository) = record.repositories.first().cloned() {
-        let forgotten = cx.update(|_, cx| forget_worktree(&record, &repository.worktree_path, cx));
-        if let Some(forgotten) = forgotten.log_err() {
-            forgotten.await.log_err();
-        }
+        AsyncApp::update(cx, |cx| {
+            forget_worktree(&record, &repository.worktree_path, cx)
+        })
+        .await
+        .log_err();
         record.repositories.remove(0);
     }
     // The project holds files of its folder as long as it is open.
@@ -381,7 +385,8 @@ async fn take_back(
             });
         }
     })
-    .log_err();
+    // A closed window has let go of it already.
+    .ok();
     drop(workspace);
     discard(sources, created, error, cx).await
 }
@@ -410,9 +415,10 @@ async fn create_worktrees(
     sources: &[Source],
     request: &NewSession,
     cancellation: &Cancellation,
-    cx: &mut AsyncWindowContext,
+    // Not the window: it can close meanwhile, and what was created is known only here.
+    cx: &mut AsyncApp,
 ) -> Result<Vec<CreatedWorktree>> {
-    let paths = cx.update(|_, cx| worktree_paths(sources, &request.branch, cx))??;
+    let paths = cx.update(|cx| worktree_paths(sources, &request.branch, cx))?;
     let mut created = Vec::new();
     for (source, path) in sources.iter().zip(paths) {
         let worktree = WorktreeRequest {
@@ -428,7 +434,7 @@ async fn create_worktrees(
         };
         let cancellation = cancellation.clone();
         let result = cx
-            .update(|_, cx| {
+            .update(|cx| {
                 with_git(
                     &source.repository,
                     "create_session_worktree",
@@ -437,7 +443,7 @@ async fn create_worktrees(
                     },
                     cx,
                 )
-            })?
+            })
             .await;
         match result {
             Ok(worktree) => created.push(worktree),
@@ -465,10 +471,10 @@ async fn discard(
     sources: &[Source],
     created: Vec<CreatedWorktree>,
     mut error: anyhow::Error,
-    cx: &mut AsyncWindowContext,
+    cx: &mut AsyncApp,
 ) -> anyhow::Error {
     for (source, worktree) in sources.iter().zip(created) {
-        let discarded = cx.update(|_, cx| {
+        let discarded = cx.update(|cx| {
             with_git(
                 &source.repository,
                 "discard_session_worktree",
@@ -476,11 +482,7 @@ async fn discard(
                 cx,
             )
         });
-        let result = match discarded {
-            Ok(discarded) => discarded.await,
-            Err(closed) => Err(closed),
-        };
-        if let Err(leftover) = result {
+        if let Err(leftover) = discarded.await {
             error = anyhow!("{error:#}\n{leftover:#}");
         }
     }
