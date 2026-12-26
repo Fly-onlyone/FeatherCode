@@ -10,14 +10,17 @@ use agent_ui::{
 use editor::SplittableEditor;
 use feather_terminal_agents::{ReportedState, TerminalAgentOptions};
 use gpui::{
-    AppContext as _, BorrowAppContext as _, Entity, Focusable as _, TestAppContext,
+    AppContext as _, BorrowAppContext as _, Entity, Focusable as _, Task, TestAppContext,
     VisualTestContext,
 };
 use project::Project;
 use settings::{AgentSessionPresetContent, SettingsStore};
 use tempfile::TempDir;
 use util::command::new_command;
-use workspace::{Item as _, MultiWorkspace, PathList, SessionTabs, Workspace};
+use workspace::{
+    Item as _, MultiWorkspace, PathList, SessionTabs, Workspace,
+    feather_hidden_windows::{self, HiddenWindowHooks},
+};
 use zed_actions::feather_sessions::NewSessionInWorktree;
 
 use crate::{
@@ -881,6 +884,43 @@ async fn test_a_script_starts_a_session_in_a_new_worktree(cx: &mut TestAppContex
         "The branch “task/login” exists already."
     );
     assert_eq!(git(&folder, &["worktree", "list"]), worktrees);
+}
+
+#[gpui::test]
+async fn test_a_script_starts_nothing_where_the_user_would_not_see_it(cx: &mut TestAppContext) {
+    let shown = project_folder(true);
+    let other = project_folder(true);
+    let app = shown.path().join("app");
+    let (multi_workspace, _, mut cx) = open_project(&app, cx).await;
+    let cx = &mut cx;
+    use_session_tabs(cx);
+    install_agent(&shown.path().join("tools"), cx);
+    cx.update(|window, cx| {
+        feather_hidden_windows::init(
+            HiddenWindowHooks {
+                may_close: |_, _| Task::ready(true),
+                keep_alive: |_, _| Task::ready(true),
+                show: |_, _| panic!("a script shows no window"),
+                may_restart: |_| Task::ready(true),
+                before_restart: |_| Task::ready(()),
+            },
+            cx,
+        );
+        let window = window.window_handle().downcast::<MultiWorkspace>().unwrap();
+        feather_hidden_windows::mark_hidden(window, cx);
+    });
+
+    for (folder, reason) in [
+        (app.clone(), "a window that was closed"),
+        (other.path().join("app"), "Feather has no window open"),
+    ] {
+        let error = start_outside(outside_start(&folder), &multi_workspace, None, cx).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error:#}");
+    }
+    assert!(terminal_ids(&multi_workspace, cx).is_empty());
+    multi_workspace.read_with(cx, |multi_workspace, _| {
+        assert_eq!(multi_workspace.workspaces().count(), 1);
+    });
 }
 
 #[gpui::test]

@@ -115,7 +115,7 @@ async fn window_for(
     cx: &mut AsyncApp,
 ) -> Result<WindowHandle<MultiWorkspace>> {
     for _ in 0..WINDOW_CHECKS {
-        if let Some(window) = cx.update(|cx| find_window(project, cx)) {
+        if let Some(window) = cx.update(|cx| find_window(project, cx))? {
             return Ok(window);
         }
         cx.background_executor().timer(CHECK_INTERVAL).await;
@@ -123,9 +123,11 @@ async fn window_for(
     bail!("Feather has no window open.")
 }
 
-/// The window that has the project, or else the one that the user works in.
-fn find_window(project: &SessionProject, cx: &App) -> Option<WindowHandle<MultiWorkspace>> {
+/// The window that has the project, or else the one that the user works in. A window that the user
+/// closed while its agents work is not shown again for this: Windows would give it the focus.
+fn find_window(project: &SessionProject, cx: &App) -> Result<Option<WindowHandle<MultiWorkspace>>> {
     let windows = main_windows(cx);
+    let visible = visible_workspace_windows(cx);
     let with_project = windows.iter().copied().find(|window| {
         window.read(cx).is_ok_and(|multi_workspace| {
             multi_workspace
@@ -133,17 +135,27 @@ fn find_window(project: &SessionProject, cx: &App) -> Option<WindowHandle<MultiW
                 .is_some()
         })
     });
-    let visible = visible_workspace_windows(cx);
-    with_project
-        .or_else(|| active_main_window(cx))
+    if let Some(window) = with_project {
+        ensure!(
+            visible.contains(&window),
+            "This project is in a window that was closed while its agents work. Open the project \
+             in Feather and try again."
+        );
+        return Ok(Some(window));
+    }
+    ensure!(
+        !visible.is_empty() || windows.is_empty(),
+        "Feather has no window open, only agents that still work. Open a project and try again."
+    );
+    let last_used = active_main_window(cx)
+        .filter(|window| visible.contains(window))
         .or_else(|| {
             cx.window_stack()?
                 .into_iter()
                 .filter_map(|window| window.downcast::<MultiWorkspace>())
                 .find(|window| visible.contains(window))
-        })
-        .or_else(|| visible.first().copied())
-        .or_else(|| windows.first().copied())
+        });
+    Ok(last_used.or_else(|| visible.first().copied()))
 }
 
 async fn start_in_window(
