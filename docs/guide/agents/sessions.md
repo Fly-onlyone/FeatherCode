@@ -144,7 +144,8 @@ When the agent has taken the prompt, the command prints one line of JSON:
 | 2 | An option is wrong. |
 | 3 | The session is there, and its agent was not ready after a minute. The JSON says `"prompt":"waiting"`. Look at the tab: the agent can be asking something. The prompt is sent as soon as it is ready. |
 
-* **Trust:** nothing is trusted for you. Claude Code asks in the tab whether you trust the folder, and the prompt waits for your answer. Feather asks when you go to the tab.
+* **Trust:** Feather trusts nothing for you, and asks when you go to the tab. The agent **starts before that**: Claude Code asks by itself in a folder that it does not know, and the prompt waits for your answer. In a folder that Claude Code trusts already, it gets the prompt at once.
+* **A window you closed:** when the project is in a window that is closed while its agents work, nothing is started, because you would not see it. Open the project first.
 * **After a restart of Feather** the session goes on, without the folders of `--add-dir`.
 * A link, such as one on a web page, cannot start a session. Only a program on your computer can.
 
