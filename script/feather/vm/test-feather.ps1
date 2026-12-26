@@ -80,7 +80,7 @@
 #        or hidden, a second start, notifications, continued sessions with and
 #        without a job, Tab in the dialogs, the tray's settings and the zoom; its
 #        zoom steps are for -Screen 1024x768.
-#   T54  limit 22: a script starts sessions of the made-up claude with
+#   T54  limit 26: a script starts sessions of the made-up claude with
 #        "feathercode --new-session": behind the tab in use, in new worktrees, in a
 #        folder that nobody trusted, and each error with its exit code.
 #   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a

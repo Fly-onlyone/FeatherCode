@@ -8624,7 +8624,7 @@ function Invoke-ScriptSessionGroup {
     $tasks = "C:\vmtest\more tasks"
     $keymap = "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
     $script:director = $null
-    Start-PackageGroup -Minutes 22
+    Start-PackageGroup -Minutes 26
 
     # The director types in its session while the script starts another one.
     $typeDraft = { Show-GuestWindow -ProcessName $app.Process | Out-Null; Send-Text "draft" }
@@ -8734,6 +8734,8 @@ $global:LASTEXITCODE = 0
                 @{ Arguments = "--new-session `"$other`" --agent nobody"; Exit = 1; Says = 'There is no agent' },
                 @{ Arguments = "--new-session `"$other`" --agent gemini --prompt Go"; Exit = 1; Says = 'cannot take a prompt' },
                 @{ Arguments = "--new-session `"$plain`" --worktree"; Exit = 1; Says = 'needs a Git repository with a commit' },
+                # The made-up claude is a batch file here, and cmd would run what follows the "&".
+                @{ Arguments = "--new-session `"$other`" --worktree --name `"x&calc`""; Exit = 1; Says = 'is a batch file' },
                 @{ Arguments = "--new-session `"$other`" --worktree=task/vm"; Exit = 1; Says = 'exists already\.' },
                 @{ Arguments = "--new-session `"$other`" --nothing"; Exit = 2; Says = '--nothing' },
                 @{ Arguments = "--prompt Go"; Exit = 2; Says = '--new-session' })) {
@@ -8758,6 +8760,41 @@ $global:LASTEXITCODE = 0
         Set-Checks @(
             (New-Check "exit code 0 and the prompt sent" ($run.Exit -eq 0 -and $run.Session.prompt -eq 'sent') "$($run.Exit): $($run.Output) $($run.Problem)"),
             (New-Check "the same text" ($got -ceq $prompt) $got))
+    }
+
+    Invoke-Step -Id "T54.8" -Title "A name with the marks that end a text in PowerShell" -Expect "claude.exe gets it as it is, and nothing in it runs" -LimitSec 90 {
+        Skip-ClaudeLines
+        $quote = [string][char]0x2019
+        $name = "#1 x$quote; notepad; ${quote}y"
+        $run = Invoke-SessionCommand "--new-session `"$other`" --name `"$name`" --prompt -" "work 2"
+        $start = Wait-ClaudeLine ' start arguments=' 5 "the start of the new session"
+        $ran = Test-GuestProcess "notepad"
+        Set-Checks @(
+            (New-Check "exit code 0 and the prompt sent" ($run.Exit -eq 0 -and $run.Session.prompt -eq 'sent') "$($run.Exit): $($run.Output) $($run.Problem)"),
+            (New-Check "the name in the JSON" ($run.Session.name -ceq $name) "$($run.Session.name)"),
+            (New-Check "the name at the program, with the settings after it" ($start -clike "*--name $name --settings *") $start),
+            (New-Check "nothing of it runs" (-not $ran) "notepad runs: $ran"))
+    }
+
+    Invoke-Step -Id "T54.9" -Title "The project is in a window that was closed while its agent works" -Expect "nothing starts, the reason is said, and no window appears" -LimitSec 120 {
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Send-Text "work 60"
+        Send-Keys "enter"
+        [void](Wait-ClaudeLine " pid=$($script:director) read work 60" 15 "the director at work")
+        Skip-ClaudeLines
+        Send-Keys "alt+f4"
+        $hidden = Wait-Step "the window is closed" 15 { @(Get-AppWindows).Count -eq 0 }
+        $there = Invoke-SessionCommand "--new-session `"$project`" --prompt `"Go on`""
+        $elsewhere = Invoke-SessionCommand "--new-session `"$plain`" --prompt `"Go on`""
+        Add-Picture "script-session-no-window"
+        $started = @(Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' })
+        Set-Checks @(
+            (New-Check "the window is gone and Feather runs" ($hidden -and (Test-GuestProcess $app.Process)) "$hidden"),
+            (New-Check "exit code 1 for its project" ($there.Exit -eq 1 -and $there.Problem -match 'closed while its agents work') "$($there.Exit): $($there.Problem)"),
+            (New-Check "exit code 1 for another one" ($elsewhere.Exit -eq 1 -and $elsewhere.Problem -match 'Feather has no window open') "$($elsewhere.Exit): $($elsewhere.Problem)"),
+            (New-Check "no agent started" ($started.Count -eq 0) ($started -join "`n")),
+            (New-Check "still no window" (@(Get-AppWindows).Count -eq 0) "$(@(Get-AppWindows) -join ', ')")) `
+            -Look "the desktop without a window of Feather"
     }
 
     Invoke-Step -Id "T54.5" -Title "A folder that nobody has trusted" -Expect "the script learns that the prompt waits; no question over the director's tab; Feather asks in the tab, and the prompt is sent after the answer to claude" -LimitSec 330 {
