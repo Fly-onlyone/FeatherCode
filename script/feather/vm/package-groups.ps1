@@ -8801,12 +8801,31 @@ $global:LASTEXITCODE = 0
             -Look "the director's tab without a question; then the question of Feather over the tab 'Vm trust'; then the session at work"
     }
 
-    Invoke-Step -Id "T54.6" -Title "Feather does not run" -Expect "a message, exit code 1, and Feather is not started" -LimitSec 90 {
+    Invoke-Step -Id "T54.6" -Title "Only the welcome screen is open" -Expect "the session opens in that window" -LimitSec 150 {
+        $script:stepProject = ""
+        Stop-App
+        $script:openProject = ""
+        Set-GuestSettings
+        [void](Invoke-GuestCode -Code "`$env:Path = '$($script:claudeFolder);$($script:guestGit);' + `$env:Path; `$env:ZED_EXPERIMENTAL_A11Y = '1'; Start-Process '$($app.Target)\feathercode.exe'")
+        [void](Wait-Step "the window of Feather" 40 { @(Get-AppWindows).Count })
+        Wait-Settled "the welcome screen" 3
+        Add-Picture "script-session-welcome"
+        Skip-ClaudeLines
+        $run = Invoke-SessionCommand "--new-session `"$other`" --name `"Vm welcome`" --prompt -" "work 2"
+        Wait-Settled "the tab of the session" 2
+        Add-Picture "script-session-from-welcome"
+        Set-Checks @(
+            (New-Check "exit code 0 and the prompt sent" ($run.Exit -eq 0 -and $run.Session.prompt -eq 'sent') "$($run.Exit): $($run.Output) $($run.Problem)"),
+            (New-Check "one window" (@(Get-AppWindows).Count -eq 1) "$(@(Get-AppWindows) -join ', ')")) `
+            -Look "the welcome screen; then the session 'Vm welcome' in the same window"
+    }
+
+    Invoke-Step -Id "T54.7" -Title "Feather does not run" -Expect "a message, exit code 1, and Feather is not started" -LimitSec 90 {
         $script:stepProject = ""
         Stop-App
         $script:openProject = ""
         $run = Invoke-SessionCommand "--new-session `"$other`" --prompt Go"
-        Hold-For 4 -Reason "T54.6: a Feather that was started would have a process by now"
+        Hold-For 4 -Reason "T54.7: a Feather that was started would have a process by now"
         $runs = Test-GuestProcess $app.Process
         Set-Checks @(
             (New-Check "exit code 1 and the reason" ($run.Exit -eq 1 -and $run.Problem -match 'Feather is not running\.') "$($run.Exit): $($run.Problem)"),
