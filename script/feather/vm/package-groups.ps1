@@ -8807,6 +8807,8 @@ $global:LASTEXITCODE = 0
         $script:stepProject = ""
         Stop-App
         $script:openProject = ""
+        # Still there when the step before stopped half way.
+        Remove-GuestFile "$($script:claudeFolder)\trust.txt"
         Set-GuestSettings
         [void](Invoke-GuestCode -Code "`$env:Path = '$($script:claudeFolder);$($script:guestGit);' + `$env:Path; `$env:ZED_EXPERIMENTAL_A11Y = '1'; Start-Process '$($app.Target)\feathercode.exe'")
         [void](Wait-Step "the window of Feather" 40 { @(Get-AppWindows).Count })
