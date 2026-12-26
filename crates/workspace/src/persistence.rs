@@ -7404,12 +7404,13 @@ mod tests {
         )
         .await;
 
+        // Feather: with an editor, because worktrees without a trace of the user are not listed.
         db.save_workspace(SerializedWorkspace {
             identity_paths: Some(PathList::new(&[path!("/repo/.delta/clones/a/repo.git")])),
             ..workspace_with(
                 1,
                 &[Path::new(path!("/repo/.delta/worktrees/a/repo"))],
-                empty_pane_group(),
+                pane_with_items(&[10]),
                 None,
             )
         })
@@ -7419,7 +7420,7 @@ mod tests {
             ..workspace_with(
                 2,
                 &[Path::new(path!("/repo/.delta/worktrees/b/repo"))],
-                empty_pane_group(),
+                pane_with_items(&[20]),
                 None,
             )
         })
