@@ -5,7 +5,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use agent_ui::{Agent, AgentPanel, NewExternalAgentThread, SessionConversation, ThreadId};
+use agent_ui::{
+    Agent, AgentPanel, NewExternalAgentThread, SessionConversation, SessionTerminal, ThreadId,
+};
 use anyhow::{Context as _, Result, anyhow, ensure};
 use collections::HashSet;
 use feather_terminal_agents::{TerminalAgent, TerminalAgentOptions};
@@ -68,13 +70,25 @@ pub enum ProjectInfo {
 
 pub struct NewSession {
     pub task: String,
+    /// `None` names the session after its task.
+    pub title: Option<String>,
     pub agent: SessionAgent,
-    /// What a preset chooses for the agent.
+    /// What a preset or a command chooses for the agent.
     pub options: TerminalAgentOptions,
     pub branch: String,
     pub base: Option<String>,
     pub take_changes: bool,
     pub copy_files: bool,
+    /// See `ConversationStart`.
+    pub is_from_outside: bool,
+}
+
+/// A session that runs.
+pub struct StartedSession {
+    pub conversation: SessionConversation,
+    /// The workspace of its project.
+    pub workspace: Entity<Workspace>,
+    pub folder: PathBuf,
 }
 
 /// Runs an operation on a repository after the Git commands that it already waits for.
@@ -209,25 +223,32 @@ pub fn start_session(
     cancellation: Cancellation,
     window: &mut Window,
     cx: &mut App,
-) -> Task<Result<()>> {
+) -> Task<Result<StartedSession>> {
     window.spawn(cx, async move |cx| {
         let has_agent_panel = workspace.read_with(cx, |workspace, cx| {
             workspace.panel::<AgentPanel>(cx).is_some()
         })?;
         ensure!(has_agent_panel, NO_AGENT_PANEL);
-        let title = title_for_task(&request.task);
+        let title = request
+            .title
+            .clone()
+            .unwrap_or_else(|| title_for_task(&request.task));
         let (sources, other_folders) = match project {
             ProjectInfo::WithoutWorktree(_) => {
                 cancellation.check()?;
                 let workspace = workspace.upgrade().context("The project was closed.")?;
-                cx.update(|window, cx| {
+                return cx.update(|window, cx| {
+                    let folder = first_folder(&workspace, cx)?;
                     let start = conversation_start(&request, title.into());
-                    let session = start_conversation(&workspace, start, None, window, cx)?;
+                    let conversation = start_conversation(&workspace, start, None, window, cx)?;
                     let project = workspace.read(cx).project().clone();
-                    remember_start(session, &project, cx);
-                    anyhow::Ok(())
-                })??;
-                return Ok(());
+                    remember_start(conversation, &project, cx);
+                    anyhow::Ok(StartedSession {
+                        conversation,
+                        workspace,
+                        folder,
+                    })
+                })?;
             }
             ProjectInfo::Repositories {
                 sources,
@@ -276,7 +297,10 @@ pub fn start_session(
             .await
             .context("The session was created and could not be saved.")?;
 
-        let folder = created.first().map(|created| created.path.clone());
+        let folder = created
+            .first()
+            .map(|created| created.path.clone())
+            .context("The session has no worktree.")?;
         let conversation = cx
             .update(|window, cx| {
                 // Without tabs only the panel of its own project shows the session.
@@ -288,12 +312,26 @@ pub fn start_session(
                     });
                 }
                 let start = conversation_start(&request, title.into());
-                start_conversation(&session_workspace, start, folder, window, cx)
+                start_conversation(&session_workspace, start, Some(folder.clone()), window, cx)
             })?
             .context("The worktree is ready, and the agent did not start.")?;
         record.conversation = Some(serde_json::to_string(&conversation)?);
-        cx.update(|_, cx| save_session(&record, cx))?.await
+        cx.update(|_, cx| save_session(&record, cx))?.await?;
+        Ok(StartedSession {
+            conversation,
+            workspace: session_workspace,
+            folder,
+        })
     })
+}
+
+pub fn first_folder(workspace: &Entity<Workspace>, cx: &App) -> Result<PathBuf> {
+    workspace
+        .read(cx)
+        .root_paths(cx)
+        .first()
+        .map(|path| path.to_path_buf())
+        .context("Open a folder first. An agent works in one.")
 }
 
 fn conversation_start(request: &NewSession, title: SharedString) -> ConversationStart {
@@ -303,6 +341,7 @@ fn conversation_start(request: &NewSession, title: SharedString) -> Conversation
         title: Some(title),
         text: Some(request.task.clone()),
         sends_text: true,
+        is_from_outside: request.is_from_outside,
     }
 }
 
@@ -390,7 +429,7 @@ async fn discard(
 /// How the conversation of a session starts.
 pub struct ConversationStart {
     pub agent: SessionAgent,
-    /// What a preset chooses.
+    /// What a preset or a command chooses.
     pub options: TerminalAgentOptions,
     /// `None` lets the agent or the first message name the session.
     pub title: Option<SharedString>,
@@ -398,6 +437,9 @@ pub struct ConversationStart {
     /// Whether an agent in the chat begins with the text. A terminal gets it into its input in any
     /// case.
     pub sends_text: bool,
+    /// Another program starts the session, while the user can be typing somewhere else. It opens
+    /// behind the tab on the screen, and an agent in a terminal begins with the text as well.
+    pub is_from_outside: bool,
 }
 
 /// Starts an agent in the project of the workspace. An empty chat with the same agent is used
@@ -413,19 +455,16 @@ pub fn start_conversation(
         .read(cx)
         .panel::<AgentPanel>(cx)
         .context(NO_AGENT_PANEL)?;
-    let folder = folder
-        .or_else(|| {
-            workspace
-                .read(cx)
-                .root_paths(cx)
-                .first()
-                .map(|path| path.to_path_buf())
-        })
-        .context("Open a folder first. An agent works in one.")?;
-    // The panel is asked for its tab after this, when the session is in it.
-    workspace.update(cx, |workspace, cx| {
-        workspace.focus_panel::<AgentPanel>(window, cx);
-    });
+    let folder = match folder {
+        Some(folder) => folder,
+        None => first_folder(workspace, cx)?,
+    };
+    if !start.is_from_outside {
+        // The panel is asked for its tab after this, when the session is in it.
+        workspace.update(cx, |workspace, cx| {
+            workspace.focus_panel::<AgentPanel>(window, cx);
+        });
+    }
 
     let ConversationStart {
         agent,
@@ -433,6 +472,7 @@ pub fn start_conversation(
         title,
         text,
         sends_text,
+        is_from_outside,
     } = start;
     let terminal_agent = match agent {
         SessionAgent::Agent(agent) => {
@@ -457,12 +497,16 @@ pub fn start_conversation(
     };
     panel.update(cx, |panel, cx| {
         panel.start_session_terminal(
-            terminal_agent,
-            options,
-            // Without a title and a text the terminal names itself, and nothing is put into it.
-            title.unwrap_or_default(),
-            text.unwrap_or_default(),
-            folder,
+            SessionTerminal {
+                agent: terminal_agent,
+                options,
+                // Without a title and a text the terminal names itself, and nothing is put into it.
+                title: title.unwrap_or_default(),
+                task: text.unwrap_or_default(),
+                sends_task: is_from_outside,
+                working_directory: folder,
+                focus: !is_from_outside,
+            },
             window,
             cx,
         )

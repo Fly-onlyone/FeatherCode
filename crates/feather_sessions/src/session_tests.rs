@@ -4,11 +4,11 @@ use std::{path::Path, time::Duration};
 
 use agent_ui::{
     Agent, AgentPanel, AgentSessionTab, LineCounts, SessionConversation, SessionProject,
-    SessionStore, terminal_thread_metadata_store::TerminalThreadMetadataStore,
+    SessionStore, TerminalId, terminal_thread_metadata_store::TerminalThreadMetadataStore,
     thread_metadata_store::ThreadMetadataStore,
 };
 use editor::SplittableEditor;
-use feather_terminal_agents::TerminalAgentOptions;
+use feather_terminal_agents::{ReportedState, TerminalAgentOptions};
 use gpui::{
     AppContext as _, BorrowAppContext as _, Entity, Focusable as _, TestAppContext,
     VisualTestContext,
@@ -23,6 +23,7 @@ use zed_actions::feather_sessions::NewSessionInWorktree;
 use crate::{
     new_session::{last_choice, remember_choice, start_session_now},
     new_session_modal::NewSessionModal,
+    outside_start::{OutsideSession, OutsideStart, PromptState, start_from_outside},
     presets::{StartChoice, apply_options, refused_message},
     session::{
         NewSession, ProjectInfo, SessionAgent, conversation_of, is_cancellation, load_project,
@@ -118,12 +119,14 @@ async fn wait_for_git(workspace: &Entity<Workspace>, cx: &mut VisualTestContext)
 fn request(agent: SessionAgent) -> NewSession {
     NewSession {
         task: "Fix the login bug".into(),
+        title: None,
         agent,
         options: TerminalAgentOptions::default(),
         branch: "feather/fix-the-login-bug".into(),
         base: None,
         take_changes: false,
         copy_files: true,
+        is_from_outside: false,
     }
 }
 
@@ -138,7 +141,7 @@ async fn start(
     let workspace = workspace.downgrade();
     let session = cx
         .update(|window, cx| start_session(workspace, project, request, cancellation, window, cx));
-    session.await
+    session.await.map(|_| ())
 }
 
 #[gpui::test]
@@ -670,4 +673,238 @@ async fn test_a_folder_without_git_has_no_button_for_a_review(cx: &mut TestAppCo
     let cx = &mut cx;
     let _shown = show_header(&workspace, cx).await;
     assert!(cx.debug_bounds("review-session").is_none());
+}
+
+/// Puts a made-up agent into the search path that terminals get.
+fn install_agent(folder: &Path, cx: &mut VisualTestContext) {
+    let name = if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    };
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::write(folder.join(name), "").unwrap();
+    let folder = folder.to_str().unwrap().to_string();
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.terminal.get_or_insert_default().project.env =
+                    Some([("PATH".to_string(), folder)].into_iter().collect());
+            });
+        });
+    });
+}
+
+fn outside_start(folder: &Path) -> OutsideStart {
+    OutsideStart {
+        folder: folder.to_path_buf(),
+        agent: "claude".into(),
+        options: TerminalAgentOptions {
+            name: Some("Fix the login".into()),
+            ..TerminalAgentOptions::default()
+        },
+        prompt: Some("Look at the login first.".into()),
+        in_new_worktree: false,
+        branch: None,
+    }
+}
+
+/// Runs the start until its session is there, and then reports for its agent what `reported` says.
+fn start_outside(
+    request: OutsideStart,
+    multi_workspace: &Entity<MultiWorkspace>,
+    reported: Option<ReportedState>,
+    cx: &mut VisualTestContext,
+) -> anyhow::Result<OutsideSession> {
+    let known = terminal_ids(multi_workspace, cx);
+    let starting =
+        cx.update(|_, cx| cx.spawn(async move |cx| start_from_outside(request, cx).await));
+    let mut starting = Some(starting);
+    let mut has_reported = false;
+    let mut result = None;
+    wait_until(cx, |cx| {
+        let new = terminal_ids(multi_workspace, cx)
+            .into_iter()
+            .find(|(_, terminal_id)| !known.iter().any(|(_, known)| known == terminal_id));
+        if let Some((panel, terminal_id)) = new
+            && let Some(state) = reported
+            && !std::mem::replace(&mut has_reported, true)
+        {
+            panel.update_in(cx, |panel, window, cx| {
+                panel.report_test_agent(terminal_id, state, window, cx);
+            });
+        }
+        // As long as a script waits for the agent.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        if starting
+            .as_ref()
+            .is_some_and(|starting| starting.is_ready())
+        {
+            result = starting.take();
+        }
+        result.is_some()
+    });
+    smol::block_on(result.unwrap())
+}
+
+fn terminal_ids(
+    multi_workspace: &Entity<MultiWorkspace>,
+    cx: &mut VisualTestContext,
+) -> Vec<(Entity<AgentPanel>, TerminalId)> {
+    multi_workspace.read_with(cx, |multi_workspace, cx| {
+        multi_workspace
+            .workspaces()
+            .filter_map(|workspace| workspace.read(cx).panel::<AgentPanel>(cx))
+            .flat_map(|panel| {
+                let terminals = panel.read(cx).terminals(cx);
+                terminals
+                    .into_iter()
+                    .map(move |terminal| (panel.clone(), terminal.id))
+            })
+            .collect()
+    })
+}
+
+fn use_session_tabs(cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        cx.set_global(SessionTabs {
+            toggle_list: |_, _| {},
+            focus_list: |_, _| {},
+            step: |_, _, _| {},
+        });
+    });
+}
+
+#[gpui::test]
+async fn test_a_script_starts_a_session_in_a_project_that_is_not_open(cx: &mut TestAppContext) {
+    let shown = project_folder(true);
+    let other = project_folder(true);
+    let (multi_workspace, workspace, mut cx) = open_project(&shown.path().join("app"), cx).await;
+    let cx = &mut cx;
+    use_session_tabs(cx);
+    install_agent(&shown.path().join("tools"), cx);
+
+    let folder = other.path().join("app");
+    let session = start_outside(
+        outside_start(&folder),
+        &multi_workspace,
+        Some(ReportedState::Working),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(session.name.as_deref(), Some("Fix the login"));
+    assert_eq!(
+        session.folder.canonicalize().unwrap(),
+        folder.canonicalize().unwrap()
+    );
+    assert_eq!(session.branch, None);
+    assert_eq!(session.prompt, Some(PromptState::Sent));
+    assert_eq!(session.problem, None);
+    multi_workspace.read_with(cx, |multi_workspace, _| {
+        assert_eq!(*multi_workspace.workspace(), workspace);
+        assert_eq!(multi_workspace.workspaces().count(), 2);
+    });
+    let titles = workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .items_of_type::<AgentSessionTab>(cx)
+            .map(|tab| tab.read(cx).tab_content_text(0, cx))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(titles, ["Fix the login"]);
+
+    // An agent that asks something first keeps the prompt, and the script learns that.
+    let session = start_outside(
+        outside_start(&folder),
+        &multi_workspace,
+        Some(ReportedState::Ready),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(session.prompt, Some(PromptState::Waiting));
+    assert!(session.problem.unwrap().contains("Look at its tab"));
+    let without_prompt = OutsideStart {
+        prompt: None,
+        ..outside_start(&folder)
+    };
+    let session = start_outside(
+        without_prompt,
+        &multi_workspace,
+        Some(ReportedState::Ready),
+        cx,
+    )
+    .unwrap();
+    assert_eq!((session.prompt, session.problem), (None, None));
+}
+
+#[gpui::test]
+async fn test_a_script_starts_a_session_in_a_new_worktree(cx: &mut TestAppContext) {
+    let shown = project_folder(true);
+    let other = project_folder(true);
+    let (multi_workspace, workspace, mut cx) = open_project(&shown.path().join("app"), cx).await;
+    let cx = &mut cx;
+    use_session_tabs(cx);
+    install_agent(&shown.path().join("tools"), cx);
+
+    let folder = other.path().join("app");
+    let in_worktree = |branch: Option<&str>| OutsideStart {
+        in_new_worktree: true,
+        branch: branch.map(str::to_string),
+        ..outside_start(&folder)
+    };
+    for (branch, expected) in [
+        (None, "feather/fix-the-login"),
+        (Some("task/login"), "task/login"),
+    ] {
+        let session = start_outside(
+            in_worktree(branch),
+            &multi_workspace,
+            Some(ReportedState::Working),
+            cx,
+        )
+        .unwrap();
+        assert_eq!(session.branch.as_deref(), Some(expected));
+        assert_ne!(session.folder, folder);
+        assert_eq!(
+            git(&session.folder, &["branch", "--show-current"]),
+            expected
+        );
+    }
+    assert_eq!(git(&folder, &["branch", "--show-current"]), "main");
+    multi_workspace.read_with(cx, |multi_workspace, _| {
+        assert_eq!(*multi_workspace.workspace(), workspace);
+    });
+
+    let worktrees = git(&folder, &["worktree", "list"]);
+    let error = start_outside(in_worktree(Some("task/login")), &multi_workspace, None, cx);
+    assert_eq!(
+        error.unwrap_err().to_string(),
+        "The branch “task/login” exists already."
+    );
+    assert_eq!(git(&folder, &["worktree", "list"]), worktrees);
+}
+
+#[gpui::test]
+async fn test_a_script_learns_why_nothing_was_started(cx: &mut TestAppContext) {
+    let shown = project_folder(false);
+    let app = shown.path().join("app");
+    let (multi_workspace, _, mut cx) = open_project(&app, cx).await;
+    let cx = &mut cx;
+    use_session_tabs(cx);
+
+    let error = start_outside(outside_start(&app), &multi_workspace, None, cx).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Claude Code is not installed on this computer."
+    );
+    install_agent(&shown.path().join("tools"), cx);
+    let in_worktree = OutsideStart {
+        in_new_worktree: true,
+        ..outside_start(&app)
+    };
+    let error = start_outside(in_worktree, &multi_workspace, None, cx).unwrap_err();
+    assert!(
+        error.to_string().contains("needs a Git repository"),
+        "{error:#}"
+    );
+    assert!(terminal_ids(&multi_workspace, cx).is_empty());
 }

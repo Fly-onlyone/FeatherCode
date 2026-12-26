@@ -51,7 +51,8 @@ pub use feather_session_tab::{
     AgentSessionTab, RunsElsewhere, SessionProject, SessionTabHeader, load_project, open_session,
 };
 pub(crate) use feather_session_tab::{activate_for_session, mark_unread, report_thread_cost};
-pub use feather_sessions::{SessionConversation, TextDelivery};
+use feather_sessions::PendingTask;
+pub use feather_sessions::{SessionConversation, SessionTerminal, TextDelivery};
 
 use crate::ExpandMessageEditor;
 use crate::ManageProfiles;
@@ -1322,7 +1323,7 @@ pub struct AgentPanel {
     terminals: HashMap<TerminalId, AgentTerminal>,
     pending_terminal_spawn: Option<TerminalId>,
     // Feather: the task of a new session, until an agent in its terminal can take it.
-    pending_terminal_tasks: HashMap<TerminalId, String>,
+    pending_terminal_tasks: HashMap<TerminalId, PendingTask>,
     terminal_agents: TerminalAgents,
     #[cfg(test)]
     test_terminal_spawn_gate: Option<futures::channel::oneshot::Receiver<()>>,
@@ -2296,7 +2297,10 @@ impl AgentPanel {
         // the terminal lands. Marking the spawn as pending stops
         // `ensure_thread_initialized` from treating a still-uninitialized panel
         // as empty and spawning a second, "initial" terminal on activation.
-        self.pending_terminal_spawn = Some(terminal_id);
+        // Feather: the panel goes on showing what it shows when an agent starts behind it.
+        if select || !self.starts_agent(terminal_id) {
+            self.pending_terminal_spawn = Some(terminal_id);
+        }
         let terminal_working_directory = working_directory.clone();
         let init_command = self.first_command(terminal_id, run_init_command, cx);
         let variables = self.terminal_variables(terminal_id);

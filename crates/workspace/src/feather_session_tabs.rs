@@ -22,6 +22,23 @@ pub struct SessionTabs {
 
 impl Global for SessionTabs {}
 
+/// Where the tab of a session opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabPlacement {
+    /// In front, with the focus.
+    Focused,
+    /// In front, but behind the tab that the user works in.
+    Shown,
+    /// Behind the tab on the screen, whatever the user does. For a session that a script starts.
+    Behind,
+}
+
+impl From<bool> for TabPlacement {
+    fn from(focus: bool) -> Self {
+        if focus { Self::Focused } else { Self::Shown }
+    }
+}
+
 pub fn session_tabs_enabled(cx: &App) -> bool {
     cx.has_global::<SessionTabs>()
 }
@@ -138,12 +155,11 @@ impl Workspace {
         Some(panel)
     }
 
-    /// Shows the tab of a session in the pane that was used last, or where it is already. Without
-    /// `focus` it stays behind the tab that the user works in.
+    /// Shows the tab of a session in the pane that was used last, or where it is already.
     pub fn show_session_tab(
         &mut self,
         tab: Box<dyn ItemHandle>,
-        focus: bool,
+        placement: impl Into<TabPlacement>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -156,7 +172,13 @@ impl Workspace {
         let pane = current_pane
             .or_else(|| self.last_active_center_pane.as_ref()?.upgrade())
             .unwrap_or_else(|| self.active_pane.clone());
-        let activates = focus || !pane.read(cx).has_focus(window, cx);
+        let placement = placement.into();
+        let focus = placement == TabPlacement::Focused;
+        let activates = match placement {
+            TabPlacement::Focused => true,
+            TabPlacement::Shown => !pane.read(cx).has_focus(window, cx),
+            TabPlacement::Behind => pane.read(cx).active_item().is_none(),
+        };
         if is_new {
             pane.update(cx, |pane, cx| {
                 pane.add_item_inner(tab, focus, focus, activates, None, window, cx);
@@ -200,7 +222,22 @@ impl Workspace {
         }))
     }
 
+    /// A project behind the one on the screen does not ask by itself whether the user trusts it.
+    /// The question would open over what the user does, where the next key could answer it.
+    pub(crate) fn leaves_trust_question_to_tab(&self, cx: &App) -> bool {
+        self.is_in_background && session_tabs_enabled(cx)
+    }
+
+    /// Asks whether the user trusts this project, unless that was decided. For the tab of a session,
+    /// once the user is in it.
+    pub fn ask_about_trust_in_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leaves_trust_question_to_tab(cx) {
+            self.check_worktree_trust_prompt(window, cx);
+        }
+    }
+
     pub(crate) fn enter_background(&mut self, presenter: WeakEntity<Workspace>) {
+        self.is_in_background = true;
         // The next start does not restore a project that the user never opened.
         self.session_id.take();
         self.set_presenter(Some(presenter));
@@ -208,6 +245,8 @@ impl Workspace {
 
     /// The user opened the project, so it gets its editors and belongs to the session.
     pub(crate) fn leave_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_in_background = false;
+        self.show_worktree_trust_security_modal(false, window, cx);
         self.session_id = Some(self.app_state.session.read(cx).id().to_owned());
         if let Some(items) = self.postponed_items.take() {
             items.open(window, cx).detach_and_log_err(cx);
@@ -226,6 +265,7 @@ mod tests {
         item::test::TestItem,
         notifications::NotificationId,
         persistence::model::{SerializedPane, SerializedPaneGroup, SerializedWorkspace},
+        security_modal::SecurityModal,
         tests::init_test,
     };
     use gpui::{AppContext as _, Focusable as _, TestAppContext, VisualTestContext};
@@ -451,6 +491,98 @@ mod tests {
         hidden.read_with(cx, |workspace, _| {
             assert_eq!(workspace.presenter().as_ref(), Some(&shown));
         });
+    }
+
+    #[gpui::test]
+    async fn test_a_tab_opens_behind_wherever_the_focus_is(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (_, workspace, cx) = open_window(cx).await;
+        let add = |placement: TabPlacement, cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                let item = cx.new(TestItem::new);
+                workspace.show_session_tab(Box::new(item.clone()), placement, window, cx);
+                item
+            })
+        };
+        let active = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace.active_item(cx).map(|item| item.item_id())
+            })
+        };
+
+        // Nothing is on the screen that it could stand behind.
+        let first = add(TabPlacement::Behind, cx);
+        assert_eq!(active(cx), Some(first.entity_id()));
+
+        let elsewhere = cx.update(|window, cx| {
+            let elsewhere = cx.focus_handle();
+            window.focus(&elsewhere, cx);
+            elsewhere
+        });
+        let behind = add(TabPlacement::Behind, cx);
+        assert_eq!(active(cx), Some(first.entity_id()));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.show_session_tab(Box::new(behind.clone()), TabPlacement::Behind, window, cx);
+        });
+        assert_eq!(active(cx), Some(first.entity_id()));
+
+        let shown = add(TabPlacement::Shown, cx);
+        assert_eq!(active(cx), Some(shown.entity_id()));
+        cx.update(|window, _| assert!(elsewhere.is_focused(window)));
+
+        let focused = add(TabPlacement::Focused, cx);
+        cx.run_until_parked();
+        assert_eq!(active(cx), Some(focused.entity_id()));
+        add(TabPlacement::Shown, cx);
+        assert_eq!(active(cx), Some(focused.entity_id()));
+    }
+
+    #[gpui::test]
+    async fn test_a_project_in_the_background_asks_about_trust_later(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            enable_session_tabs(cx);
+            project::trusted_worktrees::init(Default::default(), cx);
+        });
+        let (multi_workspace, shown, cx) = open_window(cx).await;
+        let fs = shown.read_with(cx, |workspace, cx| {
+            workspace.project().read(cx).fs().clone()
+        });
+        fs.as_fake()
+            .insert_tree(path!("/hidden"), json!({ "file.txt": "" }))
+            .await;
+        let project =
+            Project::test_with_worktree_trust(fs, [Path::new(path!("/hidden"))], cx).await;
+        project.update(cx, |project, cx| {
+            let worktrees = project.worktree_store();
+            let id = project.worktrees(cx).next().unwrap().read(cx).id();
+            let trusted = project::trusted_worktrees::TrustedWorktrees::try_get_global(cx).unwrap();
+            trusted.update(cx, |trusted, cx| {
+                assert!(!trusted.can_trust(&worktrees, id, cx));
+            });
+        });
+        let hidden = multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            let workspace = cx.new(|cx| Workspace::test_new(project, window, cx));
+            multi_workspace.hold_in_background(workspace.clone(), window, cx);
+            workspace
+        });
+        let is_asked = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            hidden.read_with(cx, |workspace, cx| {
+                workspace.active_modal::<SecurityModal>(cx).is_some()
+            })
+        };
+
+        hidden.update_in(cx, |workspace, window, cx| {
+            workspace.show_worktree_trust_security_modal(false, window, cx);
+        });
+        assert!(!is_asked(cx));
+
+        // The user opens the project.
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            multi_workspace.activate(hidden.clone(), None, window, cx);
+        });
+        assert!(is_asked(cx));
     }
 
     struct Question(gpui::FocusHandle);

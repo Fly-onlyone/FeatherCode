@@ -502,12 +502,14 @@ impl NewSessionModal {
         };
         let request = NewSession {
             task,
+            title: None,
             agent: self.agent.clone(),
             options: self.options.clone(),
             branch: self.branch_editor.read(cx).text(cx),
             base: self.base.as_ref().map(ToString::to_string),
             take_changes: self.take_changes && self.can_take_changes(),
             copy_files: self.copy_files,
+            is_from_outside: false,
         };
         let choice = match &self.preset {
             Some(preset) => StartChoice::Preset(preset.to_string()),
@@ -534,7 +536,7 @@ impl NewSessionModal {
                 .update(cx, |this, cx| {
                     this.running = None;
                     match &result {
-                        Ok(()) => cx.emit(DismissEvent),
+                        Ok(_) => cx.emit(DismissEvent),
                         Err(error) if is_cancellation(error) => cx.emit(DismissEvent),
                         Err(error) => this.error = Some(format!("{error:#}").into()),
                     }
@@ -1250,6 +1252,7 @@ mod tests {
             model: Some("opus".into()),
             effort: None,
             mode: Some("plan".into()),
+            ..TerminalAgentOptions::default()
         };
         assert_eq!(
             options_note(&options).as_deref(),

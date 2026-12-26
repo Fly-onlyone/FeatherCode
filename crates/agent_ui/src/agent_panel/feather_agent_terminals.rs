@@ -77,6 +77,8 @@ struct Launch {
     /// `None` when the agent cannot start. The terminal opens without it.
     command: Option<String>,
     variables: HashMap<String, String>,
+    /// The agent gets its first prompt with the command, and nobody has to type it.
+    has_prompt: bool,
 }
 
 struct AgentSession {
@@ -124,6 +126,10 @@ pub(super) struct AgentTerminalRequest {
     pub custom_title: Option<SharedString>,
     pub initial_title: Option<SharedString>,
     pub created_at: Option<DateTime<Utc>>,
+    /// What the agent begins with by itself. It is among the pending tasks as well.
+    pub prompt: Option<String>,
+    /// Whether the panel shows the terminal.
+    pub select: bool,
     pub focus: bool,
     pub source: AgentThreadSource,
 }
@@ -271,6 +277,7 @@ async fn prepare_launch(
     agent: &TerminalAgent,
     conversation: Option<&str>,
     options: &TerminalAgentOptions,
+    prompt: Option<&str>,
     program: &Path,
     shell: ShellKind,
 ) -> Result<Launch> {
@@ -282,13 +289,21 @@ async fn prepare_launch(
     }
     let mut arguments = agent.option_arguments(options)?;
     arguments.extend(agent.arguments(conversation, &settings_path)?);
-    let line = command_line(shell, program, &arguments)?;
+    let mut line = command_line(shell, program, &arguments)?;
+    let mut variables = agent
+        .environment(&report_path(file_id), &reporter)?
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+    let prompt = prompt.and_then(|prompt| agent.prompt_argument(prompt, shell, program));
+    let has_prompt = prompt.is_some();
+    if let Some(prompt) = prompt {
+        line = format!("{line} {}", prompt.text);
+        variables.extend([prompt.variable]);
+    }
     Ok(Launch {
         command: Some(after_clearing_the_screen(shell, &line)),
-        variables: agent
-            .environment(&report_path(file_id), &reporter)?
-            .into_iter()
-            .collect(),
+        variables,
+        has_prompt,
     })
 }
 
@@ -410,6 +425,8 @@ impl AgentPanel {
             custom_title: None,
             initial_title: Some(agent.name.into()),
             created_at: None,
+            prompt: None,
+            select: true,
             focus: true,
             source,
         };
@@ -449,6 +466,8 @@ impl AgentPanel {
             custom_title: metadata.custom_title.clone(),
             initial_title: Self::terminal_restore_initial_title(metadata),
             created_at: Some(metadata.created_at),
+            prompt: None,
+            select: true,
             focus,
             source,
         };
@@ -478,7 +497,9 @@ impl AgentPanel {
             .insert(request.terminal_id, session);
         self.read_unknown_jobs(request.terminal_id, cx);
         // As for every terminal, so that the panel does not open something else meanwhile.
-        self.pending_terminal_spawn = Some(request.terminal_id);
+        if request.select {
+            self.pending_terminal_spawn = Some(request.terminal_id);
+        }
         self.watch_reports(window, cx);
 
         let shell = self.shell_for_agents(&request.working_directory, cx);
@@ -490,6 +511,7 @@ impl AgentPanel {
         let store = KeyValueStore::global(cx);
         let conversation = request.conversation.clone();
         let options = request.options.clone();
+        let prompt = request.prompt.clone();
         let launch = cx.background_spawn(async move {
             if let Some(old_reports) = old_reports {
                 old_reports.await;
@@ -512,6 +534,7 @@ impl AgentPanel {
                         agent,
                         conversation.as_deref(),
                         &options,
+                        prompt.as_deref(),
                         &program,
                         shell,
                     )
@@ -542,6 +565,9 @@ impl AgentPanel {
                     );
                     Launch::default()
                 });
+                if launch.has_prompt || (launch.command.is_none() && request.prompt.is_some()) {
+                    this.pending_terminal_tasks.remove(&request.terminal_id);
+                }
                 this.terminal_agents
                     .launches
                     .insert(request.terminal_id, launch);
@@ -551,6 +577,7 @@ impl AgentPanel {
                     request.custom_title,
                     request.initial_title,
                     request.created_at,
+                    request.select,
                     request.focus,
                     request.source,
                     window,
@@ -912,6 +939,22 @@ impl AgentPanel {
 
     pub(super) fn agent_state(&self, terminal_id: TerminalId) -> Option<TerminalAgentState> {
         self.terminal_agents.sessions.get(&terminal_id)?.state
+    }
+
+    /// What the agent of a session in a terminal does, and the id of its conversation. `None` until
+    /// it has reported something.
+    pub fn reported_state(
+        &self,
+        conversation: SessionConversation,
+    ) -> Option<(TerminalAgentState, Option<SharedString>)> {
+        let SessionConversation::Terminal(terminal_id) = conversation else {
+            return None;
+        };
+        let session = self.terminal_agents.sessions.get(&terminal_id)?;
+        Some((
+            session.state?,
+            session.conversation.clone().map(SharedString::from),
+        ))
     }
 
     pub(super) fn agent_name(&self, terminal_id: TerminalId) -> Option<&'static str> {
@@ -1401,6 +1444,7 @@ impl AgentPanel {
             Some(SharedString::from(title.to_string())),
             None,
             None,
+            true,
             true,
             AgentThreadSource::AgentPanel,
             window,

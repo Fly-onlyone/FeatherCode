@@ -8,6 +8,8 @@ use terminal::Terminal;
 /// How long an agent in a terminal gets to start before its task is handed back to the user.
 const TERMINAL_AGENT_START_TIMEOUT: Duration = Duration::from_secs(60);
 const THREAD_START_TIMEOUT: Duration = Duration::from_secs(60);
+/// Between a pasted text and the key that sends it. An agent can take both for one paste otherwise.
+const SEND_DELAY: Duration = Duration::from_millis(500);
 /// Programs often ring the bell together with a notification that says more.
 const REPEATED_NOTIFICATION_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -17,6 +19,31 @@ const REPEATED_NOTIFICATION_INTERVAL: Duration = Duration::from_secs(1);
 pub enum SessionConversation {
     Thread(ThreadId),
     Terminal(TerminalId),
+}
+
+/// A session in a terminal, as it starts.
+pub struct SessionTerminal {
+    /// `None` for the agent that the user's setting starts.
+    pub agent: Option<&'static TerminalAgent>,
+    /// These count only for an agent that is named.
+    pub options: TerminalAgentOptions,
+    /// An empty title leaves the name to the terminal.
+    pub title: SharedString,
+    /// Goes into the agent's input as soon as it takes text. Without a task the agent waits for the
+    /// user.
+    pub task: String,
+    /// Sends the task as well, if the agent says when it is ready.
+    pub sends_task: bool,
+    pub working_directory: PathBuf,
+    /// Otherwise the session opens behind what the user does, and the panel keeps the session that
+    /// it shows.
+    pub focus: bool,
+}
+
+/// The task of a new session, until an agent in its terminal can take it.
+pub(super) struct PendingTask {
+    text: String,
+    is_sent: bool,
 }
 
 /// What happened to text that was sent to a conversation.
@@ -75,17 +102,10 @@ impl AgentPanel {
         SessionConversation::Thread(thread_id)
     }
 
-    /// Starts a terminal for an agent that runs in one: this agent, or the one that the user's
-    /// setting starts. The task goes into the agent's input as soon as it takes text. The options
-    /// count only for an agent that is named. An empty title leaves the name to the terminal, and
-    /// without a task the agent waits for the user.
+    /// Starts a terminal for an agent that runs in one.
     pub fn start_session_terminal(
         &mut self,
-        agent: Option<&'static TerminalAgent>,
-        options: TerminalAgentOptions,
-        title: SharedString,
-        task: String,
-        working_directory: PathBuf,
+        session: SessionTerminal,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<SessionConversation> {
@@ -93,9 +113,25 @@ impl AgentPanel {
             self.supports_terminal(cx),
             "This project cannot run a terminal."
         );
+        let SessionTerminal {
+            agent,
+            options,
+            title,
+            task,
+            sends_task,
+            working_directory,
+            focus,
+        } = session;
         let terminal_id = TerminalId::new();
         let has_task = !task.is_empty();
+        let sends_task =
+            has_task && sends_task && agent.is_some_and(TerminalAgent::says_when_ready);
+        let prompt = sends_task.then(|| task.clone());
         if has_task {
+            let task = PendingTask {
+                text: task,
+                is_sent: sends_task,
+            };
             self.pending_terminal_tasks.insert(terminal_id, task);
         }
         let title = (!title.is_empty()).then_some(title);
@@ -115,7 +151,9 @@ impl AgentPanel {
                     custom_title: title,
                     initial_title,
                     created_at: None,
-                    focus: true,
+                    prompt,
+                    select: focus,
+                    focus,
                     source: AgentThreadSource::AgentPanel,
                 },
                 window,
@@ -127,15 +165,22 @@ impl AgentPanel {
                 title,
                 None,
                 None,
-                true,
+                focus,
+                focus,
                 AgentThreadSource::AgentPanel,
                 window,
                 cx,
             )?,
         }
 
-        if !has_task {
-            return Ok(SessionConversation::Terminal(terminal_id));
+        let conversation = SessionConversation::Terminal(terminal_id);
+        if !focus {
+            self.request_tab(conversation, TabPlacement::Behind, window, cx);
+        }
+        // Nobody has to be told about a task that is sent as soon as the user answered the agent's
+        // questions about the folder.
+        if !has_task || sends_task {
+            return Ok(conversation);
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -154,10 +199,10 @@ impl AgentPanel {
                 .log_err();
         })
         .detach();
-        Ok(SessionConversation::Terminal(terminal_id))
+        Ok(conversation)
     }
 
-    /// Opens a terminal and shows it.
+    /// Opens a terminal, and shows it if it is selected.
     pub(super) fn place_terminal(
         &mut self,
         terminal_id: TerminalId,
@@ -165,6 +210,7 @@ impl AgentPanel {
         custom_title: Option<SharedString>,
         initial_title: Option<SharedString>,
         created_at: Option<DateTime<Utc>>,
+        select: bool,
         focus: bool,
         source: AgentThreadSource,
         window: &mut Window,
@@ -177,7 +223,7 @@ impl AgentPanel {
             custom_title,
             initial_title,
             created_at,
-            true,
+            select,
             focus,
             true,
             source,
@@ -191,7 +237,7 @@ impl AgentPanel {
             custom_title,
             initial_title,
             created_at,
-            true,
+            select,
             focus,
             true,
             source,
@@ -219,7 +265,7 @@ impl AgentPanel {
                 .auto_dismiss(false)
                 .dismiss_button(true)
                 .action("Copy Task", move |_, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(task.clone()));
+                    cx.write_to_clipboard(ClipboardItem::new_string(task.text.clone()));
                 })
         });
         self.workspace
@@ -273,7 +319,20 @@ impl AgentPanel {
             return;
         }
         if let Some(task) = self.pending_terminal_tasks.remove(&terminal_id) {
-            terminal.update(cx, |terminal, _| terminal.insert_without_running(&task));
+            terminal.update(cx, |terminal, _| {
+                terminal.insert_without_running(&task.text)
+            });
+            if task.is_sent {
+                let terminal = terminal.downgrade();
+                cx.spawn(async move |_, cx| {
+                    cx.background_executor().timer(SEND_DELAY).await;
+                    // The user can have closed the terminal.
+                    terminal
+                        .update(cx, |terminal, _| terminal.input(b"\r".as_slice()))
+                        .ok();
+                })
+                .detach();
+            }
         }
     }
 
@@ -755,11 +814,15 @@ pub(super) mod tests {
         let conversation = panel
             .update_in(cx, |panel, window, cx| {
                 panel.start_session_terminal(
-                    None,
-                    TerminalAgentOptions::default(),
-                    "Fix it".into(),
-                    "Fix the bug".into(),
-                    PathBuf::from("/project"),
+                    SessionTerminal {
+                        agent: None,
+                        options: TerminalAgentOptions::default(),
+                        title: "Fix it".into(),
+                        task: "Fix the bug".into(),
+                        sends_task: false,
+                        working_directory: PathBuf::from("/project"),
+                        focus: true,
+                    },
                     window,
                     cx,
                 )

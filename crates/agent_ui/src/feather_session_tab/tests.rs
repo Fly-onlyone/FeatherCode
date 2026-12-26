@@ -886,11 +886,15 @@ async fn test_a_session_without_a_task_shows_no_toast_about_it(cx: &mut TestAppC
     window.panel.update_in(cx, |panel, window, cx| {
         panel
             .start_session_terminal(
-                TerminalAgent::by_id("claude"),
-                Default::default(),
-                SharedString::default(),
-                String::new(),
-                PathBuf::from(path!("/shown")),
+                SessionTerminal {
+                    agent: TerminalAgent::by_id("claude"),
+                    options: Default::default(),
+                    title: SharedString::default(),
+                    task: String::new(),
+                    sends_task: false,
+                    working_directory: PathBuf::from(path!("/shown")),
+                    focus: true,
+                },
                 window,
                 cx,
             )
@@ -902,4 +906,108 @@ async fn test_a_session_without_a_task_shows_no_toast_about_it(cx: &mut TestAppC
     tab.read_with(cx, |tab, cx| {
         assert_eq!(tab.tab_content_text(0, cx), "Claude Code");
     });
+}
+
+/// Starts a session as a script does, in a project that is only on the disk.
+async fn start_from_outside(
+    folder: &str,
+    cx: &mut VisualTestContext,
+) -> (Entity<Workspace>, SessionConversation) {
+    let loading = cx.update(|window, cx| load_project(project_at(folder), window, cx));
+    cx.run_until_parked();
+    let owner = loading.await.unwrap();
+    let panel = panel_of(&owner, cx);
+    let session = panel.update_in(cx, |panel, window, cx| {
+        panel
+            .start_session_terminal(
+                SessionTerminal {
+                    agent: TerminalAgent::by_id("claude"),
+                    options: Default::default(),
+                    title: "From a script".into(),
+                    task: "Fix the bug".into(),
+                    sends_task: true,
+                    working_directory: PathBuf::from(folder),
+                    focus: false,
+                },
+                window,
+                cx,
+            )
+            .unwrap()
+    });
+    cx.run_until_parked();
+    (owner, session)
+}
+
+fn asks_about_trust(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .active_modal::<workspace::security_modal::SecurityModal>(cx)
+            .is_some()
+    })
+}
+
+#[gpui::test]
+async fn test_a_session_from_outside_leaves_the_user_alone(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        project::trusted_worktrees::init(Default::default(), cx);
+    });
+    let workspace = &window.workspace;
+    let first = start_terminal(&window.panel, "Director", cx);
+    let director = tabs(workspace, cx).remove(0);
+    let is_in_front = |cx: &mut VisualTestContext| {
+        let active = workspace.read_with(cx, |workspace, cx| {
+            workspace.active_item(cx).map(|item| item.item_id())
+        });
+        let has_focus =
+            cx.update(|window, cx| director.focus_handle(cx).contains_focused(window, cx));
+        active == Some(director.entity_id()) && has_focus
+    };
+    assert!(is_in_front(cx));
+
+    // In the project on the screen, and in one that is neither open nor trusted.
+    let (owner, session) = start_from_outside(path!("/shown"), cx).await;
+    assert_eq!(owner, *workspace);
+    assert!(is_in_front(cx));
+    assert_eq!(tabs(workspace, cx).len(), 2);
+    window.panel.read_with(cx, |panel, _| {
+        assert_eq!(panel.active_terminal_id(), Some(first));
+        assert_ne!(session, SessionConversation::Terminal(first));
+    });
+
+    let (owner, session) = start_from_outside(path!("/other"), cx).await;
+    assert_ne!(owner, *workspace);
+    assert!(is_in_front(cx));
+    assert!(!asks_about_trust(&owner, cx));
+    let tab = tabs(workspace, cx)
+        .into_iter()
+        .find(|tab| tab.read_with(cx, |tab, _| tab.session() == session))
+        .unwrap();
+    tab.read_with(cx, |tab, cx| {
+        assert_eq!(tab.tab_content_text(0, cx), "From a script");
+        assert!(tab.is_restricted(cx));
+    });
+
+    // The question comes when the user is there.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&tab, true, true, window, cx);
+    });
+    assert!(asks_about_trust(&owner, cx));
+}
+
+#[gpui::test]
+async fn test_a_project_that_the_user_opens_a_session_of_asks_about_trust(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        project::trusted_worktrees::init(Default::default(), cx);
+    });
+    let session = save_terminal(path!("/other"), "Earlier", cx);
+    let tab = open(&window, session, path!("/other"), true, cx)
+        .await
+        .unwrap();
+    let owner = tab.read_with(cx, |tab, _| tab.owner().unwrap());
+    assert!(asks_about_trust(&owner, cx));
 }
