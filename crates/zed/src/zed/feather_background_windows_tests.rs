@@ -5,6 +5,7 @@ use agent_ui::{
     TerminalId,
     test_support::{active_session_id, open_thread_with_connection, send_message},
 };
+use chrono::{DateTime, Local, TimeDelta};
 use feather_terminal_agents::ReportedState;
 use gpui::{
     AppContext as _, SystemNotification, SystemNotificationResponse, TestAppContext,
@@ -206,6 +207,35 @@ impl TestProject {
         self.panel.read_with(cx, |panel, cx| {
             SessionConversation::Thread(panel.active_thread_id(cx).unwrap())
         })
+    }
+
+    /// As the agent of this terminal does.
+    fn keep(
+        &self,
+        terminal_id: TerminalId,
+        reason: &str,
+        until: DateTime<Local>,
+        cx: &mut TestAppContext,
+    ) {
+        let keeper = self
+            .panel
+            .update(cx, |panel, cx| panel.session_keeper(terminal_id, cx));
+        cx.update(|cx| keeper.keep(reason.to_string(), until, cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn has_terminal(&self, terminal_id: TerminalId, cx: &mut TestAppContext) -> bool {
+        self.panel
+            .read_with(cx, |panel, _| panel.has_terminal(terminal_id))
+    }
+
+    fn project(&self, cx: &mut TestAppContext) -> Entity<Project> {
+        self.window
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace.workspace().read(cx).project().clone()
+            })
+            .unwrap()
     }
 
     /// `None` when the panel does not hold the session any more.
@@ -930,6 +960,7 @@ async fn test_an_agent_that_waits_for_a_job_keeps_the_window(cx: &mut TestAppCon
         BackgroundAgentState::CommandsLeft {
             commands: Vec::new(),
             jobs: vec!["Check the build, every hour at :23".into()],
+            kept: Vec::new(),
         }
     );
 
@@ -1048,6 +1079,266 @@ async fn test_an_exit_says_that_jobs_go_on(cx: &mut TestAppContext) {
     cx.run_until_parked();
     wait(Duration::from_secs(600), cx);
     assert!(project.is_hidden(cx));
+}
+
+/// The switch of the user.
+fn set_kept(conversation: SessionConversation, is_kept: bool, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        SessionStore::global(cx).update(cx, |store, cx| {
+            store.update_extras(conversation, |extras| extras.keeps_running = is_kept, cx);
+        });
+    });
+    cx.run_until_parked();
+}
+
+fn in_an_hour() -> DateTime<Local> {
+    Local::now() + TimeDelta::hours(1)
+}
+
+fn kept_toasts(cx: &TestAppContext) -> Vec<SystemNotification> {
+    cx.shown_system_notifications()
+        .into_iter()
+        .filter(|toast| toast.title == "An agent keeps its session running")
+        .collect()
+}
+
+#[gpui::test]
+async fn test_a_session_that_the_user_keeps_goes_on_until_the_switch_is_off(
+    cx: &mut TestAppContext,
+) {
+    let path = status_file();
+    let fixture = Fixture::with_status(Some(path.clone()), cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Done), cx);
+    let other = project.open_agent_terminal(Some(ReportedState::Done), cx);
+    let conversation = SessionConversation::Terminal(terminal_id);
+    assert_eq!(listed(&path, cx), (Vec::new(), Vec::new()));
+    set_kept(conversation, true, cx);
+    let id = session_id_of(conversation, cx);
+    assert_eq!(listed(&path, cx), (Vec::new(), vec![id]));
+
+    project.close(cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(project.is_hidden(cx));
+    assert!(project.has_terminal(terminal_id, cx));
+    assert!(!project.has_terminal(other, cx));
+    assert!(toast("1 agent is kept running.", cx).is_some());
+    let status = feather_background::read_status(&path).unwrap().unwrap();
+    assert_eq!(
+        status.agents[0].state,
+        BackgroundAgentState::CommandsLeft {
+            commands: Vec::new(),
+            jobs: vec!["Kept running by you".into()],
+            kept: vec!["Kept running by you".into()],
+        }
+    );
+    wait(Duration::from_secs(3600), cx);
+    assert!(project.is_open(cx));
+    assert!(kept_toasts(cx).is_empty() && jobs_toasts(cx).is_empty());
+
+    // From the list of sessions in another window.
+    set_kept(conversation, false, cx);
+    wait(Duration::from_secs(50), cx);
+    assert!(project.is_open(cx));
+    wait(Duration::from_secs(20), cx);
+    assert!(!project.is_open(cx));
+    assert_eq!(feather_background::read_status(&path).unwrap(), None);
+}
+
+#[gpui::test]
+async fn test_stop_ends_a_kept_chat_and_leaves_the_switch_on(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    project.send_and_finish(&StubAgentConnection::new(), cx);
+    let thread = project.active_thread(cx);
+    set_kept(thread, true, cx);
+    project.close(cx);
+    assert!(project.is_hidden(cx));
+    wait(Duration::from_secs(600), cx);
+    assert!(project.is_open(cx));
+
+    project.stop(thread, cx).await;
+    assert_eq!(project.jobs(thread, cx), None);
+    wait(Duration::from_secs(10), cx);
+    assert!(!project.is_open(cx));
+    cx.update(|cx| assert!(SessionStore::global(cx).read(cx).keeps_running(thread)));
+}
+
+#[gpui::test]
+async fn test_an_agent_that_keeps_its_session_is_named_and_can_be_stopped(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let by_user = project.open_agent_terminal(Some(ReportedState::Done), cx);
+    set_kept(SessionConversation::Terminal(by_user), true, cx);
+    let by_agent = project.open_agent_terminal(Some(ReportedState::Working), cx);
+
+    project.close(cx);
+    project.keep(by_agent, "waits for the review", in_an_hour(), cx);
+    project.report(by_agent, ReportedState::Done, cx);
+    wait(Duration::from_secs(600), cx);
+    assert!(project.is_open(cx));
+    let shown = kept_toasts(cx);
+    assert_eq!(shown.len(), 1);
+    assert!(
+        shown[0].body.ends_with(": waits for the review"),
+        "{}",
+        shown[0].body
+    );
+
+    cx.simulate_system_notification_response(SystemNotificationResponse {
+        tag: shown[0].tag.clone(),
+        action_id: Some(shown[0].actions[0].id.clone()),
+    });
+    cx.run_until_parked();
+    assert!(!project.has_terminal(by_agent, cx));
+    // The user has not been asked about the other one.
+    assert!(project.has_terminal(by_user, cx));
+    wait(Duration::from_secs(120), cx);
+    assert!(project.is_open(cx));
+}
+
+#[gpui::test]
+async fn test_a_window_closes_a_minute_after_the_keep_of_the_agent(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Working), cx);
+    project.keep(terminal_id, "waits for a message", in_an_hour(), cx);
+    project.report(terminal_id, ReportedState::Done, cx);
+
+    project.close(cx);
+    assert!(project.is_hidden(cx));
+    wait(Duration::from_secs(600), cx);
+    assert!(project.is_open(cx));
+    // The user was there when the agent said it.
+    assert!(kept_toasts(cx).is_empty());
+
+    // As if its time went by.
+    let past = Local::now() - TimeDelta::minutes(1);
+    project.keep(terminal_id, "waits for a message", past, cx);
+    wait(Duration::from_secs(50), cx);
+    assert!(project.is_open(cx));
+    wait(Duration::from_secs(20), cx);
+    assert!(!project.is_open(cx));
+}
+
+#[gpui::test]
+async fn test_a_question_of_a_kept_session_waits_no_longer_than_others(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Waiting), cx);
+    set_kept(SessionConversation::Terminal(terminal_id), true, cx);
+    project.close(cx);
+    wait(Duration::from_secs(29 * 60), cx);
+    assert!(project.is_open(cx));
+    wait(Duration::from_secs(2 * 60), cx);
+    assert!(!project.is_open(cx));
+}
+
+#[gpui::test]
+async fn test_a_kept_session_is_not_asked_about_for_unknown_jobs(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    set_unknown_jobs_on_close(UnknownJobsOnClose::Ask, cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(None, cx);
+    cx.update_window(project.window.into(), |_, window, cx| {
+        project.panel.update(cx, |panel, cx| {
+            panel.report_test_jobs(terminal_id, ReportedState::Ready, None, window, cx);
+        });
+    })
+    .unwrap();
+    set_kept(SessionConversation::Terminal(terminal_id), true, cx);
+
+    project.close(cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(project.is_hidden(cx));
+}
+
+#[gpui::test]
+async fn test_an_exit_says_who_keeps_a_session(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Working), cx);
+    project.keep(terminal_id, "waits for a message", in_an_hour(), cx);
+    project.report(terminal_id, ReportedState::Done, cx);
+
+    exit(project.window, cx);
+    let (message, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "1 agent is kept running.");
+    assert!(
+        detail.contains("Kept running by Claude Code until ")
+            && detail.contains(": waits for a message"),
+        "{detail}"
+    );
+    cx.simulate_prompt_answer("Finish in Background");
+    cx.run_until_parked();
+    wait(Duration::from_secs(600), cx);
+    assert!(project.is_hidden(cx));
+
+    // A restart can only stop it.
+    cx.update(workspace::reload);
+    cx.run_until_parked();
+    let (message, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "1 agent is kept running.");
+    assert!(
+        detail.contains("does not go on while Feather is closed"),
+        "{detail}"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(project.has_terminal(terminal_id, cx));
+}
+
+#[gpui::test]
+async fn test_the_tools_of_an_agent_get_the_language_servers_of_a_closed_window(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new(cx);
+    let shop = fixture.open_new(path!("/shop"), cx).await;
+    let blog = fixture.open_new(path!("/blog"), cx).await;
+    for project in [&shop, &blog] {
+        project.open_agent_terminal(Some(ReportedState::Working), cx);
+    }
+    let stopped = blog.project(cx);
+    stopped.update(cx, |project, cx| {
+        let language_servers = project.lsp_store();
+        language_servers.update(cx, |servers, cx| servers.stop_all_language_servers(cx));
+    });
+    let servers = cx.update(|cx| *cx.global::<ClosedWindowServers>());
+    let project = shop.project(cx);
+    let wake = |project: &Entity<Project>, cx: &mut TestAppContext| {
+        cx.update(|cx| (servers.wake)(project, cx))
+    };
+    let sleep = |project: &Entity<Project>, cx: &mut TestAppContext| {
+        cx.update(|cx| (servers.sleep)(project, cx));
+    };
+
+    // Those of an open window did not end with one.
+    assert!(!wake(&project, cx));
+    sleep(&project, cx);
+    assert!(shop.starts_language_servers(cx));
+
+    shop.close(cx);
+    blog.close(cx);
+    assert!(!shop.starts_language_servers(cx));
+    assert!(wake(&project, cx));
+    assert!(shop.starts_language_servers(cx));
+    assert!(wake(&project, cx), "the next call finds them");
+    sleep(&project, cx);
+    assert!(!shop.starts_language_servers(cx));
+
+    // Those that the user stopped stay stopped.
+    assert!(!wake(&stopped, cx));
+    assert!(!blog.starts_language_servers(cx));
+
+    assert!(wake(&project, cx));
+    cx.update(|cx| feather_hidden_windows::show(shop.window, cx));
+    cx.run_until_parked();
+    assert!(shop.starts_language_servers(cx));
+    sleep(&project, cx);
+    assert!(
+        shop.starts_language_servers(cx),
+        "the user sees the window again"
+    );
 }
 
 #[gpui::test]
@@ -1260,6 +1551,7 @@ async fn test_a_command_left_in_an_open_window_is_listed_while_it_runs(cx: &mut 
         BackgroundAgentState::CommandsLeft {
             commands: vec!["npm run dev".into()],
             jobs: Vec::new(),
+            kept: Vec::new(),
         }
     );
 

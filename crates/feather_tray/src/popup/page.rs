@@ -1091,13 +1091,18 @@ pub(super) fn state_in_words(state: &BackgroundAgentState) -> String {
     match state {
         BackgroundAgentState::Working => "Working".to_string(),
         BackgroundAgentState::WaitingForAnswer => "Waiting for your answer".to_string(),
-        BackgroundAgentState::CommandsLeft { commands, jobs } => {
+        BackgroundAgentState::CommandsLeft {
+            commands,
+            jobs,
+            kept,
+        } => {
             let mut parts = Vec::new();
             if !commands.is_empty() {
                 parts.push(format!("Still running: {}", commands.join(", ")));
             }
             let named = jobs
                 .iter()
+                .filter(|job| !kept.contains(job))
                 .map(String::as_str)
                 .filter(|job| *job != UNKNOWN_JOBS)
                 .collect::<Vec<_>>();
@@ -1107,7 +1112,8 @@ pub(super) fn state_in_words(state: &BackgroundAgentState) -> String {
                     named.join("; ")
                 ));
             }
-            if named.len() < jobs.len() {
+            parts.extend(kept.iter().cloned());
+            if jobs.iter().any(|job| job == UNKNOWN_JOBS) {
                 if parts.is_empty() {
                     parts.push("Idle".to_string());
                 }

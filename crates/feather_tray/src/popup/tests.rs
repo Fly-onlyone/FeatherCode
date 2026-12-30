@@ -394,6 +394,7 @@ fn every_page_can_be_drawn(cx: &mut TestAppContext) {
         BackgroundAgentState::CommandsLeft {
             commands: vec!["npm run dev".into()],
             jobs: vec!["Check the build, every hour at :23".into()],
+            kept: Vec::new(),
         },
     )];
     pass_time(2, cx);
@@ -881,6 +882,7 @@ fn an_idle_session_with_unknown_jobs_is_not_said_to_wait_for_a_run() {
         state_in_words(&BackgroundAgentState::CommandsLeft {
             commands: commands.iter().map(ToString::to_string).collect(),
             jobs: jobs.iter().map(ToString::to_string).collect(),
+            kept: Vec::new(),
         })
     };
     assert_eq!(
@@ -897,12 +899,43 @@ fn an_idle_session_with_unknown_jobs_is_not_said_to_wait_for_a_run() {
     );
 }
 
+#[test]
+fn a_kept_session_is_shown_in_its_own_words() {
+    let in_words = |commands: &[&str], jobs: &[&str], kept: &[&str]| {
+        let texts = |texts: &[&str]| texts.iter().map(ToString::to_string).collect::<Vec<_>>();
+        state_in_words(&BackgroundAgentState::CommandsLeft {
+            commands: texts(commands),
+            // The IDE writes them in both places.
+            jobs: [texts(jobs), texts(kept)].concat(),
+            kept: texts(kept),
+        })
+    };
+    let by_agent = "Kept running by Claude Code until 18:40: waits for a message";
+    assert_eq!(
+        in_words(&[], &[], &["Kept running by you"]),
+        "Kept running by you"
+    );
+    assert_eq!(
+        in_words(&["npm run dev"], &[], &["Kept running by you", by_agent]),
+        format!("Still running: npm run dev. Kept running by you. {by_agent}")
+    );
+    assert_eq!(
+        in_words(&[], &["Check the build, every hour at :23"], &[by_agent]),
+        format!("Waits for its next scheduled run: Check the build, every hour at :23. {by_agent}")
+    );
+    assert_eq!(
+        in_words(&[], &[UNKNOWN_JOBS], &["Kept running by you"]),
+        "Kept running by you. It may have scheduled jobs."
+    );
+}
+
 #[gpui::test]
 fn sessions_of_open_and_closed_windows_are_listed_by_what_they_need(cx: &mut TestAppContext) {
     let backend = FakeBackend::new();
     let done = BackgroundAgentState::CommandsLeft {
         commands: vec!["npm run dev".into()],
         jobs: Vec::new(),
+        kept: Vec::new(),
     };
     {
         let mut state = backend.state();

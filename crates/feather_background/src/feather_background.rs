@@ -61,6 +61,10 @@ pub enum BackgroundAgentState {
         commands: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         jobs: Vec<String>,
+        /// Who keeps the session running, and why. Each text stands among the jobs as well, where
+        /// an older tray shows it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        kept: Vec<String>,
     },
 }
 
@@ -223,6 +227,7 @@ mod tests {
         status.agents[0].state = BackgroundAgentState::CommandsLeft {
             commands: vec!["npm run dev".into()],
             jobs: vec!["Check the build, every hour at :23".into()],
+            kept: Vec::new(),
         };
         write_status(&path, &status).unwrap();
         assert_eq!(read_status(&path).unwrap(), Some(status));
@@ -234,11 +239,53 @@ mod tests {
             BackgroundAgentState::CommandsLeft {
                 commands: vec!["npm run dev".into()],
                 jobs: Vec::new(),
+                kept: Vec::new(),
             }
         );
 
         remove_status(&path).unwrap();
         assert_eq!(read_status(&path).unwrap(), None);
+    }
+
+    #[test]
+    fn test_an_older_tray_reads_a_kept_session_and_shows_who_keeps_it() {
+        /// What an older tray reads.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum OlderState {
+            CommandsLeft {
+                commands: Vec<String>,
+                #[serde(default)]
+                jobs: Vec<String>,
+            },
+        }
+        let state = BackgroundAgentState::CommandsLeft {
+            commands: Vec::new(),
+            jobs: vec!["Kept running by you".into()],
+            kept: vec!["Kept running by you".into()],
+        };
+        let written = serde_json::to_string(&state).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OlderState>(&written).unwrap(),
+            OlderState::CommandsLeft {
+                commands: Vec::new(),
+                jobs: vec!["Kept running by you".into()],
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<BackgroundAgentState>(&written).unwrap(),
+            state
+        );
+        // Without a keep, the file is the one that it was before.
+        let not_kept = BackgroundAgentState::CommandsLeft {
+            commands: vec!["npm run dev".into()],
+            jobs: Vec::new(),
+            kept: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_string(&not_kept).unwrap(),
+            r#"{"kind":"commands_left","commands":["npm run dev"]}"#
+        );
     }
 
     #[test]
