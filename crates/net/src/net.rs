@@ -66,6 +66,25 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn programs_that_are_started_get_no_accepted_socket() -> std::io::Result<()> {
+        use std::os::windows::io::{AsRawSocket, AsSocket};
+        use windows::Win32::Foundation::{GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
+
+        let temp = tempfile::tempdir()?;
+        let socket = temp.path().join("socket.sock");
+        let listener = crate::UnixListener::bind(&socket)?;
+        let _client = crate::UnixStream::connect(&socket)?;
+        let (accepted, _) = listener.accept()?;
+
+        let mut flags = 0;
+        let handle = HANDLE(accepted.as_socket().as_raw_socket() as _);
+        unsafe { GetHandleInformation(handle, &mut flags)? };
+        assert_eq!(flags & HANDLE_FLAG_INHERIT.0, 0);
+        Ok(())
+    }
+
     #[test]
     fn test_unix_listener() -> std::io::Result<()> {
         use crate::async_net::{UnixListener, UnixStream};
