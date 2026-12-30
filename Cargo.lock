@@ -6541,6 +6541,7 @@ dependencies = [
  "paths",
  "project",
  "rand 0.9.4",
+ "release_channel",
  "schemars 1.0.4",
  "serde",
  "serde_json",

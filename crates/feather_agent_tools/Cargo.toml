@@ -29,6 +29,7 @@ net.workspace = true
 paths.workspace = true
 project.workspace = true
 rand.workspace = true
+release_channel.workspace = true
 schemars.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
