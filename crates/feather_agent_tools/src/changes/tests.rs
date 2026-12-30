@@ -1,0 +1,288 @@
+use super::*;
+use crate::test_support::{Fixture, call, capabilities, finish, open_in_editor, uri};
+use futures::{StreamExt as _, channel::mpsc::UnboundedReceiver, future};
+use gpui::{Task, TestAppContext};
+use language::FakeLspAdapter;
+use lsp::FakeLanguageServer;
+use util::path;
+
+const MAIN: &str = path!("/project/main.rs");
+const OTHER: &str = path!("/project/other.rs");
+
+/// Answers each request for formatting with these edits, or with an error.
+fn formatting_server(
+    fixture: &Fixture,
+    edits: Option<Vec<lsp::TextEdit>>,
+) -> UnboundedReceiver<FakeLanguageServer> {
+    fixture.rust_server(FakeLspAdapter {
+        capabilities: lsp::ServerCapabilities {
+            document_formatting_provider: Some(lsp::OneOf::Left(true)),
+            ..capabilities()
+        },
+        initializer: Some(Box::new(move |server| {
+            let edits = edits.clone();
+            server.set_request_handler::<lsp::request::Formatting, _, _>(move |_, _| {
+                future::ready(
+                    edits
+                        .clone()
+                        .map(Some)
+                        .ok_or_else(|| anyhow!("line 2 is not Rust")),
+                )
+            });
+        })),
+        ..Default::default()
+    })
+}
+
+fn insert(text: &str) -> lsp::TextEdit {
+    lsp::TextEdit::new(lsp::Range::default(), text.to_string())
+}
+
+async fn format(session: &ToolSession, file: &str, cx: &mut TestAppContext) -> FormattedFile {
+    let session = session.clone();
+    let file = file.to_string();
+    let task = call(
+        async move |cx| format_files(&session, &[file], cx).await,
+        cx,
+    );
+    finish(task, cx).await.remove(0)
+}
+
+#[gpui::test]
+async fn a_file_is_formatted_and_saved(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = formatting_server(&fixture, Some(vec![insert("// formatted\n")]));
+    let (_project, session) = fixture.rust_project(cx).await;
+    let before = fixture.disk_text(MAIN);
+    let formatted = format(&session, MAIN, cx).await;
+    assert_eq!(formatted.status, FormatStatus::Formatted, "{formatted:?}");
+    assert_eq!(formatted.note, None);
+    assert_eq!(fixture.disk_text(MAIN), format!("// formatted\n{before}"));
+}
+
+#[gpui::test]
+async fn a_formatter_without_changes_differs_from_no_formatter(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = formatting_server(&fixture, Some(Vec::new()));
+    let (_project, session) = fixture.rust_project(cx).await;
+    let formatted = format(&session, MAIN, cx).await;
+    assert_eq!(formatted.status, FormatStatus::Unchanged, "{formatted:?}");
+    let formatted = format(&session, path!("/project/notes.txt"), cx).await;
+    assert_eq!(formatted.status, FormatStatus::NoFormatter, "{formatted:?}");
+}
+
+#[gpui::test]
+async fn a_server_that_cannot_format_is_no_formatter(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = fixture.rust_server(FakeLspAdapter {
+        capabilities: capabilities(),
+        ..Default::default()
+    });
+    let (_project, session) = fixture.rust_project(cx).await;
+    let formatted = format(&session, MAIN, cx).await;
+    assert_eq!(formatted.status, FormatStatus::NoFormatter, "{formatted:?}");
+}
+
+#[gpui::test]
+async fn the_error_of_a_formatter_is_told_and_changes_nothing(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = formatting_server(&fixture, None);
+    let (project, session) = fixture.rust_project(cx).await;
+    // The spaces at the end would go before the formatter runs.
+    let text = "fn main() {}   \n";
+    fixture.fs.insert_file(MAIN, text.into()).await;
+    cx.run_until_parked();
+    let (buffer, _editor) = open_in_editor(&project, MAIN, cx).await;
+    let formatted = format(&session, MAIN, cx).await;
+    assert_eq!(formatted.status, FormatStatus::Failed, "{formatted:?}");
+    let note = formatted.note.unwrap();
+    assert!(note.contains("line 2 is not Rust"), "{note}");
+    assert_eq!(fixture.disk_text(MAIN), text);
+    buffer.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.text(), text);
+        assert!(!buffer.is_dirty());
+    });
+}
+
+#[gpui::test]
+async fn a_file_with_unsaved_edits_is_not_formatted(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = formatting_server(&fixture, Some(vec![insert("// formatted\n")]));
+    let (project, session) = fixture.rust_project(cx).await;
+    let (buffer, _editor) = open_in_editor(&project, MAIN, cx).await;
+    let on_disk = fixture.disk_text(MAIN);
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "// mine\n")], None, cx)
+    });
+    let edited = buffer.read_with(cx, |buffer, _| buffer.text());
+    let formatted = format(&session, MAIN, cx).await;
+    assert_eq!(
+        formatted.status,
+        FormatStatus::UnsavedChanges,
+        "{formatted:?}"
+    );
+    assert_eq!(buffer.read_with(cx, |buffer, _| buffer.text()), edited);
+    assert_eq!(fixture.disk_text(MAIN), on_disk);
+}
+
+/// Renames `main` in the first line of one file and `other` in that of the other.
+fn renaming_server(fixture: &Fixture, can_rename: bool) -> UnboundedReceiver<FakeLanguageServer> {
+    fixture.rust_server(FakeLspAdapter {
+        capabilities: lsp::ServerCapabilities {
+            rename_provider: Some(lsp::OneOf::Right(lsp::RenameOptions {
+                prepare_provider: Some(true),
+                work_done_progress_options: Default::default(),
+            })),
+            ..capabilities()
+        },
+        initializer: Some(Box::new(move |server| {
+            server.set_request_handler::<lsp::request::PrepareRenameRequest, _, _>(
+                move |params, _| {
+                    let position = params.position;
+                    future::ready(Ok(can_rename.then(|| {
+                        lsp::PrepareRenameResponse::Range(lsp::Range::new(
+                            position,
+                            lsp::Position::new(position.line, position.character + 4),
+                        ))
+                    })))
+                },
+            );
+            server.set_request_handler::<lsp::request::Rename, _, _>(|params, _| {
+                let edit = |columns: std::ops::Range<u32>| {
+                    vec![lsp::TextEdit::new(
+                        lsp::Range::new(
+                            lsp::Position::new(0, columns.start),
+                            lsp::Position::new(0, columns.end),
+                        ),
+                        params.new_name.clone(),
+                    )]
+                };
+                future::ready(Ok(Some(lsp::WorkspaceEdit {
+                    changes: Some(
+                        [(uri(MAIN), edit(3..7)), (uri(OTHER), edit(3..8))]
+                            .into_iter()
+                            .collect(),
+                    ),
+                    ..Default::default()
+                })))
+            });
+        })),
+        ..Default::default()
+    })
+}
+
+fn start_rename(
+    session: &ToolSession,
+    line: u32,
+    symbol: &str,
+    cx: &mut TestAppContext,
+) -> Task<Result<Renamed>> {
+    let session = session.clone();
+    let input = Rename {
+        file: MAIN.to_string(),
+        line,
+        symbol: symbol.to_string(),
+        new_name: "renamed".to_string(),
+        column: None,
+    };
+    call(async move |cx| rename(&session, input, cx).await, cx)
+}
+
+#[gpui::test]
+async fn a_rename_saves_all_files_but_those_with_unsaved_edits(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = renaming_server(&fixture, true);
+    let (project, session) = fixture.rust_project(cx).await;
+    let (other, _editor) = open_in_editor(&project, OTHER, cx).await;
+    let other_on_disk = fixture.disk_text(OTHER);
+    other.update(cx, |buffer, cx| {
+        let end = buffer.len();
+        buffer.edit([(end..end, "// mine\n")], None, cx)
+    });
+
+    let task = start_rename(&session, 1, "main", cx);
+    let renamed = finish(task, cx).await.unwrap();
+    assert_eq!(renamed.changed_files.len(), 2);
+    let [main_file, other_file] = renamed.changed_files.as_slice() else {
+        panic!("two files changed");
+    };
+    assert_eq!((main_file.file.as_str(), main_file.edits), (MAIN, 1));
+    assert!(main_file.saved);
+    assert_eq!((other_file.file.as_str(), other_file.edits), (OTHER, 1));
+    assert!(!other_file.saved);
+    assert!(
+        other_file.note.as_ref().unwrap().contains("unsaved edits"),
+        "{other_file:?}"
+    );
+
+    assert!(fixture.disk_text(MAIN).starts_with("fn renamed() {"));
+    assert_eq!(fixture.disk_text(OTHER), other_on_disk);
+    other.read_with(cx, |buffer, _| {
+        assert_eq!(buffer.text(), "fn renamed() {}\n// mine\n");
+        assert!(buffer.is_dirty());
+    });
+}
+
+#[gpui::test]
+async fn a_rename_sees_an_edit_from_a_moment_ago(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = renaming_server(&fixture, true);
+    let (project, session) = fixture.rust_project(cx).await;
+    let _editor = open_in_editor(&project, OTHER, cx).await;
+    fixture.fs.pause_events();
+    fixture
+        .fs
+        .insert_file(OTHER, b"fn other() { new() }\n".to_vec())
+        .await;
+    let task = start_rename(&session, 1, "main", cx);
+    finish(task, cx).await.unwrap();
+    assert_eq!(fixture.disk_text(OTHER), "fn renamed() { new() }\n");
+}
+
+#[gpui::test]
+async fn a_cancelled_rename_changes_no_file_or_all(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = renaming_server(&fixture, true);
+    let (_project, session) = fixture.rust_project(cx).await;
+    for steps in 0..15 {
+        let task = start_rename(&session, 1, "main", cx);
+        crate::test_support::wait(std::time::Duration::from_millis(100 * steps), cx);
+        drop(task);
+        crate::test_support::wait(std::time::Duration::from_secs(5), cx);
+        let is_renamed = [MAIN, OTHER].map(|file| fixture.disk_text(file).contains("renamed"));
+        assert_eq!(is_renamed[0], is_renamed[1]);
+        if is_renamed[0] {
+            return;
+        }
+    }
+    panic!("no rename was made");
+}
+
+#[gpui::test]
+async fn a_rename_says_why_it_was_not_made(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = renaming_server(&fixture, false);
+    let (_project, session) = fixture.rust_project(cx).await;
+    let before = fixture.disk_text(MAIN);
+    for (line, symbol, reason) in [
+        (1, "main", "refuses to rename `main` in line 1"),
+        (1, "mai", "`mai` is not in line 1: `fn main() {`"),
+        (2, "main", "`main` is not in line 2"),
+        (9, "main", "There is no line 9"),
+    ] {
+        let task = start_rename(&session, line, symbol, cx);
+        let error = format!("{:#}", finish(task, cx).await.unwrap_err());
+        assert!(error.contains(reason), "{error}");
+    }
+    assert_eq!(fixture.disk_text(MAIN), before);
+}
+
+#[gpui::test]
+async fn a_server_without_renames_is_named(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = formatting_server(&fixture, None);
+    let (_project, session) = fixture.rust_project(cx).await;
+    let task = start_rename(&session, 1, "main", cx);
+    let error = finish(task, cx).await.unwrap_err().to_string();
+    assert!(error.contains("cannot rename symbols"), "{error}");
+}

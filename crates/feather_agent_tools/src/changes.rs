@@ -1,0 +1,375 @@
+//! The tools that change files: formatting and renaming. They save what they changed, and leave
+//! alone what the user has not saved.
+
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    ToolSession,
+    hosted_projects::{use_language_servers, writes_of},
+    open_files::{
+        OpenFile, Servers, bring_up_to_date, find_symbol, is_unsaved, open_text, servers_that_can,
+        wait_for_all_servers,
+    },
+    routing::place_of,
+};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use collections::HashSet;
+use futures::{channel::oneshot, lock::OwnedMutexGuard};
+use gpui::{AsyncApp, Entity};
+use language::{Buffer, LanguageServerId, LocalFile as _, PointUtf16};
+use project::{
+    File, PrepareRenameResponse, Project,
+    lsp_store::{FormatTrigger, LspFormatTarget},
+};
+use serde::Serialize;
+use util::ResultExt as _;
+
+const UNSAVED: &str =
+    "The user has unsaved edits in this file, and the tools neither save nor drop them.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FormatStatus {
+    Formatted,
+    Unchanged,
+    NoFormatter,
+    UnsavedChanges,
+    Failed,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct FormattedFile {
+    pub file: String,
+    pub status: FormatStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+pub(crate) async fn format_files(
+    session: &ToolSession,
+    files: &[String],
+    cx: &mut AsyncApp,
+) -> Vec<FormattedFile> {
+    let mut formatted = Vec::new();
+    for file in files {
+        let (status, note) = match format_file(session, file, cx).await {
+            Ok(outcome) => outcome,
+            Err(error) => (FormatStatus::Failed, Some(format!("{error:#}"))),
+        };
+        formatted.push(FormattedFile {
+            file: file.clone(),
+            status,
+            note,
+        });
+    }
+    formatted
+}
+
+type FormatOutcome = (FormatStatus, Option<String>);
+
+async fn format_file(
+    session: &ToolSession,
+    file: &str,
+    cx: &mut AsyncApp,
+) -> Result<FormatOutcome> {
+    let place = place_of(session, file, cx).await?;
+    let writes = cx.update(|cx| writes_of(&place.project, cx)).await;
+    // Some formatters are programs of their own, so stopped servers matter only in the end.
+    let servers = cx.update(|cx| use_language_servers(&place.project, cx));
+    let (servers, servers_error) = match servers {
+        Ok(servers) => (servers, None),
+        Err(error) => (None, Some(format!("{error:#}"))),
+    };
+    let buffer = open_text(&place, cx).await?;
+    if buffer.read_with(cx, |buffer, _| is_unsaved(buffer)) {
+        return Ok((FormatStatus::UnsavedChanges, Some(UNSAVED.to_string())));
+    }
+    let file = OpenFile::register(place, buffer, servers, cx);
+    if servers_error.is_none()
+        && let Err(reason) = wait_for_all_servers(&file, cx).await
+    {
+        bail!("The file was not formatted: {reason}. Try again later.");
+    }
+    to_the_end(
+        async move |cx| format_and_save(&file, servers_error, writes, cx).await,
+        cx,
+    )
+    .await?
+}
+
+/// Goes on when the call is cancelled. Otherwise edits could stay in the editor without being
+/// saved, or in some files only.
+async fn to_the_end<R: 'static>(
+    work: impl AsyncFnOnce(&mut AsyncApp) -> R + 'static,
+    cx: &mut AsyncApp,
+) -> Result<R> {
+    let (sender, receiver) = oneshot::channel();
+    cx.spawn(async move |cx| {
+        if sender.send(work(cx).await).is_err() {
+            log::info!("an agent cancelled a change of files, which was made to the end");
+        }
+    })
+    .detach();
+    receiver.await.context("the change was interrupted")
+}
+
+async fn format_and_save(
+    file: &OpenFile,
+    servers_error: Option<String>,
+    _writes: OwnedMutexGuard<()>,
+    cx: &mut AsyncApp,
+) -> Result<FormatOutcome> {
+    let project = &file.place.project;
+    let lsp_store = file.lsp_store(cx);
+    let (buffer_id, line_ending, is_unsaved_now) = file.buffer.read_with(cx, |buffer, _| {
+        (buffer.remote_id(), buffer.line_ending(), is_unsaved(buffer))
+    });
+    if is_unsaved_now {
+        return Ok((FormatStatus::UnsavedChanges, Some(UNSAVED.to_string())));
+    }
+    lsp_store.update(cx, |lsp_store, _| lsp_store.take_format_report(buffer_id));
+    let result = project
+        .update(cx, |project, cx| {
+            project.format(
+                HashSet::from_iter([file.buffer.clone()]),
+                LspFormatTarget::Buffers,
+                true,
+                FormatTrigger::Manual,
+                cx,
+            )
+        })
+        .await;
+    let report = lsp_store.update(cx, |lsp_store, _| lsp_store.take_format_report(buffer_id));
+    let Some(report) = report else {
+        result?;
+        bail!("The editor formats this file right now. Try again.");
+    };
+    if let Some(error) = result
+        .err()
+        .map(|error| format!("{error:#}"))
+        .or(report.error)
+    {
+        // What happened before the error, such as removed spaces, must not stay half done.
+        file.buffer.update(cx, |buffer, cx| {
+            buffer.undo_transaction(report.transaction_id, cx)
+        });
+        bail!("The formatter failed: {error}");
+    }
+
+    let (is_changed, is_edited_by_user) = file.buffer.read_with(cx, |buffer, _| {
+        let last_change = buffer.peek_undo_stack().map(|entry| entry.transaction_id());
+        (
+            buffer.is_dirty() || buffer.line_ending() != line_ending,
+            buffer.is_dirty() && last_change != Some(report.transaction_id),
+        )
+    });
+    if !is_changed {
+        return if report.has_formatter {
+            Ok((FormatStatus::Unchanged, None))
+        } else if let Some(error) = servers_error {
+            Err(anyhow!(error))
+        } else {
+            Ok((FormatStatus::NoFormatter, None))
+        };
+    }
+    if is_edited_by_user {
+        return Ok((
+            FormatStatus::UnsavedChanges,
+            Some(
+                "The user began to edit the file while it was formatted. It is formatted in the \
+                 editor, and not saved."
+                    .to_string(),
+            ),
+        ));
+    }
+    project
+        .update(cx, |project, cx| {
+            project.save_buffer(file.buffer.clone(), cx)
+        })
+        .await
+        .context("The file is formatted in the editor, but could not be saved")?;
+    let note = (!report.has_formatter).then(|| {
+        "There is no formatter for this file. Only spaces at the ends of lines and the end of the \
+         file were changed."
+            .to_string()
+    });
+    Ok((FormatStatus::Formatted, note))
+}
+
+pub(crate) struct Rename {
+    pub file: String,
+    pub line: u32,
+    pub symbol: String,
+    pub new_name: String,
+    pub column: Option<u32>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub(crate) struct Renamed {
+    pub changed_files: Vec<ChangedFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct ChangedFile {
+    pub file: String,
+    pub edits: usize,
+    pub saved: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+pub(crate) async fn rename(
+    session: &ToolSession,
+    rename: Rename,
+    cx: &mut AsyncApp,
+) -> Result<Renamed> {
+    let new_name = rename.new_name.trim().to_string();
+    ensure!(
+        !new_name.is_empty() && !new_name.contains(char::is_control),
+        "`new_name` must be a name."
+    );
+    let place = place_of(session, &rename.file, cx).await?;
+    let writes = cx.update(|cx| writes_of(&place.project, cx)).await;
+    // The server changes all files that use the name, and it knows the open ones only from here.
+    let open_buffers = place
+        .project
+        .read_with(cx, |project, cx| project.opened_buffers(cx));
+    for buffer in open_buffers {
+        bring_up_to_date(&place.project, &buffer, cx)
+            .await
+            .log_err();
+    }
+    let file = OpenFile::open(place, cx).await?;
+    let servers = servers_that_can(
+        &file,
+        "rename symbols",
+        |capabilities| match &capabilities.rename_provider {
+            Some(lsp::OneOf::Left(can_rename)) => *can_rename,
+            Some(lsp::OneOf::Right(_)) => true,
+            None => false,
+        },
+        cx,
+    )
+    .await?;
+    if let Servers::NotReady(reason) = servers {
+        bail!("Nothing was renamed: {reason}. Try again later.");
+    }
+
+    let snapshot = file.snapshot(cx);
+    let position = find_symbol(&snapshot, rename.line, &rename.symbol, rename.column);
+    let position = match position {
+        Err(error) if file.is_unsaved(cx) => Err(error).context(
+            "The user has unsaved edits in this file, and the lines are those of the editor",
+        )?,
+        position => snapshot.point_to_point_utf16(position?),
+    };
+    let prepared = file
+        .place
+        .project
+        .update(cx, |project, cx| {
+            project.prepare_rename(file.buffer.clone(), position, cx)
+        })
+        .await
+        .context("The language server refuses to rename this")?;
+    let server_id = match prepared {
+        PrepareRenameResponse::Success {
+            language_server_id, ..
+        } => language_server_id,
+        PrepareRenameResponse::OnlyUnpreparedRenameSupported => None,
+        PrepareRenameResponse::InvalidPosition => bail!(
+            "The language server refuses to rename `{}` in line {}.",
+            rename.symbol,
+            rename.line
+        ),
+    };
+    to_the_end(
+        async move |cx| rename_and_save(&file, position, new_name, server_id, writes, cx).await,
+        cx,
+    )
+    .await?
+}
+
+async fn rename_and_save(
+    file: &OpenFile,
+    position: PointUtf16,
+    new_name: String,
+    server_id: Option<LanguageServerId>,
+    _writes: OwnedMutexGuard<()>,
+    cx: &mut AsyncApp,
+) -> Result<Renamed> {
+    let project = &file.place.project;
+    let unsaved_before = project.read_with(cx, |project, cx| {
+        project
+            .opened_buffers(cx)
+            .into_iter()
+            .filter(|buffer| is_unsaved(buffer.read(cx)))
+            .collect::<HashSet<_>>()
+    });
+    let transaction = project
+        .update(cx, |project, cx| {
+            project.perform_rename(file.buffer.clone(), position, new_name, server_id, cx)
+        })
+        .await
+        .context("The language server could not rename this")?;
+    let mut renamed = Renamed::default();
+    for (buffer, transaction) in transaction.0 {
+        let (path, edits) = buffer.read_with(cx, |buffer, cx| {
+            (
+                path_of(buffer, cx),
+                buffer
+                    .edited_ranges_for_transaction::<usize>(&transaction)
+                    .count(),
+            )
+        });
+        if edits == 0 {
+            continue;
+        }
+        let note = if unsaved_before.contains(&buffer) {
+            Some(
+                "The user has unsaved edits in this file. The name is changed in the editor only, \
+                 until the user saves."
+                    .to_string(),
+            )
+        } else {
+            save(project, buffer, cx)
+                .await
+                .err()
+                .map(|error| format!("The file could not be saved: {error:#}"))
+        };
+        renamed.changed_files.push(ChangedFile {
+            file: path,
+            edits,
+            saved: note.is_none(),
+            note,
+        });
+    }
+    ensure!(
+        !renamed.changed_files.is_empty(),
+        "The language server renamed nothing."
+    );
+    renamed.changed_files.sort_by(|a, b| a.file.cmp(&b.file));
+    let fs = project.read_with(cx, |project, _| project.fs().clone());
+    if !fs.is_file(&file.place.abs_path).await {
+        renamed.note = Some(format!(
+            "The language server also gave the file {} a new name.",
+            file.place.abs_path.display()
+        ));
+    }
+    Ok(renamed)
+}
+
+async fn save(project: &Entity<Project>, buffer: Entity<Buffer>, cx: &mut AsyncApp) -> Result<()> {
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer, cx))
+        .await
+}
+
+pub(crate) fn path_of(buffer: &Buffer, cx: &gpui::App) -> String {
+    match File::from_dyn(buffer.file()) {
+        Some(file) => file.abs_path(cx).display().to_string(),
+        None => "a text without a file".to_string(),
+    }
+}

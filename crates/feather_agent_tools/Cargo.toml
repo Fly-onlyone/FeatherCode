@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 chrono = { workspace = true, features = ["clock"] }
+clock.workspace = true
 collections.workspace = true
 context_server.workspace = true
 feather_run.workspace = true
@@ -35,12 +36,12 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 settings.workspace = true
 sha2.workspace = true
-text.workspace = true
 util.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 workspace.workspace = true
 
 [dev-dependencies]
+db = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 language = { workspace = true, features = ["test-support"] }

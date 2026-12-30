@@ -6527,8 +6527,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "clock",
  "collections",
  "context_server",
+ "db",
  "feather_idea",
  "feather_run",
  "fs",
@@ -6548,7 +6550,6 @@ dependencies = [
  "settings",
  "sha2 0.10.9",
  "tempfile",
- "text",
  "util",
  "uuid",
  "workspace",

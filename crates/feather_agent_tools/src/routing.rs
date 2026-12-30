@@ -1,10 +1,34 @@
 //! Finds the project that answers for a file. The file decides, not the window in front.
+//!
+//! A worktree of an agent often lies inside the folder of the main checkout, in `.claude/worktrees`.
+//! So the folder that contains a file says little: the nearest `.git` says which working copy it
+//! belongs to.
 
-use crate::ToolSession;
-use anyhow::{Result, bail};
-use gpui::{AsyncApp, Entity};
-use project::{Project, ProjectPath};
-use std::path::PathBuf;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    ToolSession,
+    hosted_projects::{self, InUse},
+};
+use anyhow::{Context as _, Result, anyhow, ensure};
+use fs::Fs;
+use gpui::{App, AsyncApp, Entity};
+use project::{
+    Project, ProjectPath, WorktreeId, is_submodule_git_dir, trusted_worktrees::TrustedWorktrees,
+};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+use util::{
+    paths::{PathStyle, SanitizedPath},
+    rel_path::RelPath,
+};
+use workspace::AppState;
+
+pub(crate) const NOT_TRUSTED: &str =
+    "The user has not trusted this project in Feather, so its tools are off.";
 
 /// A path in a project that is open or loaded for the tools.
 #[derive(Clone)]
@@ -13,14 +37,298 @@ pub(crate) struct Place {
     pub path: ProjectPath,
     /// As it is on the disk, without links.
     pub abs_path: PathBuf,
+    /// A project that no window shows stays as long as this lives.
+    _in_use: Option<Rc<InUse>>,
+}
+
+/// A folder that a project shows, as it is on the disk.
+struct Root {
+    worktree_id: WorktreeId,
+    abs_path: PathBuf,
+}
+
+/// The files that one `.git` stands for.
+struct WorkingCopy {
+    root: PathBuf,
+    git: GitFolder,
+}
+
+enum GitFolder {
+    /// The folder of a whole repository.
+    Repository(PathBuf),
+    /// `.git/worktrees/<name>` of the repository that the working copy names.
+    LinkedWorktree(PathBuf),
+    /// A `.git` file that leads nowhere.
+    Missing,
+}
+
+/// The project of a session, when the tools may use it.
+pub(crate) fn project_of_session(session: &ToolSession, cx: &mut App) -> Result<Entity<Project>> {
+    let project = session
+        .project
+        .upgrade()
+        .context("The project of this session is no longer open in Feather.")?;
+    ensure_usable(&project, cx)?;
+    Ok(project)
 }
 
 /// Fails with a sentence for the agent: the path is relative, lies outside the session's project,
 /// or the user has not trusted the project.
 pub(crate) async fn place_of(
-    _session: &ToolSession,
-    _path: &str,
-    _cx: &mut AsyncApp,
+    session: &ToolSession,
+    path: &str,
+    cx: &mut AsyncApp,
 ) -> Result<Place> {
-    bail!("not there yet")
+    let project = cx.update(|cx| project_of_session(session, cx))?;
+    let fs = project.read_with(cx, |project, _| project.fs().clone());
+    let fs = fs.as_ref();
+    ensure!(
+        Path::new(path).is_absolute(),
+        "{path} is not an absolute path. After a move to a Git worktree, a relative path could mean \
+         a file of the main checkout. Give the whole path."
+    );
+    let abs_path = canonical(fs, Path::new(path))
+        .await
+        .map_err(|_| anyhow!("{path} does not exist."))?;
+
+    let roots = roots_of(&project, fs, cx).await;
+    let working_copy = working_copy_of(fs, &abs_path).await;
+    if let Some(root) = nearest_root(&roots, &abs_path) {
+        let is_another_working_copy = match &working_copy {
+            Some(working_copy) => is_worktree_inside(fs, working_copy, &root.abs_path).await,
+            None => false,
+        };
+        if !is_another_working_copy {
+            return place_in(project, root, abs_path, None);
+        }
+    }
+
+    let outside = || {
+        let folders = roots
+            .iter()
+            .map(|root| root.abs_path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        anyhow!("{path} is outside this session's project ({folders}).")
+    };
+    let working_copy = working_copy.ok_or_else(outside)?;
+    let repository = repository_of(fs, &working_copy).await.ok_or_else(outside)?;
+    if !belongs_to(fs, &repository, &roots).await {
+        return Err(outside());
+    }
+    for other in cx.update(|cx| open_projects(cx)) {
+        let roots = roots_of(&other, fs, cx).await;
+        let root = nearest_root(&roots, &abs_path)
+            .filter(|root| root.abs_path.starts_with(&working_copy.root));
+        if let Some(root) = root {
+            cx.update(|cx| ensure_usable(&other, cx))?;
+            return place_in(other, root, abs_path, None);
+        }
+    }
+    if !matches!(working_copy.git, GitFolder::LinkedWorktree(_)) {
+        return Err(outside());
+    }
+    let (loaded, in_use) = hosted_projects::project_of_working_copy(&working_copy.root, cx).await?;
+    cx.update(|cx| ensure_usable(&loaded, cx))?;
+    let roots = roots_of(&loaded, fs, cx).await;
+    let root = nearest_root(&roots, &abs_path).ok_or_else(outside)?;
+    place_in(loaded, root, abs_path, Some(Rc::new(in_use)))
+}
+
+fn place_in(
+    project: Entity<Project>,
+    root: &Root,
+    abs_path: PathBuf,
+    in_use: Option<Rc<InUse>>,
+) -> Result<Place> {
+    let below_root = abs_path.strip_prefix(&root.abs_path)?;
+    let path = ProjectPath {
+        worktree_id: root.worktree_id,
+        path: RelPath::new(below_root, PathStyle::local())?.into_arc(),
+    };
+    Ok(Place {
+        project,
+        path,
+        abs_path,
+        _in_use: in_use,
+    })
+}
+
+fn ensure_usable(project: &Entity<Project>, cx: &mut App) -> Result<()> {
+    ensure!(
+        project.read(cx).is_local(),
+        "This project is not on this computer. The code tools of Feather work only with files of \
+         this computer."
+    );
+    let worktree_store = project.read(cx).worktree_store();
+    if let Some(trusted) = TrustedWorktrees::try_get_global(cx) {
+        let worktree_ids = project
+            .read(cx)
+            .visible_worktrees(cx)
+            .map(|worktree| worktree.read(cx).id())
+            .collect::<Vec<_>>();
+        // Only a folder that was asked about before counts as restricted.
+        let all_trusted = trusted.update(cx, |trusted, cx| {
+            worktree_ids
+                .into_iter()
+                .all(|worktree_id| trusted.can_trust(&worktree_store, worktree_id, cx))
+        });
+        ensure!(all_trusted, NOT_TRUSTED);
+    }
+    ensure!(
+        !TrustedWorktrees::has_restricted_worktrees(&worktree_store, cx),
+        NOT_TRUSTED
+    );
+    Ok(())
+}
+
+fn open_projects(cx: &App) -> Vec<Entity<Project>> {
+    let Some(app_state) = AppState::try_global(cx) else {
+        return Vec::new();
+    };
+    app_state
+        .workspace_store
+        .read(cx)
+        .workspaces()
+        .filter_map(|workspace| Some(workspace.upgrade()?.read(cx).project().clone()))
+        .filter(|project| project.read(cx).is_local())
+        .collect()
+}
+
+async fn roots_of(project: &Entity<Project>, fs: &dyn Fs, cx: &mut AsyncApp) -> Vec<Root> {
+    let worktrees = project.read_with(cx, |project, cx| {
+        project
+            .visible_worktrees(cx)
+            .map(|worktree| {
+                let worktree = worktree.read(cx);
+                (worktree.id(), worktree.abs_path())
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut roots = Vec::new();
+    for (worktree_id, abs_path) in worktrees {
+        roots.push(Root {
+            worktree_id,
+            abs_path: canonical(fs, &abs_path)
+                .await
+                .unwrap_or_else(|_| abs_path.to_path_buf()),
+        });
+    }
+    roots
+}
+
+fn nearest_root<'a>(roots: &'a [Root], abs_path: &Path) -> Option<&'a Root> {
+    roots
+        .iter()
+        .filter(|root| abs_path.starts_with(&root.abs_path))
+        .max_by_key(|root| root.abs_path.components().count())
+}
+
+async fn canonical(fs: &dyn Fs, path: &Path) -> Result<PathBuf> {
+    let path = fs.canonicalize(path).await?;
+    Ok(SanitizedPath::new(&path).as_path().to_path_buf())
+}
+
+async fn working_copy_of(fs: &dyn Fs, abs_path: &Path) -> Option<WorkingCopy> {
+    for folder in abs_path.ancestors() {
+        let dot_git = folder.join(".git");
+        let Ok(Some(metadata)) = fs.metadata(&dot_git).await else {
+            continue;
+        };
+        let git = if metadata.is_dir {
+            GitFolder::Repository(dot_git)
+        } else {
+            match git_folder_of_file(fs, folder, &dot_git).await {
+                Some(git) => git,
+                // A submodule is a part of the working copy around it.
+                None => continue,
+            }
+        };
+        return Some(WorkingCopy {
+            root: folder.to_path_buf(),
+            git,
+        });
+    }
+    None
+}
+
+/// `None` for a submodule.
+async fn git_folder_of_file(fs: &dyn Fs, folder: &Path, dot_git: &Path) -> Option<GitFolder> {
+    let Ok(content) = fs.load(dot_git).await else {
+        return Some(GitFolder::Missing);
+    };
+    let Some(git_folder) = content.trim().strip_prefix("gitdir:") else {
+        return Some(GitFolder::Missing);
+    };
+    let git_folder = folder.join(git_folder.trim());
+    if is_submodule_git_dir(&git_folder) {
+        return None;
+    }
+    let Ok(git_folder) = canonical(fs, &git_folder).await else {
+        return Some(GitFolder::Missing);
+    };
+    if is_submodule_git_dir(&git_folder) {
+        return None;
+    }
+    let is_worktree = git_folder
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "worktrees");
+    Some(if is_worktree {
+        GitFolder::LinkedWorktree(git_folder)
+    } else {
+        GitFolder::Repository(git_folder)
+    })
+}
+
+/// Whether the working copy is a worktree that lies below an opened folder and inside another
+/// working copy. The project of the folder has other files with the same names, and must not
+/// answer for it.
+async fn is_worktree_inside(fs: &dyn Fs, working_copy: &WorkingCopy, opened: &Path) -> bool {
+    if working_copy.root == opened
+        || !working_copy.root.starts_with(opened)
+        || matches!(working_copy.git, GitFolder::Repository(_))
+    {
+        return false;
+    }
+    match working_copy.root.parent() {
+        Some(parent) => working_copy_of(fs, parent).await.is_some(),
+        None => false,
+    }
+}
+
+/// The folder of the repository. `None` when the working copy only claims to belong to one: a
+/// repository and its worktree name each other.
+async fn repository_of(fs: &dyn Fs, working_copy: &WorkingCopy) -> Option<PathBuf> {
+    let git_folder = match &working_copy.git {
+        GitFolder::Repository(git_folder) => return canonical(fs, git_folder).await.ok(),
+        GitFolder::LinkedWorktree(git_folder) => git_folder,
+        GitFolder::Missing => return None,
+    };
+    let repository = fs.load(&git_folder.join("commondir")).await.ok()?;
+    let repository = canonical(fs, &git_folder.join(repository.trim()))
+        .await
+        .ok()?;
+    let working_copy_file = fs.load(&git_folder.join("gitdir")).await.ok()?;
+    let working_copy_file = canonical(fs, &git_folder.join(working_copy_file.trim()))
+        .await
+        .ok()?;
+    let is_real = working_copy_file == working_copy.root.join(".git")
+        && git_folder.parent() == Some(repository.join("worktrees").as_path());
+    is_real.then_some(repository)
+}
+
+/// Whether the repository is one of the project, which can also be a folder that holds several.
+async fn belongs_to(fs: &dyn Fs, repository: &Path, roots: &[Root]) -> bool {
+    for root in roots {
+        if repository.starts_with(&root.abs_path) {
+            return true;
+        }
+        if let Some(working_copy) = working_copy_of(fs, &root.abs_path).await
+            && repository_of(fs, &working_copy).await.as_deref() == Some(repository)
+        {
+            return true;
+        }
+    }
+    false
 }

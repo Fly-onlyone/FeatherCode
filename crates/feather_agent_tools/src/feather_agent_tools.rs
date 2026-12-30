@@ -5,11 +5,16 @@
 //! The agent starts `feathercode --agent-tools`, a relay without logic, which passes everything on
 //! to the running Feather through a socket. The token of a terminal says which session asks.
 
+mod changes;
 mod checks;
 mod hosted_projects;
+mod lookups;
+mod open_files;
 mod relay;
 mod routing;
 mod server;
+#[cfg(test)]
+mod test_support;
 mod tools;
 
 pub use relay::run_if_invoked;
