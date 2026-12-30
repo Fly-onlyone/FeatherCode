@@ -1,16 +1,17 @@
 use ::serde::{Deserialize, Serialize};
-use anyhow::{Context as _, Result};
-use collections::HashMap;
+use anyhow::{Context as _, Result, ensure};
+use collections::{HashMap, IndexMap};
 use futures::AsyncReadExt;
 use futures::stream::StreamExt;
 use futures::{
-    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, FutureExt,
+    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt,
     channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
+    future::select,
     io::BufReader,
-    select_biased,
+    pin_mut,
 };
 use gpui::{App, AppContext, AsyncApp, Task};
-use net::async_net::{UnixListener, UnixStream};
+use net::async_net::UnixListener;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::{json, value::RawValue};
@@ -25,18 +26,28 @@ use util::ResultExt;
 use crate::{
     client::{CspResult, RequestId, Response},
     types::{
-        CallToolParams, CallToolResponse, ListToolsResponse, Request, Tool, ToolAnnotations,
-        ToolResponseContent,
+        CallToolParams, CallToolResponse, CancelledParams, ListToolsResponse, Notification,
+        Request, Tool, ToolAnnotations, ToolResponseContent,
+        notifications::Cancelled,
         requests::{CallTool, ListTools},
     },
 };
 
+/// Feather: a client could otherwise fill the memory with a line that never ends.
+const LONGEST_MESSAGE: u64 = 16 * 1024 * 1024;
+
 pub struct McpServer {
     socket_path: PathBuf,
-    tools: Rc<RefCell<HashMap<&'static str, RegisteredTool>>>,
+    tools: Tools,
     handlers: Rc<RefCell<HashMap<&'static str, RequestHandler>>>,
+    /// Feather: refuses calls with the error that it returns.
+    call_check: Option<CallCheck>,
     _server_task: Task<()>,
 }
+
+/// Feather: in the order in which they were added, which clients see.
+type Tools = Rc<RefCell<IndexMap<&'static str, RegisteredTool>>>;
+type CallCheck = Rc<dyn Fn(&App) -> Result<()>>;
 
 struct RegisteredTool {
     tool: Tool,
@@ -63,14 +74,19 @@ impl McpServer {
 
         cx.spawn(async move |cx| {
             let (temp_dir, socket_path, listener) = task.await?;
-            let tools = Rc::new(RefCell::new(HashMap::default()));
+            let tools = Tools::default();
             let handlers = Rc::new(RefCell::new(HashMap::default()));
             let server_task = cx.spawn({
                 let tools = tools.clone();
                 let handlers = handlers.clone();
                 async move |cx| {
                     while let Ok((stream, _)) = listener.accept().await {
-                        Self::serve_connection(stream, tools.clone(), handlers.clone(), cx);
+                        let tools = tools.clone();
+                        let handlers = handlers.clone();
+                        cx.spawn(async move |cx| {
+                            Self::serve_connection(stream, tools, handlers, None, cx).await
+                        })
+                        .detach();
                     }
                     drop(temp_dir)
                 }
@@ -80,8 +96,42 @@ impl McpServer {
                 _server_task: server_task,
                 tools,
                 handlers,
+                call_check: None,
             })
         })
+    }
+
+    /// Feather: a server for `serve`, which listens nowhere. Its socket path is empty.
+    pub fn without_socket() -> Self {
+        Self {
+            socket_path: PathBuf::new(),
+            tools: Tools::default(),
+            handlers: Rc::default(),
+            call_check: None,
+            _server_task: Task::ready(()),
+        }
+    }
+
+    /// Feather: answers one client until it goes away. Dropping the future ends the connection and
+    /// drops the calls that still run.
+    pub async fn serve(
+        &self,
+        stream: impl AsyncRead + AsyncWrite + Send + 'static,
+        cx: &mut AsyncApp,
+    ) {
+        Self::serve_connection(
+            stream,
+            self.tools.clone(),
+            self.handlers.clone(),
+            self.call_check.clone(),
+            cx,
+        )
+        .await
+    }
+
+    /// Feather: asked before each call of a tool. The agent reads the error instead of an answer.
+    pub fn check_calls(&mut self, check: impl Fn(&App) -> Result<()> + 'static) {
+        self.call_check = Some(Rc::new(check));
     }
 
     pub fn add_tool<T: McpServerTool + Clone + 'static>(&mut self, tool: T) {
@@ -197,54 +247,80 @@ impl McpServer {
         &self.socket_path
     }
 
-    fn serve_connection(
-        stream: UnixStream,
-        tools: Rc<RefCell<HashMap<&'static str, RegisteredTool>>>,
+    // Feather: owns everything of the connection, so that dropping it ends the calls as well.
+    async fn serve_connection(
+        stream: impl AsyncRead + AsyncWrite + Send + 'static,
+        tools: Tools,
         handlers: Rc<RefCell<HashMap<&'static str, RequestHandler>>>,
+        call_check: Option<CallCheck>,
         cx: &mut AsyncApp,
     ) {
         let (read, write) = stream.split();
         let (incoming_tx, mut incoming_rx) = unbounded();
         let (outgoing_tx, outgoing_rx) = unbounded();
+        let error_tx = outgoing_tx.clone();
 
-        cx.background_spawn(Self::handle_io(outgoing_rx, incoming_tx, write, read))
-            .detach();
-
-        cx.spawn(async move |cx| {
-            while let Some(request) = incoming_rx.next().await {
-                let Some(request_id) = request.id.clone() else {
-                    continue;
-                };
-
-                if request.method == CallTool::METHOD {
-                    Self::handle_call_tool(request_id, request.params, &tools, &outgoing_tx, cx)
-                        .await;
-                } else if request.method == ListTools::METHOD {
-                    Self::handle_list_tools(request_id, &tools, &outgoing_tx);
-                } else if let Some(handler) = handlers.borrow().get(&request.method.as_ref()) {
-                    let outgoing_tx = outgoing_tx.clone();
-
-                    let task = cx.update(|cx| handler(request_id, request.params, cx));
-                    cx.spawn(async move |_| {
-                        let response = task.await;
-                        outgoing_tx.unbounded_send(response).ok();
-                    })
-                    .detach();
-                } else {
-                    Self::send_err(
-                        request_id,
-                        format!("unhandled method {}", request.method),
-                        &outgoing_tx,
-                    );
-                }
+        let _io_task = cx.background_spawn(async move {
+            if let Err(error) =
+                Self::handle_io(outgoing_rx, incoming_tx, error_tx, write, read).await
+            {
+                // Mostly a client that went away without closing its side first.
+                log::info!("an MCP connection ended: {error:#}");
             }
-        })
-        .detach();
+        });
+        let mut running = HashMap::<RequestId, Task<()>>::default();
+
+        while let Some(request) = incoming_rx.next().await {
+            running.retain(|_, task| !task.is_ready());
+
+            let Some(request_id) = request.id.clone() else {
+                if request.method == Cancelled::METHOD
+                    && let Some(params) = request.params
+                    && let Some(cancelled) =
+                        serde_json::from_str::<CancelledParams>(params.get()).log_err()
+                {
+                    running.remove(&cancelled.request_id);
+                }
+                continue;
+            };
+
+            let task = if request.method == CallTool::METHOD {
+                Self::handle_call_tool(
+                    request_id.clone(),
+                    request.params,
+                    &tools,
+                    call_check.as_ref(),
+                    &outgoing_tx,
+                    cx,
+                )
+            } else if request.method == ListTools::METHOD {
+                Self::handle_list_tools(request_id, &tools, &outgoing_tx);
+                continue;
+            } else if let Some(handler) = handlers.borrow().get(&request.method.as_ref()) {
+                let outgoing_tx = outgoing_tx.clone();
+
+                let task = cx.update(|cx| handler(request_id.clone(), request.params, cx));
+                Some(cx.spawn(async move |_| {
+                    let response = task.await;
+                    outgoing_tx.unbounded_send(response).ok();
+                }))
+            } else {
+                Self::send_err(
+                    request_id,
+                    format!("unhandled method {}", request.method),
+                    &outgoing_tx,
+                );
+                continue;
+            };
+            if let Some(task) = task {
+                running.insert(request_id, task);
+            }
+        }
     }
 
     fn handle_list_tools(
         request_id: RequestId,
-        tools: &Rc<RefCell<HashMap<&'static str, RegisteredTool>>>,
+        tools: &Tools,
         outgoing_tx: &UnboundedSender<String>,
     ) {
         let response = ListToolsResponse {
@@ -265,13 +341,14 @@ impl McpServer {
             .ok();
     }
 
-    async fn handle_call_tool(
+    fn handle_call_tool(
         request_id: RequestId,
         params: Option<Box<RawValue>>,
-        tools: &Rc<RefCell<HashMap<&'static str, RegisteredTool>>>,
+        tools: &Tools,
+        call_check: Option<&CallCheck>,
         outgoing_tx: &UnboundedSender<String>,
         cx: &mut AsyncApp,
-    ) {
+    ) -> Option<Task<()>> {
         let result: Result<CallToolParams, serde_json::Error> = match params.as_ref() {
             Some(params) => serde_json::from_str(params.get()),
             None => serde_json::from_value(serde_json::Value::Null),
@@ -282,8 +359,12 @@ impl McpServer {
                 if let Some(tool) = tools.borrow().get(&params.name.as_ref()) {
                     let outgoing_tx = outgoing_tx.clone();
 
-                    let task = (tool.handler)(params.arguments, cx);
-                    cx.spawn(async move |_| {
+                    let refusal = call_check.and_then(|check| cx.update(|cx| check(cx)).err());
+                    let task = match refusal {
+                        Some(refusal) => Task::ready(Err(refusal)),
+                        None => (tool.handler)(params.arguments, cx),
+                    };
+                    Some(cx.spawn(async move |_| {
                         let response = match task.await {
                             Ok(result) => CallToolResponse {
                                 content: result.content,
@@ -315,18 +396,19 @@ impl McpServer {
                                 .unwrap_or_default(),
                             )
                             .ok();
-                    })
-                    .detach();
+                    }))
                 } else {
                     Self::send_err(
                         request_id,
                         format!("Tool not found: {}", params.name),
                         outgoing_tx,
                     );
+                    None
                 }
             }
             Err(err) => {
                 Self::send_err(request_id, err.to_string(), outgoing_tx);
+                None
             }
         }
     }
@@ -351,51 +433,63 @@ impl McpServer {
             .ok();
     }
 
+    // Feather: reads and writes side by side. A read that a write interrupted would lose the part of
+    // a line that had arrived.
     async fn handle_io(
         mut outgoing_rx: UnboundedReceiver<String>,
         incoming_tx: UnboundedSender<RawRequest>,
+        error_tx: UnboundedSender<String>,
         mut outgoing_bytes: impl Unpin + AsyncWrite,
         incoming_bytes: impl Unpin + AsyncRead,
     ) -> Result<()> {
-        let mut output_reader = BufReader::new(incoming_bytes);
-        let mut incoming_line = String::new();
-        loop {
-            select_biased! {
-                message = outgoing_rx.next().fuse() => {
-                    if let Some(message) = message {
-                        log::trace!("send: {message}");
-                        outgoing_bytes.write_all(message.as_bytes()).await?;
-                        outgoing_bytes.write_all(&[b'\n']).await?;
-                    } else {
-                        break;
-                    }
+        let write = async {
+            while let Some(message) = outgoing_rx.next().await {
+                log::trace!("send: {message}");
+                outgoing_bytes.write_all(message.as_bytes()).await?;
+                outgoing_bytes.write_all(b"\n").await?;
+                outgoing_bytes.flush().await?;
+            }
+            anyhow::Ok(())
+        };
+        let read = async {
+            let mut incoming_bytes = BufReader::new(incoming_bytes);
+            let mut incoming_line = Vec::new();
+            loop {
+                incoming_line.clear();
+                let bytes_read = (&mut incoming_bytes)
+                    .take(LONGEST_MESSAGE)
+                    .read_until(b'\n', &mut incoming_line)
+                    .await?;
+                if bytes_read == 0 {
+                    return anyhow::Ok(());
                 }
-                bytes_read = output_reader.read_line(&mut incoming_line).fuse() => {
-                    if bytes_read? == 0 {
-                        break
+                ensure!(
+                    incoming_line.ends_with(b"\n") || (bytes_read as u64) < LONGEST_MESSAGE,
+                    "a message is longer than {LONGEST_MESSAGE} bytes"
+                );
+                log::trace!("recv: {}", String::from_utf8_lossy(&incoming_line));
+                match serde_json::from_slice(&incoming_line) {
+                    Ok(message) => {
+                        incoming_tx.unbounded_send(message).log_err();
                     }
-                    log::trace!("recv: {incoming_line}");
-                    match serde_json::from_str(&incoming_line) {
-                        Ok(message) => {
-                            incoming_tx.unbounded_send(message).log_err();
-                        }
-                        Err(error) => {
-                            outgoing_bytes.write_all(serde_json::to_string(&json!({
+                    Err(error) => {
+                        // The message itself stays out of the log: it can hold code.
+                        log::error!("failed to parse incoming message: {error}");
+                        error_tx
+                            .unbounded_send(serde_json::to_string(&json!({
                                 "jsonrpc": "2.0",
                                 "error": json!({
                                     "code": -32603,
                                     "message": format!("Failed to parse: {error}"),
                                 }),
-                            }))?.as_bytes()).await?;
-                            outgoing_bytes.write_all(&[b'\n']).await?;
-                            log::error!("failed to parse incoming message: {error}. Raw: {incoming_line}");
-                        }
+                            }))?)
+                            .log_err();
                     }
-                    incoming_line.clear();
                 }
             }
-        }
-        Ok(())
+        };
+        pin_mut!(write, read);
+        select(write, read).await.factor_first().0
     }
 }
 
