@@ -9018,6 +9018,8 @@ $deadline = (Get-Date).AddSeconds(20)
 while ($answers -lt 2) {
     $line = $process.StandardOutput.ReadLineAsync()
     if (-not $line.Wait([Math]::Max(1, [int]($deadline - (Get-Date)).TotalMilliseconds)) -or $null -eq $line.Result) { break }
+    # A notification of the server has no id and answers nothing.
+    if (-not ($line.Result | ConvertFrom-Json).id) { continue }
     $answers++
     'answer=' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($line.Result))
 }
