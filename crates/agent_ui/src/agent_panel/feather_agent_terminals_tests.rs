@@ -1,6 +1,6 @@
 use super::{
     super::feather_sessions::{
-        SessionTerminal,
+        SEND_DELAY, SEND_INTERVAL, SessionTerminal,
         tests::{setup, terminal},
     },
     *,
@@ -880,6 +880,34 @@ async fn test_a_prompt_that_must_be_typed_is_sent_once_the_agent_is_ready(cx: &m
     cx.executor().advance_clock(Duration::from_secs(600));
     cx.run_until_parked();
     assert_eq!(typed(&panel, terminal_id, cx), "");
+}
+
+#[gpui::test]
+async fn test_a_command_of_the_agent_gets_enter_once(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    use_shell("cmd.exe", cx);
+    insert(&panel, "claude", "Shown", cx);
+    for command in ["/resume", " /model opus", "!npm init", "#note"] {
+        let terminal_id = start_behind(&panel, command, cx);
+        terminal(&panel, terminal_id, cx)
+            .update(cx, |terminal, cx| terminal.write_output(b"\x1b[?2004h", cx));
+        typed(&panel, terminal_id, cx);
+        report(&panel, terminal_id, ReportedState::Ready, cx);
+        cx.executor().advance_clock(SEND_DELAY);
+        cx.run_until_parked();
+        assert_eq!(
+            typed(&panel, terminal_id, cx),
+            format!("\x1b[200~{command}\x1b[201~\r")
+        );
+        // Its menu is open now, and the agent still says that it is ready.
+        for _ in 0..5 {
+            cx.executor().advance_clock(SEND_INTERVAL);
+            cx.run_until_parked();
+        }
+        assert_eq!(typed(&panel, terminal_id, cx), "", "{command}");
+    }
 }
 
 #[gpui::test]

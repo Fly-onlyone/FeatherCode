@@ -10,10 +10,10 @@ use workspace::TabPlacement;
 const TERMINAL_AGENT_START_TIMEOUT: Duration = Duration::from_secs(60);
 const THREAD_START_TIMEOUT: Duration = Duration::from_secs(60);
 /// Between a pasted text and the key that sends it. An agent can take both for one paste otherwise.
-const SEND_DELAY: Duration = Duration::from_millis(500);
+pub(super) const SEND_DELAY: Duration = Duration::from_millis(500);
 /// Until the agent says that it has the text. It can take long to say so, and a key at an empty input
 /// does nothing.
-const SEND_INTERVAL: Duration = Duration::from_secs(3);
+pub(super) const SEND_INTERVAL: Duration = Duration::from_secs(3);
 const SEND_ATTEMPTS: usize = 20;
 /// Programs often ring the bell together with a notification that says more.
 const REPEATED_NOTIFICATION_INTERVAL: Duration = Duration::from_secs(1);
@@ -329,7 +329,7 @@ impl AgentPanel {
                 terminal.insert_without_running(&task.text)
             });
             if task.is_sent {
-                self.send_typed_task(terminal_id, window, cx);
+                self.send_typed_task(terminal_id, &task.text, window, cx);
             }
         }
     }
@@ -339,12 +339,17 @@ impl AgentPanel {
     fn send_typed_task(
         &self,
         terminal_id: TerminalId,
+        task: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A command of the agent itself is no task, so the agent goes on saying that it is ready. It can
+        // have opened a menu, where the next key would choose something.
+        let is_command = task.trim_start().starts_with(['/', '!', '#']);
+        let attempts = if is_command { 1 } else { SEND_ATTEMPTS };
         cx.spawn_in(window, async move |this, cx| {
             let mut delay = SEND_DELAY;
-            for attempt in 0..SEND_ATTEMPTS {
+            for attempt in 0..attempts {
                 cx.background_executor().timer(delay).await;
                 delay = SEND_INTERVAL;
                 let goes_on = this.update_in(cx, |this, window, cx| {
