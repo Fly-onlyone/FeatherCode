@@ -3,6 +3,7 @@
 use super::{feather_agent_terminals::AgentTerminalRequest, *};
 use feather_terminal_agents::{TerminalAgent, TerminalAgentOptions};
 use futures::StreamExt as _;
+use std::{cell::Cell, rc::Rc};
 use terminal::Terminal;
 use workspace::TabPlacement;
 
@@ -334,8 +335,8 @@ impl AgentPanel {
         }
     }
 
-    /// Presses Enter until the agent does not wait for a task any more, or the user is there and can
-    /// press it.
+    /// Presses Enter until the agent does not wait for a task any more, or the user has been there,
+    /// who can press it and can have typed something else.
     fn send_typed_task(
         &self,
         terminal_id: TerminalId,
@@ -343,23 +344,39 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A command of the agent itself is no task, so the agent goes on saying that it is ready. It can
-        // have opened a menu, where the next key would choose something.
+        // A command of the agent itself is no task, so the agent goes on saying that it is ready.
+        // It can have opened a menu, where the next key would choose something.
         let is_command = task.trim_start().starts_with(['/', '!', '#']);
         let attempts = if is_command { 1 } else { SEND_ATTEMPTS };
+        let Some(focus_handle) = self
+            .terminals
+            .get(&terminal_id)
+            .map(|terminal| terminal.view.focus_handle(cx))
+        else {
+            return;
+        };
+        // The user can come and go again between two attempts.
+        let user_was_there = Rc::new(Cell::new(focus_handle.contains_focused(window, cx)));
+        let visits = cx.on_focus_in(&focus_handle, window, {
+            let user_was_there = user_was_there.clone();
+            move |_, _, _| user_was_there.set(true)
+        });
         cx.spawn_in(window, async move |this, cx| {
+            let _visits = visits;
             let mut delay = SEND_DELAY;
             for attempt in 0..attempts {
                 cx.background_executor().timer(delay).await;
                 delay = SEND_INTERVAL;
-                let goes_on = this.update_in(cx, |this, window, cx| {
+                if attempt > 0 && user_was_there.get() {
+                    return;
+                }
+                let goes_on = this.update(cx, |this, cx| {
                     let is_waiting =
                         this.agent_state(terminal_id) == Some(TerminalAgentState::Ready);
                     let Some(terminal) = this.terminals.get(&terminal_id) else {
                         return false;
                     };
-                    let is_user_there = terminal.view.focus_handle(cx).contains_focused(window, cx);
-                    if !is_waiting || (attempt > 0 && is_user_there) {
+                    if !is_waiting {
                         return false;
                     }
                     let terminal = terminal.view.read(cx).terminal().clone();

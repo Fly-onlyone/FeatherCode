@@ -1128,3 +1128,66 @@ async fn test_waiting_for_a_start_ends_when_the_window_closes(cx: &mut TestAppCo
         assert!(!panel.starts_agents());
     });
 }
+
+#[gpui::test]
+async fn test_enter_is_not_pressed_again_after_a_visit_of_the_user(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    install_claude(&window, cx).await;
+    cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.terminal.get_or_insert_default().project.shell =
+                    Some(settings::Shell::Program("cmd.exe".to_string()));
+            });
+        });
+    });
+    let workspace = &window.workspace;
+    start_terminal(&window.panel, "Director", cx);
+    let director = tabs(workspace, cx).remove(0);
+    let (_, session) = start_from_outside(path!("/shown"), cx).await;
+    let SessionConversation::Terminal(terminal_id) = session else {
+        panic!("expected a terminal");
+    };
+    let terminal = window.panel.read_with(cx, |panel, cx| {
+        panel.terminals[&terminal_id]
+            .view
+            .read(cx)
+            .terminal()
+            .clone()
+    });
+    let typed = |cx: &mut VisualTestContext| {
+        let input = terminal.update(cx, |terminal, _| terminal.take_input_log());
+        String::from_utf8(input.concat()).unwrap()
+    };
+    terminal.update(cx, |terminal, cx| terminal.write_output(b"\x1b[?2004h", cx));
+    typed(cx);
+    report(&window.panel, terminal_id, ReportedState::Ready, cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(typed(cx), "\x1b[200~Fix the bug\x1b[201~\r");
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert_eq!(typed(cx), "\r");
+
+    // The user leaves half a sentence there, all between two attempts.
+    let tab = tabs(workspace, cx)
+        .into_iter()
+        .find(|tab| tab.read_with(cx, |tab, _| tab.session() == session))
+        .unwrap();
+    for tab in [&tab, &director] {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.activate_item(tab, true, true, window, cx);
+        });
+        cx.run_until_parked();
+    }
+    cx.update(|window, cx| {
+        assert!(director.focus_handle(cx).contains_focused(window, cx));
+    });
+    typed(cx);
+    for _ in 0..5 {
+        cx.executor().advance_clock(Duration::from_secs(3));
+        cx.run_until_parked();
+    }
+    assert_eq!(typed(cx), "");
+}
