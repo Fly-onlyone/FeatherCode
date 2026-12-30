@@ -1070,9 +1070,9 @@ async fn test_a_session_from_outside_that_cannot_start_leaves_nothing(cx: &mut T
             )
             .unwrap()
     });
-    let started = window
-        .panel
-        .update(cx, |panel, cx| panel.wait_for_start(session, cx));
+    let started = window.panel.update_in(cx, |panel, window, cx| {
+        panel.wait_for_start(session, window.window_handle(), cx)
+    });
     cx.run_until_parked();
     assert_eq!(
         started.await.unwrap_err().to_string(),
@@ -1083,6 +1083,47 @@ async fn test_a_session_from_outside_that_cannot_start_leaves_nothing(cx: &mut T
     assert_eq!(saved(cx), saved_before);
     window.panel.read_with(cx, |panel, _| {
         assert_eq!(panel.terminals.len(), 1);
+        assert!(panel.pending_terminal_tasks.is_empty());
+        assert!(!panel.starts_agents());
+    });
+}
+
+#[gpui::test]
+async fn test_waiting_for_a_start_ends_when_the_window_closes(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    install_claude(&window, cx).await;
+
+    let started = window.panel.update_in(cx, |panel, window, cx| {
+        let session = panel
+            .start_session_terminal(
+                SessionTerminal {
+                    agent: TerminalAgent::by_id("claude"),
+                    options: Default::default(),
+                    title: "From a script".into(),
+                    task: "Fix the bug".into(),
+                    sends_task: true,
+                    working_directory: PathBuf::from(path!("/shown")),
+                    focus: false,
+                },
+                window,
+                cx,
+            )
+            .unwrap();
+        let started = panel.wait_for_start(session, window.window_handle(), cx);
+        // Before the terminal opens. The test holds the panel, as a start for a script does.
+        window.remove_window();
+        started
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(started.is_ready(), "nobody would ever answer the script");
+    assert_eq!(
+        started.await.unwrap_err().to_string(),
+        "The window was closed before the agent started."
+    );
+    window.panel.read_with(cx, |panel, _| {
         assert!(panel.pending_terminal_tasks.is_empty());
         assert!(!panel.starts_agents());
     });

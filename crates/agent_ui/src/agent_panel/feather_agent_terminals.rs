@@ -21,7 +21,7 @@ use feather_terminal_agents::{
 };
 use fs::RemoveOptions;
 use futures::{StreamExt as _, future::Shared};
-use gpui::Global;
+use gpui::{AnyWindowHandle, Global};
 use std::{
     collections::VecDeque,
     ffi::{OsStr, OsString},
@@ -34,6 +34,8 @@ use util::shell::ShellKind;
 use uuid::Uuid;
 
 const START_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+/// Finding the agent and opening its terminal takes a second or two.
+const START_TIMEOUT: Duration = Duration::from_secs(60);
 const REPORT_LATENCY: Duration = Duration::from_millis(50);
 /// How long after new output the agent is looked at. A program that ends leaves a prompt behind,
 /// which is output too.
@@ -428,35 +430,50 @@ impl AgentPanel {
         })
     }
 
-    /// Ends when the terminal of a session is open. An error says why its agent could not start,
-    /// and then nothing of a session that started behind the others is left in the panel.
+    /// Ends when the terminal of a session is open. An error says why its agent did not start, and
+    /// then nothing of a session that started behind the others is left in the panel. It always
+    /// ends: a window that closes takes the start with it, and nothing else would say so.
     pub fn wait_for_start(
         &self,
         conversation: SessionConversation,
+        window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let SessionConversation::Terminal(terminal_id) = conversation else {
             return Task::ready(Ok(()));
         };
         cx.spawn(async move |this, cx| {
+            let mut waited = Duration::ZERO;
             loop {
-                let result = this.update(cx, |this, _| {
+                let is_window_open = window.update(cx, |_, _, _| ()).is_ok();
+                let result = this.update(cx, |this, cx| {
                     if let Some(error) = this.terminal_agents.failed_starts.remove(&terminal_id) {
-                        Some(Err(error))
-                    } else if this.terminals.contains_key(&terminal_id) {
-                        Some(Ok(()))
-                    } else if this.starts_agent(terminal_id) {
-                        None
-                    } else {
-                        Some(Err(anyhow!(
-                            "The session was closed before its agent started."
-                        )))
+                        return Some(Err(error));
                     }
+                    if this.terminals.contains_key(&terminal_id) {
+                        return Some(Ok(()));
+                    }
+                    let problem = if !is_window_open {
+                        "The window was closed before the agent started."
+                    } else if !this.starts_agent(terminal_id) {
+                        "The session was closed before its agent started."
+                    } else if waited >= START_TIMEOUT {
+                        "The terminal of the agent did not open in time."
+                    } else {
+                        return None;
+                    };
+                    // It must not open later, when nobody expects it any more.
+                    this.pending_terminal_tasks.remove(&terminal_id);
+                    this.forget_agent(terminal_id, cx);
+                    cx.emit(AgentPanelEvent::EntryChanged);
+                    cx.notify();
+                    Some(Err(anyhow!(problem)))
                 })?;
                 if let Some(result) = result {
                     return result;
                 }
                 cx.background_executor().timer(START_CHECK_INTERVAL).await;
+                waited += START_CHECK_INTERVAL;
             }
         })
     }

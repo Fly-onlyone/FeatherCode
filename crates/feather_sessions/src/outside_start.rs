@@ -186,7 +186,13 @@ async fn start_in_window(
     let panel = panel_of(&session.workspace, cx)?;
     let mut report = None;
     if agent.says_when_ready() {
-        report = wait_for_agent(&panel, session.conversation, has_prompt, cx).await;
+        match wait_for_agent(&panel, session.conversation, has_prompt, cx).await {
+            Ok(reported) => report = reported,
+            Err(error) => {
+                drop(panel);
+                return Err(session.take_back(error, cx).await);
+            }
+        }
     }
     let is_ready = report.is_some() || !agent.says_when_ready();
     let problem = (!is_ready).then(|| {
@@ -241,8 +247,11 @@ async fn start_in_project(
         };
         start_conversation(&workspace, start, None, window, cx)
     })??;
+    let window = cx.window_handle();
     panel_of(&workspace, cx)?
-        .update(cx, |panel, cx| panel.wait_for_start(conversation, cx))
+        .update(cx, |panel, cx| {
+            panel.wait_for_start(conversation, window, cx)
+        })
         .await?;
     cx.update(|_, cx| {
         let project = workspace.read(cx).project().clone();
@@ -252,6 +261,7 @@ async fn start_in_project(
             conversation,
             workspace,
             folder,
+            worktrees: None,
         })
     })?
 }
@@ -315,21 +325,32 @@ async fn start_in_worktree(
 }
 
 /// The id of the conversation, once the agent is ready or has taken its prompt. `None` when that
-/// takes too long: it can be asking the user something first.
+/// takes too long: it can be asking the user something first. An error when the session was closed,
+/// because its agent ended with it.
 async fn wait_for_agent(
     panel: &Entity<AgentPanel>,
     conversation: SessionConversation,
     has_prompt: bool,
     cx: &mut AsyncWindowContext,
-) -> Option<Option<SharedString>> {
+) -> Result<Option<Option<SharedString>>> {
     for _ in 0..READY_CHECKS {
-        let report = panel.read_with(cx, |panel, _| panel.reported_state(conversation));
+        let (report, is_there) = panel.read_with(cx, |panel, _| {
+            let is_there = match conversation {
+                SessionConversation::Terminal(terminal_id) => panel.has_terminal(terminal_id),
+                SessionConversation::Thread(_) => true,
+            };
+            (panel.reported_state(conversation), is_there)
+        });
         if let Some((state, session_id)) = report
             && (!has_prompt || state != TerminalAgentState::Ready)
         {
-            return Some(session_id);
+            return Ok(Some(session_id));
         }
+        ensure!(
+            is_there && cx.update(|_, _| ()).is_ok(),
+            "The session was closed before its agent was at work."
+        );
         cx.background_executor().timer(CHECK_INTERVAL).await;
     }
-    None
+    Ok(None)
 }

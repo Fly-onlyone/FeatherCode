@@ -882,6 +882,34 @@ async fn test_a_prompt_that_must_be_typed_is_sent_once_the_agent_is_ready(cx: &m
     assert_eq!(typed(&panel, terminal_id, cx), "");
 }
 
+#[gpui::test]
+async fn test_a_terminal_that_never_opens_is_given_up(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let terminal_id = TerminalId::new();
+    let started = panel.update_in(cx, |panel, window, cx| {
+        let agent = TerminalAgent::by_id("claude").unwrap();
+        panel
+            .terminal_agents
+            .sessions
+            .insert(terminal_id, AgentSession::new(agent, None));
+        let session = SessionConversation::Terminal(terminal_id);
+        panel.wait_for_start(session, window.window_handle(), cx)
+    });
+    cx.run_until_parked();
+    assert!(!started.is_ready());
+    for _ in 0..START_TIMEOUT.as_millis() / START_CHECK_INTERVAL.as_millis() {
+        cx.executor().advance_clock(START_CHECK_INTERVAL);
+        cx.run_until_parked();
+    }
+    assert!(started.is_ready());
+    assert_eq!(
+        started.await.unwrap_err().to_string(),
+        "The terminal of the agent did not open in time."
+    );
+    panel.read_with(cx, |panel, _| assert!(!panel.starts_agent(terminal_id)));
+}
+
 #[cfg(windows)]
 #[gpui::test]
 async fn test_a_prompt_goes_to_the_agent_with_its_command(cx: &mut TestAppContext) {

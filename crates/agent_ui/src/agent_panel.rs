@@ -2338,6 +2338,13 @@ impl AgentPanel {
                 }
             };
             this.update_in(cx, |this, window, cx| {
+                // Feather: this start was given up meanwhile, and its folder can be gone.
+                if !select
+                    && !this.starts_agent(terminal_id)
+                    && this.pending_terminal_spawn != Some(terminal_id)
+                {
+                    return;
+                }
                 let terminal_for_init_command = terminal.clone();
                 let terminal_view = cx.new(|cx| {
                     let mut view =

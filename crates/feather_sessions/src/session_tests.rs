@@ -980,20 +980,92 @@ async fn test_a_window_that_closes_leaves_no_worktree(cx: &mut TestAppContext) {
     let project = workspace.update(cx, |workspace, cx| load_project(workspace, cx));
     let project = project.await.unwrap();
     let started = cx.update(|window, cx| {
-        let started = start_session(
+        start_session(
             workspace.downgrade(),
             project,
             request(SessionAgent::Agent(Agent::Stub)),
             Cancellation::default(),
             window,
             cx,
-        );
-        window.remove_window();
-        started
+        )
     });
+    // The folder is made right before Git makes the worktree in it.
+    let worktrees = shown.path().join("worktrees");
+    wait_until(cx, |_| worktrees.exists());
+    cx.update(|window, _| window.remove_window());
     assert!(started.await.is_err());
     assert_eq!(git(&app, &["worktree", "list"]), before);
     assert_eq!(git(&app, &["branch", "--list", "feather/*"]), "");
+    assert!(!worktrees.exists());
+}
+
+/// Starts a session in a new worktree for a script, and closes the window on the way.
+async fn close_window_during_a_start(closes_with_the_tab: bool, cx: &mut TestAppContext) {
+    let shown = project_folder(true);
+    let app = shown.path().join("app");
+    let (multi_workspace, workspace, mut cx) = open_project(&app, cx).await;
+    let cx = &mut cx;
+    use_session_tabs(cx);
+    install_agent(&shown.path().join("tools"), cx);
+    let before = git(&app, &["worktree", "list"]);
+    if closes_with_the_tab {
+        // It is there before the terminal of the agent opens.
+        cx.update(|_, cx| {
+            cx.observe_new(|_: &mut AgentSessionTab, window, _| {
+                window.unwrap().remove_window();
+            })
+            .detach();
+        });
+    }
+
+    let request = OutsideStart {
+        in_new_worktree: true,
+        ..outside_start(&app)
+    };
+    let mut starting =
+        Some(cx.update(|_, cx| cx.spawn(async move |cx| start_from_outside(request, cx).await)));
+    if !closes_with_the_tab {
+        wait_until(cx, |cx| !terminal_ids(&multi_workspace, cx).is_empty());
+        cx.update(|window, _| window.remove_window());
+    }
+    // As in the app, where only the window holds them.
+    drop((multi_workspace, workspace));
+    let mut result = None;
+    wait_until(cx, |_| {
+        if starting
+            .as_ref()
+            .is_some_and(|starting| starting.is_ready())
+        {
+            result = starting.take();
+        }
+        result.is_some()
+    });
+    let error = result.unwrap().await.unwrap_err();
+    assert!(error.to_string().contains("was closed before"), "{error:#}");
+    cx.run_until_parked();
+    assert_eq!(git(&app, &["worktree", "list"]), before);
+    assert_eq!(git(&app, &["branch", "--list", "feather/*"]), "");
+    let saved = cx.cx.update(|cx| {
+        TerminalThreadMetadataStore::global(cx)
+            .read(cx)
+            .entries()
+            .count()
+    });
+    assert_eq!(saved, 0);
+}
+
+#[gpui::test]
+async fn test_a_script_gets_an_answer_when_the_window_closes_before_the_terminal_opens(
+    cx: &mut TestAppContext,
+) {
+    close_window_during_a_start(true, cx).await;
+}
+
+#[gpui::test]
+async fn test_a_script_gets_an_answer_when_the_window_closes_before_the_agent_is_at_work(
+    cx: &mut TestAppContext,
+) {
+    close_window_during_a_start(false, cx).await;
 }
 
 #[gpui::test]

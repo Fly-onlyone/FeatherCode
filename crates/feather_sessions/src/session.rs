@@ -6,7 +6,8 @@ use std::{
 };
 
 use agent_ui::{
-    Agent, AgentPanel, NewExternalAgentThread, SessionConversation, SessionTerminal, ThreadId,
+    Agent, AgentPanel, NewExternalAgentThread, SessionConversation, SessionStore, SessionTerminal,
+    ThreadId, terminal_thread_metadata_store::TerminalThreadMetadataStore,
 };
 use anyhow::{Context as _, Result, anyhow, ensure};
 use collections::HashSet;
@@ -93,6 +94,50 @@ pub struct StartedSession {
     /// The workspace of its project.
     pub workspace: Entity<Workspace>,
     pub folder: PathBuf,
+    /// `None` when the session works in the project folder itself.
+    pub worktrees: Option<SessionWorktrees>,
+}
+
+/// What was created for a session.
+pub struct SessionWorktrees {
+    sources: Vec<Source>,
+    created: Vec<CreatedWorktree>,
+    record: SessionRecord,
+}
+
+impl StartedSession {
+    /// Leaves nothing of the session, and returns the error. Only for one whose agent has done
+    /// nothing yet.
+    pub async fn take_back(
+        self,
+        error: anyhow::Error,
+        cx: &mut AsyncWindowContext,
+    ) -> anyhow::Error {
+        let conversation = self.conversation;
+        let error = match self.worktrees {
+            Some(SessionWorktrees {
+                sources,
+                created,
+                record,
+            }) => take_back(&sources, created, &record, self.workspace, error, cx).await,
+            None => {
+                drop(self.workspace);
+                error
+            }
+        };
+        // Its panel saves the session as long as it is there.
+        AsyncApp::update(cx, |cx| {
+            if let SessionConversation::Terminal(terminal_id) = conversation
+                && let Some(store) = TerminalThreadMetadataStore::try_global(cx)
+            {
+                store.update(cx, |store, cx| store.delete(terminal_id, cx));
+            }
+            if let Some(store) = SessionStore::try_global(cx) {
+                store.update(cx, |store, cx| store.forget(conversation, cx));
+            }
+        });
+        error
+    }
 }
 
 /// Runs an operation on a repository after the Git commands that it already waits for.
@@ -251,6 +296,7 @@ pub fn start_session(
                         conversation,
                         workspace,
                         folder,
+                        worktrees: None,
                     })
                 })?;
             }
@@ -325,6 +371,11 @@ pub fn start_session(
             conversation,
             workspace: session_workspace,
             folder,
+            worktrees: Some(SessionWorktrees {
+                sources,
+                created,
+                record,
+            }),
         })
     })
 }
@@ -352,8 +403,11 @@ async fn start_in_worktree(
         let panel = workspace
             .read_with(cx, |workspace, cx| workspace.panel::<AgentPanel>(cx))
             .context(NO_AGENT_PANEL)?;
+        let window = cx.window_handle();
         panel
-            .update(cx, |panel, cx| panel.wait_for_start(conversation, cx))
+            .update(cx, |panel, cx| {
+                panel.wait_for_start(conversation, window, cx)
+            })
             .await?;
     }
     Ok(conversation)
