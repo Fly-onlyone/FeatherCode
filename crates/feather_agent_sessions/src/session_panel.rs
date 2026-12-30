@@ -36,8 +36,8 @@ use workspace::{
     dock::{DockPosition, Panel, PanelEvent},
 };
 use zed_actions::feather_agent_sessions::{
-    CopySessionId, DeleteSelected, RenameSelected, ToggleArchived, ToggleFocus, TogglePinned,
-    ToggleUnread,
+    CopySessionId, DeleteSelected, RenameSelected, ToggleArchived, ToggleFocus, ToggleKeepRunning,
+    TogglePinned, ToggleUnread,
 };
 
 use crate::{
@@ -833,6 +833,15 @@ impl AgentSessionsPanel {
         if !jobs.is_empty() {
             spoken.push_str(", waits for its next scheduled run");
         }
+        let kept = if session.is_busy() {
+            Vec::new()
+        } else {
+            list.keep_texts(conversation)
+        };
+        for text in &kept {
+            spoken.push_str(", ");
+            spoken.push_str(text);
+        }
         let project = with_project.then(|| session.project.name());
         if let Some(project) = &project {
             spoken.push_str(", in ");
@@ -896,6 +905,19 @@ impl AgentSessionsPanel {
                                 .color(Color::Muted),
                         )
                         .tooltip(Tooltip::text(jobs_text(&jobs))),
+                )
+            })
+            .when(!kept.is_empty(), |this| {
+                this.child(
+                    div()
+                        .id(("agent-session-kept", index))
+                        .debug_selector(move || format!("agent-session-kept-{index}"))
+                        .child(
+                            Icon::new(IconName::Power)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .tooltip(Tooltip::text(kept.join("\n"))),
                 )
             })
             .when(running.is_some(), |this| {
@@ -1312,6 +1334,9 @@ impl Render for AgentSessionsPanel {
             }))
             .on_action(cx.listener(|this, _: &ToggleUnread, _, cx| {
                 this.toggle_unread(this.targets(), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleKeepRunning, _, cx| {
+                this.toggle_keep_running(this.targets(), cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleArchived, window, cx| {
                 this.toggle_archived(this.targets(), window, cx);

@@ -403,6 +403,8 @@ pub mod feather_agent_sessions {
             TogglePinned,
             /// Marks the selected session as unread, or as read.
             ToggleUnread,
+            /// Keeps the selected session running when its window closes, or no longer.
+            ToggleKeepRunning,
             /// Archives the selected session, or brings it back.
             ToggleArchived,
             /// Deletes the selected session.

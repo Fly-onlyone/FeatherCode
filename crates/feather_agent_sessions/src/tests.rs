@@ -2,8 +2,8 @@ use std::path::Path;
 
 use agent_client_protocol::v2::schema as acp;
 use agent_ui::{
-    AgentPanel, CostSource, SessionConversation, SessionExtras, SessionGroupId, SessionStore,
-    StoredCost, TerminalId, ThreadId, ThreadWork,
+    AgentPanel, ClosedWindowsGoOn, CostSource, SessionConversation, SessionExtras, SessionGroupId,
+    SessionStore, StoredCost, TerminalId, ThreadId, ThreadWork,
     terminal_thread_metadata_store::{TerminalThreadMetadata, TerminalThreadMetadataStore},
     thread_metadata_store::{ThreadMetadata, ThreadMetadataStore},
 };
@@ -686,12 +686,95 @@ async fn archiving_a_session_with_a_job_asks_first(cx: &mut TestAppContext) {
     assert!(!is_running(cx));
 
     let session = session("/alpha", "Fix it", 1);
-    let detail = delete_detail(&[&session], &[job], false);
+    let detail = delete_detail(&[&session], &[job], &[], false);
     assert!(
         detail.contains("Check the build, every hour at :23"),
         "{detail}"
     );
-    assert!(!delete_detail(&[&session], &[], false).contains("Scheduled"));
+    assert!(!delete_detail(&[&session], &[], &[], false).contains("Scheduled"));
+}
+
+#[gpui::test]
+async fn a_session_that_the_user_keeps_says_so_and_asks_before_it_ends(cx: &mut TestAppContext) {
+    let (window, cx) = open_window(cx).await;
+    cx.update(|_, cx| {
+        agent::ThreadStore::init_global(cx);
+        language_model::LanguageModelRegistry::test(cx);
+    });
+    let agents = window.workspace.update_in(cx, |workspace, window, cx| {
+        let agents = cx.new(|cx| AgentPanel::test_new(workspace, window, cx));
+        workspace.add_panel(agents.clone(), window, cx);
+        agents
+    });
+    let [claude, gemini] = ["claude", "gemini"].map(|agent| {
+        agents
+            .update_in(cx, |agents, window, cx| {
+                agents.insert_test_agent_terminal(agent, "Fix it", window, cx)
+            })
+            .unwrap()
+    });
+    agents.update_in(cx, |agents, window, cx| {
+        agents.report_test_agent(claude, ReportedState::Done, window, cx);
+    });
+    let closed = SessionConversation::Thread(save_thread("Closed", path!("/alpha"), 1, cx));
+    let sessions = [
+        SessionConversation::Terminal(claude),
+        SessionConversation::Terminal(gemini),
+        closed,
+    ];
+    settle(cx);
+    let toggle = |cx: &mut VisualTestContext| {
+        window.panel.update(cx, |panel, cx| {
+            panel.toggle_keep_running(sessions.to_vec(), cx);
+        });
+        settle(cx);
+    };
+    let are_kept = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let store = SessionStore::global(cx);
+            sessions.map(|session| store.read(cx).keeps_running(session))
+        })
+    };
+    let texts = |session: SessionConversation, cx: &mut VisualTestContext| {
+        window
+            .panel
+            .read_with(cx, |panel, cx| panel.list.read(cx).keep_texts(session))
+    };
+
+    toggle(cx);
+    assert_eq!(are_kept(cx), [false; 3], "no window can hide here");
+    cx.update(|_, cx| cx.set_global(ClosedWindowsGoOn));
+    toggle(cx);
+    // Gemini does not tell what it does.
+    assert_eq!(are_kept(cx), [true, false, true]);
+    assert_eq!(texts(sessions[0], cx), ["Kept running by you"]);
+    // Its tab is closed, and nothing of it runs.
+    assert!(texts(closed, cx).is_empty());
+
+    window.panel.update_in(cx, |panel, window, cx| {
+        panel.toggle_archived(vec![sessions[0]], window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.pending_prompt().unwrap(),
+        (
+            "A session is kept running. Archive and end it?".to_string(),
+            "Kept running by you.".to_string()
+        )
+    );
+    cx.simulate_prompt_answer("Archive");
+    settle(cx);
+    agents.read_with(cx, |agents, _| assert!(!agents.has_terminal(claude)));
+    assert!(texts(sessions[0], cx).is_empty());
+    // Only the user turns it off.
+    assert_eq!(are_kept(cx), [true, false, true]);
+    toggle(cx);
+    assert_eq!(are_kept(cx), [false; 3]);
+
+    let session = session("/alpha", "Fix it", 1);
+    let kept = ["Kept running by you".to_string()];
+    let detail = delete_detail(&[&session], &[], &kept, false);
+    assert!(detail.contains(" Kept running by you. "), "{detail}");
 }
 
 #[gpui::test]
