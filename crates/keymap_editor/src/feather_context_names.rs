@@ -436,15 +436,36 @@ fn describe(predicate: &Predicate, unknown: &mut Vec<String>) -> Described {
         Predicate::And(..) => {
             let mut terms = Vec::new();
             conjunction(predicate, &mut terms);
+            if let Some(place) = place_bound_at_the_workspace(&terms) {
+                return describe(place, unknown);
+            }
             describe_all(&terms, &mut described, unknown);
         }
         Predicate::Or(..) => {
             let mut terms = Vec::new();
             disjunction(predicate, &mut terms);
+            // `X || !X` only says how deep the binding is.
+            if let [first, Predicate::Not(second)] = terms.as_slice()
+                && **first == **second
+            {
+                return described;
+            }
             describe_either(&terms, &mut described, unknown);
         }
     }
     described
+}
+
+/// The place X of `Workspace && !(!X)`. It is so written that a binding of the user for the workspace
+/// wins, and to the user it is X.
+fn place_bound_at_the_workspace<'a>(terms: &[&'a Predicate]) -> Option<&'a Predicate> {
+    let [Predicate::Identifier(workspace), Predicate::Not(outer)] = terms else {
+        return None;
+    };
+    match outer.as_ref() {
+        Predicate::Not(place) if workspace == "Workspace" => Some(place.as_ref()),
+        _ => None,
+    }
 }
 
 fn describe_all(terms: &[&Predicate], described: &mut Described, unknown: &mut Vec<String>) {
@@ -685,6 +706,12 @@ mod tests {
             ("Editor && mode == full", "Code editor"),
             ("Terminal && selection", "Terminal, while text is selected"),
             ("!Terminal", "Anywhere, not in Terminal"),
+            ("Workspace || !Workspace", "Anywhere"),
+            ("Workspace && !(!(Editor && mode == full))", "Code editor"),
+            (
+                "Workspace && !(!(CommitPanel > CommitList))",
+                "Commit window, list of commits",
+            ),
             ("Picker > Editor", "Search field of a list"),
             (
                 "FeatherSearchEverywhere > Picker > Editor",
