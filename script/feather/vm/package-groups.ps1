@@ -8655,19 +8655,19 @@ Invoke-Git worktree add -q -b mine .claude/worktrees/mine
             (New-Check "another size with a larger font" ($sizes["200 with font 20"] -ne $sizes["200"]) $all)) -Look "text and icons as large in every 'toolbox-zoom-*-font-16'"
     }
 
-    Invoke-Step -Id "T55.4" -Title "Ctrl with =, - and 0 zooms the window from everywhere" -Expect "110, then 100, then 125, then 100 percent in each place" -LimitSec 420 {
+    Invoke-Step -Id "T55.4" -Title "Ctrl with =, - and 0, and + and - of the number pad, zoom the window from everywhere" -Expect "110 and 100 by the number pad, then 110, 100, 125 and 100 percent in each place" -LimitSec 420 {
         Set-AgentSettings
         Start-Feather $project
         $wrong = @()
         $try = {
             param([string]$Place)
             $seen = @()
-            foreach ($press in @("ctrl+equals"), @("ctrl+minus"), @("ctrl+equals", "ctrl+equals"), @("ctrl+0")) {
+            foreach ($press in @("ctrl+add"), @("ctrl+subtract"), @("ctrl+equals"), @("ctrl+minus"), @("ctrl+equals", "ctrl+equals"), @("ctrl+0")) {
                 foreach ($key in $press) { Send-Keys $key; Wait-Settled "one zoom step" 1 }
                 $seen += Get-ZoomSetting
-                if ($seen.Count -eq 3) { Add-Picture "zoom-125-$Place" }
+                if ($seen.Count -eq 5) { Add-Picture "zoom-125-$Place" }
             }
-            if (($seen -join " ") -ne "110 100 125 100") { "$($Place): $($seen -join ' ')" }
+            if (($seen -join " ") -ne "110 100 110 100 125 100") { "$($Place): $($seen -join ' ')" }
         }
         Open-InApp "$project\notes.md"
         $wrong += & $try "editor"
@@ -8689,7 +8689,7 @@ Invoke-Git worktree add -q -b mine .claude/worktrees/mine
         Wait-Settled "Settings" 3
         $wrong += & $try "settings"
         Send-Keys "esc", "esc"
-        Set-Checks @(New-Check "110 100 125 100 in every place" (-not $wrong) ($wrong -join " | ")) -Look "the place has the keyboard and the whole window is larger in each 'zoom-125-*'"
+        Set-Checks @(New-Check "110 100 110 100 125 100 in every place" (-not $wrong) ($wrong -join " | ")) -Look "the place has the keyboard and the whole window is larger in each 'zoom-125-*'"
     }
 
     Stop-App

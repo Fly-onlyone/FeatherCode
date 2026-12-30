@@ -75,7 +75,7 @@ Some shortcuts mean something else inside a tool window, such as the Commit wind
 | Select all matches | `Ctrl+Alt+Shift+J` |
 | Add a caret | `Alt+Click`, `Alt+Shift+Click` |
 | Fold or unfold | `Ctrl+Alt+-`, `Ctrl+Alt+=` |
-| Fold or unfold everything | `Ctrl+Shift+-`, `Ctrl+Shift+=` |
+| Fold or unfold everything | `Ctrl+Alt+Shift+-`, `Ctrl+Alt+Shift+=` |
 | Remove the surrounding block | `Ctrl+Shift+Delete` |
 | Line comment | `Ctrl+/` |
 | Block comment | `Ctrl+Shift+/` |

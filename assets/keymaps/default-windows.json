@@ -44,6 +44,8 @@
     "bindings": {
       "ctrl-=": "zed::ZoomIdeIn",
       "ctrl-shift-=": "zed::ZoomIdeIn",
+      // The plus of the number pad.
+      "ctrl-+": "zed::ZoomIdeIn",
       "ctrl--": "zed::ZoomIdeOut",
       "ctrl-0": "zed::ResetIdeZoom",
     },

@@ -98,7 +98,9 @@
       "ctrl-alt--": "editor::Fold",
       "ctrl-alt-=": "editor::UnfoldLines",
       "ctrl-shift--": "editor::FoldAll",
-      "ctrl-shift-=": "editor::UnfoldAll",
+      "ctrl-alt-shift--": "editor::FoldAll",
+      // Not `ctrl-shift-=`: Windows makes one chord of it and the plus of the number pad.
+      "ctrl-alt-shift-=": "editor::UnfoldAll",
       "ctrl-[": "feather_editor::MoveToCodeBlockStart",
       "ctrl-]": "feather_editor::MoveToCodeBlockEnd",
       "ctrl-shift-[": "feather_editor::SelectToCodeBlockStart",

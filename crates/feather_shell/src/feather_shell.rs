@@ -157,6 +157,9 @@ mod tests {
             }
             for (keys, action_name) in [
                 ("ctrl-=", "zed::ZoomIdeIn"),
+                // Both are the plus of the number pad on Windows.
+                ("ctrl-+", "zed::ZoomIdeIn"),
+                ("ctrl-shift-=", "zed::ZoomIdeIn"),
                 ("ctrl--", "zed::ZoomIdeOut"),
                 ("ctrl-0", "zed::ResetIdeZoom"),
                 ("alt-shift-=", "zed::ZoomIdeIn"),
@@ -224,7 +227,9 @@ mod tests {
             for section in sections {
                 let bindings = section["bindings"].as_object().into_iter().flatten();
                 for (keys, _) in bindings {
-                    if ["ctrl-=", "ctrl--", "ctrl-0"].contains(&keys.as_str()) {
+                    if ["ctrl-=", "ctrl-shift-=", "ctrl-+", "ctrl--", "ctrl-0"]
+                        .contains(&keys.as_str())
+                    {
                         let context = section["context"].as_str().unwrap_or("none");
                         taken.push(format!("{keys} in {context}"));
                     }
@@ -235,14 +240,18 @@ mod tests {
             taken,
             [
                 "ctrl-= in Workspace || !Workspace",
+                "ctrl-shift-= in Workspace || !Workspace",
+                "ctrl-+ in Workspace || !Workspace",
                 "ctrl-- in Workspace || !Workspace",
                 "ctrl-0 in Workspace || !Workspace",
                 "ctrl-= in ImageViewer",
+                "ctrl-+ in ImageViewer",
                 "ctrl-- in ImageViewer",
                 "ctrl-0 in ImageViewer",
                 // The digits of the Switcher name the tool windows.
                 "ctrl-0 in FeatherSwitcher",
                 "ctrl-= in DatabaseDiagram",
+                "ctrl-+ in DatabaseDiagram",
                 "ctrl-- in DatabaseDiagram",
             ]
         );

@@ -48,6 +48,8 @@ The zoom makes the whole window larger or smaller: text, icons, rows, tabs and b
 | Zoom out | `Ctrl+-` or `Alt+Shift+-` | **Zoom Out** |
 | Back to 100 percent | `Ctrl+0` or `Alt+Shift+0` | **Reset Zoom** |
 
+The plus and minus of the number pad work too. They no longer unfold and fold in the editor: see [Keyboard shortcuts](shortcuts.md).
+
 An image and a database diagram have a zoom of their own on `Ctrl+=` and `Ctrl+-`. The `Alt+Shift` keys zoom the window there too.
 
 The zoom does not change your font sizes. You can also set it in Settings, on the page **Appearance**, as **IDE Zoom**, or in the settings file as `ide_zoom`. Above 100 percent, a tool window can be drawn wider than you set it, so that its header fits. The window of the [tray application](../tray.md) keeps its size.
