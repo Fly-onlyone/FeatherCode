@@ -32,9 +32,24 @@ impl Domain for ProjectOriginsDb {
 db::static_connection!(ProjectOriginsDb, [WorkspaceDb]);
 
 impl ProjectOriginsDb {
-    // Only for a row that is new. One from before can be a project of the user.
+    /// Before the project is saved for the first time. That save takes the signs of the user out of
+    /// a row from before the table, so they are written down here.
+    pub(crate) async fn opened_in_background(
+        &self,
+        workspace_id: WorkspaceId,
+        is_new: bool,
+    ) -> Result<()> {
+        if is_new {
+            self.opened_for_session(workspace_id).await
+        } else if project_origin(self, workspace_id.into())? == ProjectOrigin::User {
+            self.opened_by_user(workspace_id).await
+        } else {
+            Ok(())
+        }
+    }
+
     query! {
-        pub(crate) async fn opened_for_session(workspace_id: WorkspaceId) -> Result<()> {
+        async fn opened_for_session(workspace_id: WorkspaceId) -> Result<()> {
             INSERT OR IGNORE INTO feather_project_origins(workspace_id, opened_by_user)
             VALUES (?, 0)
         }

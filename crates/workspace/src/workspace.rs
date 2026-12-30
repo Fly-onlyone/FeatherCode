@@ -2464,9 +2464,12 @@ impl Workspace {
             } else {
                 db.next_id().await.unwrap_or_else(|_| Default::default())
             };
-            if open_mode == OpenMode::Background && serialized_workspace.is_none() {
+            if open_mode == OpenMode::Background {
                 let origins = cx.update(|cx| ProjectOriginsDb::global(cx));
-                origins.opened_for_session(workspace_id).await.log_err();
+                origins
+                    .opened_in_background(workspace_id, serialized_workspace.is_none())
+                    .await
+                    .log_err();
             }
 
             let toolchains = db.toolchains(workspace_id).await?;
@@ -8655,12 +8658,15 @@ impl Workspace {
 
                 let mut center_group = build_serialized_pane_group(&self.center.root, window, cx);
                 let mut docks = build_serialized_docks(self, window, cx);
+                let mut recent_navigation_history =
+                    self.persisted_recent_navigation_history.clone();
                 if let Some(restoring_from) = self.restoring_from.borrow().clone() {
                     if self.restoring_workspace.get() {
                         center_group = restoring_from
                             .center_group
                             .with_panes_opened_while_restoring(center_group);
                         docks = restoring_from.docks;
+                        recent_navigation_history = restoring_from.recent_navigation_history;
                         add_saved_rows(&mut bookmarks, restoring_from.bookmarks, |bookmark| {
                             bookmark.row
                         });
@@ -8674,7 +8680,6 @@ impl Workspace {
                     .then(|| docks.clone());
                 let window_bounds = Some(SerializedWindowBounds(window.window_bounds()));
                 let identity_paths_hint = self.project_group_key(cx).path_list().clone();
-                let recent_navigation_history = self.persisted_recent_navigation_history.clone();
                 let path_style = self.path_style(cx);
 
                 let serialized_workspace = SerializedWorkspace {

@@ -661,4 +661,78 @@ mod tests {
             .await;
         assert!(is_recent().await);
     }
+
+    /// A row of version 1.0.1: only the history of files shows that the user opened the project.
+    #[gpui::test]
+    async fn test_a_session_keeps_an_older_worktree_of_the_user_and_its_history(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let app_state = cx.update(AppState::test);
+        let fs = app_state.fs.clone();
+        let folder = PathBuf::from(path!("/of-user/worktrees/fix"));
+        fs.as_fake()
+            .insert_tree(
+                &folder,
+                json!({ ".git": "gitdir: /of-user/.git/worktrees/fix", "file.txt": "" }),
+            )
+            .await;
+        let (_, _, cx) = open_window(cx).await;
+        let db = cx.update(|_, cx| WorkspaceDb::global(cx));
+        let workspace_id = db.next_id().await.unwrap();
+        let history = vec![folder.join("file.txt")];
+        db.save_workspace(SerializedWorkspace {
+            id: workspace_id,
+            paths: PathList::new(&[&folder]),
+            identity_paths: None,
+            location: SerializedWorkspaceLocation::Local,
+            center_group: SerializedPaneGroup::Pane(SerializedPane::new(Vec::new(), true, 0)),
+            window_bounds: Default::default(),
+            display: Default::default(),
+            docks: DockStructure::default(),
+            centered_layout: false,
+            bookmarks: Default::default(),
+            breakpoints: Default::default(),
+            session_id: None,
+            window_id: None,
+            user_toolchains: Default::default(),
+            recent_navigation_history: history.clone(),
+            path_style: PathStyle::local(),
+        })
+        .await;
+
+        let opening = cx.update(|window, cx| {
+            Workspace::new_local(
+                vec![folder.clone()],
+                app_state,
+                window.window_handle().downcast::<MultiWorkspace>(),
+                None,
+                None,
+                OpenMode::Background,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let of_session = opening.await.unwrap().workspace;
+        of_session
+            .update_in(cx, |workspace, window, cx| {
+                assert_eq!(workspace.database_id(), Some(workspace_id));
+                workspace.flush_serialization(window, cx)
+            })
+            .await;
+
+        let recent = db.recent_project_workspaces(fs.as_ref()).await.unwrap();
+        assert!(
+            recent
+                .iter()
+                .any(|workspace| workspace.workspace_id == workspace_id)
+        );
+        let origin = db::feather_project_origins::project_origin(&db, workspace_id.into());
+        assert_eq!(
+            origin.unwrap(),
+            db::feather_project_origins::ProjectOrigin::User
+        );
+        let saved = db.workspace_for_id(workspace_id).unwrap();
+        assert_eq!(saved.recent_navigation_history, history);
+    }
 }
