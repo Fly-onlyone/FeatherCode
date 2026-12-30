@@ -257,6 +257,50 @@ mod tests {
         );
     }
 
+    /// The keys that made room for the zoom. At the depth of the workspace, a binding that the user
+    /// has for a workspace is later in the keymap and wins.
+    #[test]
+    fn the_keys_to_fold_and_expand_lose_to_those_of_the_user() {
+        for (keymap, focused) in [
+            (
+                include_str!("../../../assets/keymaps/feather/jetbrains.json"),
+                &["Editor mode=full"][..],
+            ),
+            (
+                include_str!("../../../assets/keymaps/feather/commit_window.json"),
+                &["CommitPanel", "CommitList"],
+            ),
+            (
+                include_str!("../../../assets/keymaps/feather/tool_windows.json"),
+                &["FindPanel not_editing"],
+            ),
+            (
+                include_str!("../../../assets/keymaps/feather/tool_windows.json"),
+                &["ProblemsPanel"],
+            ),
+        ] {
+            let contexts = |focused: &[&str]| {
+                ["Workspace", "Dock"]
+                    .iter()
+                    .chain(focused)
+                    .map(|context| KeyContext::parse(context).unwrap())
+                    .collect::<Vec<_>>()
+            };
+            let sections: Vec<Value> = settings::parse_json_with_comments(keymap).unwrap();
+            let depths = sections
+                .iter()
+                .filter(|section| section["bindings"].get("ctrl-alt-=").is_some())
+                .filter_map(|section| {
+                    let context = section["context"].as_str().unwrap();
+                    let predicate = gpui::KeyBindingContextPredicate::parse(context).unwrap();
+                    assert_eq!(predicate.depth_of(&contexts(&["Terminal"])), None);
+                    predicate.depth_of(&contexts(focused))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(depths, [1], "{focused:?}");
+        }
+    }
+
     #[gpui::test]
     fn the_zoom_keys_of_the_user_and_of_images_win(cx: &mut TestAppContext) {
         cx.update(|cx| {

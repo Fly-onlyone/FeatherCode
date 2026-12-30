@@ -89,18 +89,26 @@
     },
   },
   {
+    // Feather: bound at the depth of the workspace, where a binding of the user's keymap wins.
+    // `!(!X)` is true there when X is anywhere on the way to the focus.
+    "context": "Workspace && !(!(Editor && mode == full))",
+    "use_key_equivalents": true,
+    "bindings": {
+      // Without `Alt` these keys zoom the window.
+      "ctrl-alt--": "editor::Fold",
+      "ctrl-alt-=": "editor::UnfoldLines",
+      "ctrl-alt-shift--": "editor::FoldAll",
+      // Not `ctrl-shift-=`: Windows makes one chord of it and the plus of the number pad.
+      "ctrl-alt-shift-=": "editor::UnfoldAll",
+    },
+  },
+  {
     "context": "Editor && mode == full",
     "use_key_equivalents": true,
     "bindings": {
       "alt-up": "editor::GoToPreviousSymbol",
       "alt-down": "editor::GoToNextSymbol",
-      // Without `Alt` these keys zoom the window.
-      "ctrl-alt--": "editor::Fold",
-      "ctrl-alt-=": "editor::UnfoldLines",
       "ctrl-shift--": "editor::FoldAll",
-      "ctrl-alt-shift--": "editor::FoldAll",
-      // Not `ctrl-shift-=`: Windows makes one chord of it and the plus of the number pad.
-      "ctrl-alt-shift-=": "editor::UnfoldAll",
       "ctrl-[": "feather_editor::MoveToCodeBlockStart",
       "ctrl-]": "feather_editor::MoveToCodeBlockEnd",
       "ctrl-shift-[": "feather_editor::SelectToCodeBlockStart",

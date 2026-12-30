@@ -74,6 +74,15 @@
     },
   },
   {
+    // Feather: at the depth of the workspace, as for the editor in `jetbrains.json`.
+    "context": "Workspace && !(!(FindPanel && not_editing))",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-alt-=": "feather_find::ExpandAll",
+      "ctrl-alt--": "feather_find::CollapseAll",
+    },
+  },
+  {
     // Feather: the Find tool window.
     "context": "FindPanel && not_editing",
     "use_key_equivalents": true,
@@ -86,8 +95,6 @@
       "ctrl-shift-f4": "feather_find::CloseTab",
       "alt-left": "feather_find::PreviousTab",
       "alt-right": "feather_find::NextTab",
-      "ctrl-alt-=": "feather_find::ExpandAll",
-      "ctrl-alt--": "feather_find::CollapseAll",
       "alt-d": "feather_find::ReplaceAll",
       "alt-l": "feather_find::ReplaceSelected",
       "ctrl-t": "feather_find::GroupByUsageType",
@@ -96,6 +103,15 @@
       "ctrl-r": "feather_find::ShowReadAccess",
       "ctrl-w": "feather_find::ShowWriteAccess",
       "ctrl-i": "feather_find::ShowImportStatements",
+    },
+  },
+  {
+    // Feather: at the depth of the workspace, as for the editor in `jetbrains.json`.
+    "context": "Workspace && !(!ProblemsPanel)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-alt-=": "feather_problems::ExpandAll",
+      "ctrl-alt--": "feather_problems::CollapseAll",
     },
   },
   {
@@ -108,8 +124,6 @@
       "ctrl-c": "feather_problems::CopyDescription",
       "alt-left": "feather_problems::SwitchTab",
       "alt-right": "feather_problems::SwitchTab",
-      "ctrl-alt-=": "feather_problems::ExpandAll",
-      "ctrl-alt--": "feather_problems::CollapseAll",
     },
   },
   {

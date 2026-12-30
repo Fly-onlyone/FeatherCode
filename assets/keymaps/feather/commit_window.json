@@ -16,6 +16,15 @@
     },
   },
   {
+    // Feather: at the depth of the workspace, as for the editor in `jetbrains.json`.
+    "context": "Workspace && !(!CommitList)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-alt-=": "feather_vcs::ExpandAll",
+      "ctrl-alt--": "feather_vcs::CollapseAll",
+    },
+  },
+  {
     "context": "CommitPanel > CommitList",
     "use_key_equivalents": true,
     "bindings": {
@@ -42,8 +51,6 @@
       "ctrl-shift-u": "feather_vcs::Unshelve",
       "ctrl-alt-u": "feather_vcs::UnshelveSilently",
       "ctrl-f5": "feather_vcs::RefreshChanges",
-      "ctrl-alt-=": "feather_vcs::ExpandAll",
-      "ctrl-alt--": "feather_vcs::CollapseAll",
       "menu": "feather_vcs::OpenContextMenu",
       "shift-f10": "feather_vcs::OpenContextMenu",
       "tab": "feather_vcs::FocusMessage",
