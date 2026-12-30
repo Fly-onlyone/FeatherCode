@@ -1,5 +1,8 @@
 use super::{
-    super::feather_sessions::tests::{setup, terminal},
+    super::feather_sessions::{
+        SEND_DELAY, SEND_INTERVAL, SessionTerminal,
+        tests::{setup, terminal},
+    },
     *,
 };
 use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
@@ -742,11 +745,15 @@ async fn test_the_task_waits_until_the_agent_says_it_is_ready(cx: &mut TestAppCo
         let conversation = panel
             .update_in(cx, |panel, window, cx| {
                 panel.start_session_terminal(
-                    agent,
-                    Default::default(),
-                    "Fix it".into(),
-                    "Fix the bug".into(),
-                    PathBuf::from("/project"),
+                    SessionTerminal {
+                        agent,
+                        options: Default::default(),
+                        title: "Fix it".into(),
+                        task: "Fix the bug".into(),
+                        sends_task: false,
+                        working_directory: PathBuf::from("/project"),
+                        focus: true,
+                    },
                     window,
                     cx,
                 )
@@ -792,6 +799,172 @@ async fn test_the_task_waits_until_the_agent_says_it_is_ready(cx: &mut TestAppCo
     let codex = start("codex", cx);
     see_codex(codex, cx);
     assert_eq!(typed(&panel, codex, cx), "\x1b[200~Fix the bug\x1b[201~");
+}
+
+fn use_shell(program: &str, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.terminal.get_or_insert_default().project.shell =
+                    Some(settings::Shell::Program(program.to_string()));
+            });
+        });
+    });
+}
+
+/// Starts a session as a script does, behind the one that the panel shows.
+fn start_behind(
+    panel: &Entity<AgentPanel>,
+    prompt: &str,
+    cx: &mut VisualTestContext,
+) -> TerminalId {
+    let conversation = panel
+        .update_in(cx, |panel, window, cx| {
+            panel.start_session_terminal(
+                SessionTerminal {
+                    agent: TerminalAgent::by_id("claude"),
+                    options: Default::default(),
+                    title: "From a script".into(),
+                    task: prompt.into(),
+                    sends_task: true,
+                    working_directory: PathBuf::from("/project"),
+                    focus: false,
+                },
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let SessionConversation::Terminal(terminal_id) = conversation else {
+        panic!("expected a terminal");
+    };
+    terminal_id
+}
+
+#[gpui::test]
+async fn test_a_prompt_that_must_be_typed_is_sent_once_the_agent_is_ready(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    use_shell("cmd.exe", cx);
+    let shown = insert(&panel, "claude", "Shown", cx);
+
+    let terminal_id = start_behind(&panel, "Fix the bug", cx);
+    panel.read_with(cx, |panel, _| {
+        assert_eq!(panel.active_terminal_id(), Some(shown));
+    });
+    assert!(!typed(&panel, terminal_id, cx).contains("PROMPT"));
+    // The questions about the folder come first, for as long as the user needs.
+    let terminal = terminal(&panel, terminal_id, cx);
+    terminal.update(cx, |terminal, cx| {
+        terminal.write_output(b"\x1b[?2004hTrust this folder?", cx)
+    });
+    cx.executor().advance_clock(Duration::from_secs(600));
+    cx.run_until_parked();
+    assert_eq!(typed(&panel, terminal_id, cx), "");
+
+    report(&panel, terminal_id, ReportedState::Ready, cx);
+    assert_eq!(
+        typed(&panel, terminal_id, cx),
+        "\x1b[200~Fix the bug\x1b[201~"
+    );
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(typed(&panel, terminal_id, cx), "\r");
+    // The agent took the key for a part of the text, or is slow to say that it has the task.
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert_eq!(typed(&panel, terminal_id, cx), "\r");
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    cx.executor().advance_clock(Duration::from_secs(600));
+    cx.run_until_parked();
+    assert_eq!(typed(&panel, terminal_id, cx), "");
+}
+
+#[gpui::test]
+async fn test_a_command_of_the_agent_gets_enter_once(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    use_shell("cmd.exe", cx);
+    insert(&panel, "claude", "Shown", cx);
+    for command in ["/resume", " /model opus", "!npm init", "#note"] {
+        let terminal_id = start_behind(&panel, command, cx);
+        terminal(&panel, terminal_id, cx)
+            .update(cx, |terminal, cx| terminal.write_output(b"\x1b[?2004h", cx));
+        typed(&panel, terminal_id, cx);
+        report(&panel, terminal_id, ReportedState::Ready, cx);
+        cx.executor().advance_clock(SEND_DELAY);
+        cx.run_until_parked();
+        assert_eq!(
+            typed(&panel, terminal_id, cx),
+            format!("\x1b[200~{command}\x1b[201~\r")
+        );
+        // Its menu is open now, and the agent still says that it is ready.
+        for _ in 0..5 {
+            cx.executor().advance_clock(SEND_INTERVAL);
+            cx.run_until_parked();
+        }
+        assert_eq!(typed(&panel, terminal_id, cx), "", "{command}");
+    }
+}
+
+#[gpui::test]
+async fn test_a_terminal_that_never_opens_is_given_up(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let terminal_id = TerminalId::new();
+    let started = panel.update_in(cx, |panel, window, cx| {
+        let agent = TerminalAgent::by_id("claude").unwrap();
+        panel
+            .terminal_agents
+            .sessions
+            .insert(terminal_id, AgentSession::new(agent, None));
+        let session = SessionConversation::Terminal(terminal_id);
+        panel.wait_for_start(session, window.window_handle(), cx)
+    });
+    cx.run_until_parked();
+    assert!(!started.is_ready());
+    for _ in 0..START_TIMEOUT.as_millis() / START_CHECK_INTERVAL.as_millis() {
+        cx.executor().advance_clock(START_CHECK_INTERVAL);
+        cx.run_until_parked();
+    }
+    assert!(started.is_ready());
+    assert_eq!(
+        started.await.unwrap_err().to_string(),
+        "The terminal of the agent did not open in time."
+    );
+    panel.read_with(cx, |panel, _| assert!(!panel.starts_agent(terminal_id)));
+}
+
+#[cfg(windows)]
+#[gpui::test]
+async fn test_a_prompt_goes_to_the_agent_with_its_command(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    use_shell("pwsh.exe", cx);
+
+    let prompt = "Fix \"it\"\nand test it";
+    let terminal_id = start_behind(&panel, prompt, cx);
+    let command = typed(&panel, terminal_id, cx);
+    assert!(
+        command.ends_with(" -- $env:FEATHER_AGENT_PROMPT\r"),
+        "{command}"
+    );
+    panel.read_with(cx, |panel, _| {
+        let variables = panel.terminal_variables(terminal_id);
+        assert_eq!(variables["FEATHER_AGENT_PROMPT"], prompt);
+        assert!(panel.pending_terminal_tasks.is_empty());
+    });
+
+    terminal(&panel, terminal_id, cx)
+        .update(cx, |terminal, cx| terminal.write_output(b"\x1b[?2004h", cx));
+    report(&panel, terminal_id, ReportedState::Ready, cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(typed(&panel, terminal_id, cx), "");
 }
 
 #[gpui::test]

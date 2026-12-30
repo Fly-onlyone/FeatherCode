@@ -525,7 +525,7 @@ impl Command {
         // Windows programs do not start without SystemRoot. JetBrains IDEs keep it as well.
         let kept = std::iter::once("SystemRoot")
             .chain(names.iter().map(|name| name.as_str()))
-            .map(powershell_literal)
+            .map(ShellKind::powershell_literal)
             .collect::<Vec<_>>()
             .join(",");
         let clear = format!("Get-ChildItem Env: | Where-Object Name -NotIn {kept} | Remove-Item; ");
@@ -533,7 +533,7 @@ impl Command {
             format!(
                 "$program = (Get-Command -CommandType Application -Name {} -ErrorAction Stop | \
                  Select-Object -First 1).Source; ",
-                powershell_literal(program)
+                ShellKind::powershell_literal(program)
             )
         };
         let text = match &self.line {
@@ -562,10 +562,6 @@ fn is_identifier(name: &str) -> bool {
         && name
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || character == '_')
-}
-
-fn powershell_literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
 }
 
 fn quoted_line(kind: ShellKind, program: &str, arguments: &[String]) -> Result<String> {
@@ -597,7 +593,7 @@ fn quote_argument(kind: ShellKind, argument: &str) -> Result<String> {
         && (argument == "--" || argument.contains(['.', ':']))
         && !quoted.starts_with('\'')
     {
-        return Ok(powershell_literal(&quoted));
+        return Ok(ShellKind::powershell_literal(&quoted));
     }
     Ok(quoted)
 }

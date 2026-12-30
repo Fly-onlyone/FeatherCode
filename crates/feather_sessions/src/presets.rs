@@ -109,6 +109,7 @@ impl Start {
                 model: chosen(&preset.model),
                 effort: chosen(&preset.effort),
                 mode: chosen(&preset.mode),
+                ..TerminalAgentOptions::default()
             },
             text: preset.text.clone().filter(|text| !text.trim().is_empty()),
             preset: Some(preset.name.clone().into()),

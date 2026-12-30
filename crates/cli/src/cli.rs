@@ -74,6 +74,28 @@ pub enum CliRequest {
     },
     /// Print a diagnostic snapshot of the app's GPUI and platform state.
     DebugState,
+    /// Feather: start an agent session. The last one, so that an app and a command line of
+    /// different versions still agree on the others.
+    StartSession(SessionRequest),
+}
+
+/// Feather: the exit status when the session is there, and its agent does not work yet.
+pub const SESSION_WAITS_STATUS: i32 = 3;
+
+/// Feather: a session with an agent in a terminal, which the running app starts behind what the
+/// user does. A link can never ask for it, because its prompt is sent without the user.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRequest {
+    pub folder: PathBuf,
+    pub agent: String,
+    pub name: Option<String>,
+    pub model: Option<String>,
+    pub permission_mode: Option<String>,
+    pub in_new_worktree: bool,
+    /// The name of the new branch, when it is given.
+    pub branch: Option<String>,
+    pub more_folders: Vec<PathBuf>,
+    pub prompt: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

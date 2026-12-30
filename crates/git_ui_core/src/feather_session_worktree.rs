@@ -38,12 +38,23 @@ pub async fn open_session_worktrees(
     if let Some(panels) = panels {
         panels.await.log_err();
     }
-    opened
+    wait_for_repositories(&opened, cx).await;
+
+    maybe_propagate_worktree_trust(&source, &opened, &all_paths, cx).await;
+    opened.update_in(cx, |workspace, window, cx| {
+        workspace.run_create_worktree_tasks(window, cx);
+    })?;
+    Ok(opened)
+}
+
+/// Until then, a project that was just loaded does not know the repositories it has.
+pub async fn wait_for_repositories(workspace: &Entity<Workspace>, cx: &mut AsyncWindowContext) {
+    workspace
         .update(cx, |workspace, cx| {
             workspace.project().read(cx).wait_for_initial_scan(cx)
         })
         .await;
-    opened
+    workspace
         .update(cx, |workspace, cx| {
             let repositories = workspace
                 .project()
@@ -59,10 +70,4 @@ pub async fn open_session_worktrees(
             )
         })
         .await;
-
-    maybe_propagate_worktree_trust(&source, &opened, &all_paths, cx).await;
-    opened.update_in(cx, |workspace, window, cx| {
-        workspace.run_create_worktree_tasks(window, cx);
-    })?;
-    Ok(opened)
 }

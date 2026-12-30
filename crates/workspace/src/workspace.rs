@@ -48,7 +48,7 @@ mod workspace_settings;
 pub use dock::Panel;
 // Feather: the command line follows the same setting as "Open".
 pub use feather_open_project::open_project_in;
-pub use feather_session_tabs::{SessionTabs, session_tabs_enabled};
+pub use feather_session_tabs::{SessionTabs, TabPlacement, session_tabs_enabled};
 pub use multi_workspace::{
     CloseWorkspaceSidebar, DraggedSidebar, FocusWorkspaceSidebar, MoveProjectDown,
     MoveProjectToNewWindow, MoveProjectUp, MultiWorkspace, MultiWorkspaceEvent, NewThread,
@@ -1831,6 +1831,8 @@ pub struct Workspace {
     keeps_saved_state_while_restoring: bool,
     /// Feather: shows what this workspace opens while it is not on the screen itself.
     presenter: Option<WeakEntity<Workspace>>,
+    /// Feather: held only for its agent sessions.
+    is_in_background: bool,
     /// Feather: the saved editors of a project in the background, which open when it is shown.
     postponed_items: Option<PendingWorkspaceItems>,
     /// Feather: the workspace whose tabs this one shows in a window of their own.
@@ -2383,6 +2385,7 @@ impl Workspace {
             restoring_from: Rc::default(),
             keeps_saved_state_while_restoring: false,
             presenter: None,
+            is_in_background: false,
             postponed_items: None,
             side_window_of: None,
             own_tool_window: None,
@@ -10125,7 +10128,7 @@ impl Workspace {
             }
         } else if toggle {
             self.open_worktree_trust_security_modal(window, cx);
-        } else {
+        } else if !self.leaves_trust_question_to_tab(cx) {
             self.check_worktree_trust_prompt(window, cx);
         }
     }
