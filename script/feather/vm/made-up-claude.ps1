@@ -1,8 +1,9 @@
 # A made-up Claude Code for the test of the installed app (group T14): the guest
 # has no node, no Python and no login for a real agent. It runs in Windows
 # PowerShell 5.1 behind a claude.cmd that stands on the guest's PATH. It takes
-# --settings and --resume, runs the hook commands of the settings file with the
-# event as JSON on their input, and reacts to lines typed into its terminal:
+# --settings, --resume and --mcp-config, runs the hook commands of the settings
+# file with the event as JSON on their input, starts the server "feather" of the
+# MCP file and speaks MCP with it, and reacts to lines typed into its terminal:
 #   work N  UserPromptSubmit, a line every second for N seconds, then Stop
 #   sub N   the same as work N, and its Stop names a subagent that still runs
 #   ask     PermissionRequest, waits for a line, then goes on and Stop
@@ -10,7 +11,12 @@
 #   plan    UserPromptSubmit, then Stop with a job every hour at :23
 #   once    the same with a job that runs one time, three minutes from now
 #   unplan  UserPromptSubmit, then Stop with no job
+#   tools   a turn that lists the tools of the MCP server
+#   call TOOL JSON   a turn that calls one of them with these arguments
 #   exit    ends
+# A line can also come from outside, as a message of another session does: while
+# it waits for input, it reads a file message-<process id>.txt beside this one,
+# removes it and takes its text as the line.
 # The made-up claude.exe hands over its arguments in a file, and a prompt after
 # "--" among them is the first line. A file trust.txt beside this one makes it ask
 # about the folder first, as Claude Code does for a new one.
@@ -22,6 +28,7 @@ $ErrorActionPreference = 'Stop'
 
 $utf8 = New-Object System.Text.UTF8Encoding $false
 $logFile = Join-Path $PSScriptRoot 'claude.log'
+$messageFile = Join-Path $PSScriptRoot "message-$PID.txt"
 
 function Write-Log([string]$Text) {
     [IO.File]::AppendAllText($logFile, ('{0} pid={1} {2}' -f (Get-Date).ToString('o'), $PID, $Text) + "`n", $utf8)
@@ -44,8 +51,10 @@ Write-Log "report=$env:FEATHER_AGENT_REPORT"
 
 $settingsPath = $null
 $resumed = $null
+$mcpPath = $null
 for ($index = 0; $index -lt $given.Count; $index++) {
     if ($given[$index] -eq '--settings') { $settingsPath = [string]$given[++$index] }
+    elseif ($given[$index] -eq '--mcp-config') { $mcpPath = [string]$given[++$index] }
     elseif ($given[$index] -eq '--resume') { $resumed = [string]$given[++$index] }
 }
 
@@ -55,6 +64,19 @@ function Read-TypedLine {
     if ([Console]::IsInputRedirected) { return [Console]::In.ReadLine() }
     $text = ''
     while ($true) {
+        # The console can hold marks of the focus that look like typed text, so the file is
+        # read whenever no key waits.
+        if (-not [Console]::KeyAvailable) {
+            if (Test-Path -LiteralPath $messageFile) {
+                $message = [IO.File]::ReadAllText($messageFile, $utf8).Trim()
+                Remove-Item -LiteralPath $messageFile -Force
+                Write-Log 'a message from outside'
+                Write-Host $message
+                return $message
+            }
+            Start-Sleep -Milliseconds 100
+            continue
+        }
         $key = [Console]::ReadKey($true)
         if ($key.KeyChar -eq "`r") {
             Write-Host ''
@@ -93,6 +115,11 @@ if ($settingsPath) {
 $session = if ($resumed) { $resumed } else { [guid]::NewGuid().ToString() }
 Write-Log "session=$session"
 
+# Quoted as Windows programs split a command line.
+function Join-Arguments([object[]]$Arguments) {
+    @($Arguments | Where-Object { $null -ne $_ } | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }) -join ' '
+}
+
 # Every group of an event runs: the matchers only narrow events that this
 # program does not send.
 function Invoke-Hooks([string]$Name, [hashtable]$Extra = @{}) {
@@ -108,7 +135,7 @@ function Invoke-Hooks([string]$Name, [hashtable]$Extra = @{}) {
         try {
             $start = New-Object System.Diagnostics.ProcessStartInfo
             $start.FileName = $hook.command
-            $start.Arguments = @($hook.args | Where-Object { $null -ne $_ } | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }) -join ' '
+            $start.Arguments = Join-Arguments $hook.args
             $start.UseShellExecute = $false
             $start.RedirectStandardInput = $true
             $start.RedirectStandardError = $true
@@ -129,13 +156,104 @@ function Invoke-Hooks([string]$Name, [hashtable]$Extra = @{}) {
     }
 }
 
+# The MCP server: one JSON message a line on its input and output, as Claude Code speaks it.
+$mcp = $null
+$mcpLine = $null
+$mcpNumber = 0
+
+function Send-Mcp([System.Collections.IDictionary]$Message) {
+    $bytes = $utf8.GetBytes((ConvertTo-Json -InputObject $Message -Depth 10 -Compress) + "`n")
+    $mcp.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $mcp.StandardInput.BaseStream.Flush()
+}
+
+# The server's answer to a request as the line it wrote, or nothing when none came in time.
+function Invoke-Mcp([string]$Method, $Parameters, [int]$Seconds = 300) {
+    if (-not $mcp) { return $null }
+    $script:mcpNumber += 1
+    $id = $script:mcpNumber
+    try {
+        Send-Mcp ([ordered]@{ jsonrpc = '2.0'; id = $id; method = $Method; params = $Parameters })
+    } catch {
+        Write-Log "mcp the server takes no input: $($_.Exception.Message)"
+        return $null
+    }
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    while ($true) {
+        if (-not $script:mcpLine) { $script:mcpLine = $mcp.StandardOutput.ReadLineAsync() }
+        $left = [int]($deadline - (Get-Date)).TotalMilliseconds
+        if ($left -le 0 -or -not $script:mcpLine.Wait($left)) { return $null }
+        $line = $script:mcpLine.Result
+        $script:mcpLine = $null
+        if ($null -eq $line) { return $null }
+        try { $answer = $line | ConvertFrom-Json } catch { Write-Log "mcp not JSON: $line"; continue }
+        # A request or notification of the server has a method, and an answer has none.
+        if (-not $answer.method -and $answer.id -eq $id) { return $line }
+    }
+}
+
+function Start-Mcp {
+    $server = ([IO.File]::ReadAllText($mcpPath, $utf8) | ConvertFrom-Json).mcpServers.feather
+    if (-not $server) { throw "$mcpPath names no server 'feather'" }
+    $variables = @($server.env.PSObject.Properties | Where-Object { $_ })
+    # No value and no long word of the arguments, which can be the token.
+    $shown = (Join-Arguments $server.args) -replace '(?<![\\/.\w-])[\w+=-]{24,}(?![\\/.\w-])', '...'
+    Write-Log "mcp server command=$($server.command) arguments=$shown variables=$(@($variables | ForEach-Object { $_.Name }) -join ',')"
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $server.command
+    $start.Arguments = Join-Arguments $server.args
+    foreach ($variable in $variables) { $start.EnvironmentVariables[$variable.Name] = [string]$variable.Value }
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.StandardOutputEncoding = $utf8
+    $script:mcp = [System.Diagnostics.Process]::Start($start)
+    Write-Log "mcp relay pid=$($script:mcp.Id)"
+    $initialize = Invoke-Mcp 'initialize' @{ protocolVersion = '2025-06-18'; capabilities = @{}; clientInfo = @{ name = 'made-up-claude'; version = '1' } } 30
+    Write-Log "mcp initialize $(if ($initialize) { $initialize } else { 'no answer' })"
+    if ($initialize) { Send-Mcp ([ordered]@{ jsonrpc = '2.0'; method = 'notifications/initialized' }) }
+}
+
+# A turn that uses the server. The log has the whole answer, the terminal its start.
+function Invoke-ToolTurn([string]$Line) {
+    Invoke-Hooks 'UserPromptSubmit' @{ prompt = $Line }
+    if ($Line -eq 'tools') {
+        $label = 'tools'
+        $answer = Invoke-Mcp 'tools/list' @{}
+    } else {
+        $label = $null
+        $answer = $null
+        if ($Line -match '^call\s+(\S+)\s*(.*)$') {
+            $name = $Matches[1]
+            $json = $Matches[2]
+            $label = "call $name"
+            try {
+                $arguments = if ($json) { $json | ConvertFrom-Json } else { @{} }
+                $answer = Invoke-Mcp 'tools/call' @{ name = $name; arguments = $arguments }
+            } catch {
+                Write-Log "mcp bad arguments: $($_.Exception.Message)"
+            }
+        }
+    }
+    $answer = if ($answer) { $answer } else { 'no answer' }
+    Write-Log "mcp $label $answer"
+    Write-Host $(if ($answer.Length -gt 1500) { $answer.Substring(0, 1500) + '...' } else { $answer })
+    Invoke-Hooks 'Stop'
+    Write-Host 'Done.'
+}
+
+if ($mcpPath) {
+    Write-Log "mcp config=$mcpPath"
+    try { Start-Mcp } catch { Write-Log "mcp failed: $($_.Exception.Message)" }
+}
+
 if ($resumed) {
     Write-Host "RESUMED $resumed"
     Write-Log "RESUMED $resumed"
 }
 Invoke-Hooks 'SessionStart' @{ source = $(if ($resumed) { 'resume' } else { 'startup' }) }
 Write-Host "Made-up claude, session $session"
-Write-Host 'work N, sub N, ask, wait, plan, once, unplan or exit'
+Write-Host 'work N, sub N, ask, wait, plan, once, unplan, tools, call TOOL JSON or exit'
 
 while ($true) {
     Write-Host -NoNewline '> '
@@ -166,6 +284,8 @@ while ($true) {
         Start-Sleep -Seconds ([int]$Matches[1])
         Invoke-Hooks 'Stop' @{ background_tasks = @(@{ id = 'a1'; type = 'subagent'; status = 'running' }) }
         Write-Host 'Done, a subagent still runs.'
+    } elseif ($line -eq 'tools' -or $line -like 'call *') {
+        Invoke-ToolTurn $line
     } elseif ($line -eq 'wait') {
         Invoke-Hooks 'UserPromptSubmit' @{ prompt = $line }
         $answer = Read-TypedLine
@@ -199,4 +319,8 @@ while ($true) {
     }
 }
 Invoke-Hooks 'SessionEnd' @{ reason = 'other' }
+if ($mcp) {
+    $mcp.StandardInput.Close()
+    Write-Log "mcp relay ended=$($mcp.WaitForExit(10000))"
+}
 Write-Log 'ended'
