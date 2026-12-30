@@ -554,6 +554,9 @@ impl ShellKind {
 
     fn needs_quoting_powershell(s: &str) -> bool {
         s.is_empty()
+            // A comment, and what PowerShell takes for a dash. Not `~` and `--%`: whoever writes them
+            // into a task means the home folder, and the end of the parsing.
+            || s.starts_with(['#', '\u{2013}', '\u{2014}', '\u{2015}'])
             || s.chars().any(|c| {
                 c.is_whitespace()
                     || matches!(
@@ -574,6 +577,8 @@ impl ShellKind {
                             | ','
                             | '\''
                             | '@'
+                            // PowerShell takes the typographic marks for quotes as well.
+                            | '\u{2018}'..='\u{201E}'
                     )
             })
     }
@@ -590,12 +595,14 @@ impl ShellKind {
         false
     }
 
-    fn escape_powershell_quotes(s: &str) -> String {
+    /// The text in single quotes, where only a single quote has a meaning. PowerShell also takes the
+    /// typographic ones for it, and each stands for itself when it is doubled.
+    pub fn powershell_literal(s: &str) -> String {
         let mut result = String::with_capacity(s.len() + 4);
         result.push('\'');
         for c in s.chars() {
-            if c == '\'' {
-                result.push('\'');
+            if matches!(c, '\'' | '\u{2018}'..='\u{201B}') {
+                result.push(c);
             }
             result.push(c);
         }
@@ -611,7 +618,7 @@ impl ShellKind {
             return crt_quoted;
         }
 
-        Cow::Owned(Self::escape_powershell_quotes(&crt_quoted))
+        Cow::Owned(Self::powershell_literal(&crt_quoted))
     }
 
     pub fn quote_pwsh(arg: &str) -> Cow<'_, str> {
@@ -623,7 +630,7 @@ impl ShellKind {
             return Cow::Borrowed(arg);
         }
 
-        Cow::Owned(Self::escape_powershell_quotes(arg))
+        Cow::Owned(Self::powershell_literal(arg))
     }
 
     pub fn quote_csh(arg: &str) -> Option<Cow<'_, str>> {
@@ -903,6 +910,84 @@ mod tests {
                 .into_owned(),
             "'C:\\Users\\johndoe\\dev\\python\\39007\\tests\\.venv\\Scripts\\python.exe -m pytest \\\"test_foo.py::test_foo\\\"'".to_string()
         );
+    }
+
+    #[test]
+    fn test_try_quote_powershell_typographic_marks() {
+        for (word, quoted) in [
+            (
+                "Fix the user\u{2019}s login",
+                "'Fix the user\u{2019}\u{2019}s login'",
+            ),
+            (
+                "x\u{2019}; calc; \u{2019}y",
+                "'x\u{2019}\u{2019}; calc; \u{2019}\u{2019}y'",
+            ),
+            (
+                "a\u{2018}b\u{201A}c\u{201B}d",
+                "'a\u{2018}\u{2018}b\u{201A}\u{201A}c\u{201B}\u{201B}d'",
+            ),
+            ("\u{201C}q\u{201D}\u{201E}", "'\u{201C}q\u{201D}\u{201E}'"),
+            ("#12", "'#12'"),
+            ("\u{2013}x", "'\u{2013}x'"),
+        ] {
+            for shell_kind in [ShellKind::PowerShell, ShellKind::Pwsh] {
+                assert_eq!(shell_kind.try_quote(word).unwrap(), quoted, "{word:?}");
+            }
+        }
+        for word in [
+            "issue#12",
+            "--settings",
+            "a\u{2013}b",
+            "backup~1",
+            "~/x",
+            "~",
+            "--%",
+        ] {
+            assert_eq!(ShellKind::Pwsh.try_quote(word).unwrap(), word);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_quoted_words_survive_real_powershell() {
+        let words = [
+            "Fix the user\u{2019}s login",
+            "x\u{2019}; 'INJECTED'; \u{2019}y",
+            "O'Brien\u{2018}\u{201A}\u{201B}",
+            "\u{201C}q\u{201D} \u{201E}",
+            "#12",
+            "# a comment",
+            "\u{2013}dash",
+            "@{a=1}",
+            "$env:PATH `n $(1)",
+            "C:\\R\u{2019}D & co\\",
+        ];
+        let quoted = words.map(|word| ShellKind::Pwsh.try_quote(word).unwrap().into_owned());
+        let script = format!(
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; function Show {{ $args | \
+             ForEach-Object {{ \"[$_]\" }} }}; Show {}",
+            quoted.join(" ")
+        );
+        for shell in ["powershell.exe", "pwsh.exe"] {
+            if which::which(shell).is_err() {
+                continue;
+            }
+            let output = smol::block_on(
+                crate::command::new_command(shell)
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                    .output(),
+            )
+            .unwrap();
+            let shown = String::from_utf8_lossy(&output.stdout).into_owned();
+            let shown = shown.trim_start_matches('\u{feff}').lines();
+            assert_eq!(
+                shown.collect::<Vec<_>>(),
+                words.map(|word| format!("[{word}]")),
+                "{shell}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     #[test]

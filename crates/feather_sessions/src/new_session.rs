@@ -75,6 +75,7 @@ fn start_session_with(
             title: None,
             text: start.text,
             sends_text: false,
+            is_from_outside: false,
         },
         None,
         window,

@@ -51,7 +51,8 @@ pub use feather_session_tab::{
     AgentSessionTab, RunsElsewhere, SessionProject, SessionTabHeader, load_project, open_session,
 };
 pub(crate) use feather_session_tab::{activate_for_session, mark_unread, report_thread_cost};
-pub use feather_sessions::{SessionConversation, TextDelivery};
+use feather_sessions::PendingTask;
+pub use feather_sessions::{SessionConversation, SessionTerminal, TextDelivery};
 
 use crate::ExpandMessageEditor;
 use crate::ManageProfiles;
@@ -1322,7 +1323,7 @@ pub struct AgentPanel {
     terminals: HashMap<TerminalId, AgentTerminal>,
     pending_terminal_spawn: Option<TerminalId>,
     // Feather: the task of a new session, until an agent in its terminal can take it.
-    pending_terminal_tasks: HashMap<TerminalId, String>,
+    pending_terminal_tasks: HashMap<TerminalId, PendingTask>,
     terminal_agents: TerminalAgents,
     #[cfg(test)]
     test_terminal_spawn_gate: Option<futures::channel::oneshot::Receiver<()>>,
@@ -2296,7 +2297,10 @@ impl AgentPanel {
         // the terminal lands. Marking the spawn as pending stops
         // `ensure_thread_initialized` from treating a still-uninitialized panel
         // as empty and spawning a second, "initial" terminal on activation.
-        self.pending_terminal_spawn = Some(terminal_id);
+        // Feather: the panel goes on showing what it shows when an agent starts behind it.
+        if select || !self.starts_agent(terminal_id) {
+            self.pending_terminal_spawn = Some(terminal_id);
+        }
         let terminal_working_directory = working_directory.clone();
         let init_command = self.first_command(terminal_id, run_init_command, cx);
         let variables = self.terminal_variables(terminal_id);
@@ -2310,6 +2314,16 @@ impl AgentPanel {
                 Ok(terminal) => terminal,
                 Err(error) => {
                     log::error!("failed to spawn agent panel terminal: {error:#}");
+                    // Feather: whoever started a session behind the others is told.
+                    let starts_behind = !select
+                        && this
+                            .read_with(cx, |this, _| this.starts_agent(terminal_id))
+                            .unwrap_or(false);
+                    if starts_behind {
+                        this.update(cx, |this, cx| this.start_failed(terminal_id, error, cx))
+                            .log_err();
+                        return anyhow::Ok(());
+                    }
                     workspace
                         .update(cx, |workspace, cx| workspace.show_error(error, cx))
                         .log_err();
@@ -2324,6 +2338,13 @@ impl AgentPanel {
                 }
             };
             this.update_in(cx, |this, window, cx| {
+                // Feather: this start was given up meanwhile, and its folder can be gone.
+                if !select
+                    && !this.starts_agent(terminal_id)
+                    && this.pending_terminal_spawn != Some(terminal_id)
+                {
+                    return;
+                }
                 let terminal_for_init_command = terminal.clone();
                 let terminal_view = cx.new(|cx| {
                     let mut view =

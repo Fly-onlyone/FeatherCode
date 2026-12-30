@@ -5,17 +5,24 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use agent_ui::{Agent, AgentPanel, NewExternalAgentThread, SessionConversation, ThreadId};
+use agent_ui::{
+    Agent, AgentPanel, NewExternalAgentThread, SessionConversation, SessionStore, SessionTerminal,
+    ThreadId, terminal_thread_metadata_store::TerminalThreadMetadataStore,
+};
 use anyhow::{Context as _, Result, anyhow, ensure};
 use collections::HashSet;
 use feather_terminal_agents::{TerminalAgent, TerminalAgentOptions};
 use fs::Fs;
 use git_ui_core::{
-    feather_session_records::{SessionRecord, SessionRepository, save_session, session_at},
+    feather_session_records::{
+        SessionRecord, SessionRepository, forget_worktree, save_session, session_at,
+    },
     feather_session_worktree::open_session_worktrees,
     worktree_service::classify_worktrees,
 };
-use gpui::{App, AsyncWindowContext, Entity, Global, SharedString, Task, WeakEntity, Window};
+use gpui::{
+    App, AsyncApp, AsyncWindowContext, Entity, Global, SharedString, Task, WeakEntity, Window,
+};
 use notifications::status_toast::StatusToast;
 use project::{git_store::Repository, project_settings::ProjectSettings};
 use settings::Settings as _;
@@ -68,13 +75,69 @@ pub enum ProjectInfo {
 
 pub struct NewSession {
     pub task: String,
+    /// `None` names the session after its task.
+    pub title: Option<String>,
     pub agent: SessionAgent,
-    /// What a preset chooses for the agent.
+    /// What a preset or a command chooses for the agent.
     pub options: TerminalAgentOptions,
     pub branch: String,
     pub base: Option<String>,
     pub take_changes: bool,
     pub copy_files: bool,
+    /// See `ConversationStart`.
+    pub is_from_outside: bool,
+}
+
+/// A session that runs.
+pub struct StartedSession {
+    pub conversation: SessionConversation,
+    /// The workspace of its project.
+    pub workspace: Entity<Workspace>,
+    pub folder: PathBuf,
+    /// `None` when the session works in the project folder itself.
+    pub worktrees: Option<SessionWorktrees>,
+}
+
+/// What was created for a session.
+pub struct SessionWorktrees {
+    sources: Vec<Source>,
+    created: Vec<CreatedWorktree>,
+    record: SessionRecord,
+}
+
+impl StartedSession {
+    /// Leaves nothing of the session, and returns the error. Only for one whose agent has done
+    /// nothing yet.
+    pub async fn take_back(
+        self,
+        error: anyhow::Error,
+        cx: &mut AsyncWindowContext,
+    ) -> anyhow::Error {
+        let conversation = self.conversation;
+        let error = match self.worktrees {
+            Some(SessionWorktrees {
+                sources,
+                created,
+                record,
+            }) => take_back(&sources, created, &record, self.workspace, error, cx).await,
+            None => {
+                drop(self.workspace);
+                error
+            }
+        };
+        // Its panel saves the session as long as it is there.
+        AsyncApp::update(cx, |cx| {
+            if let SessionConversation::Terminal(terminal_id) = conversation
+                && let Some(store) = TerminalThreadMetadataStore::try_global(cx)
+            {
+                store.update(cx, |store, cx| store.delete(terminal_id, cx));
+            }
+            if let Some(store) = SessionStore::try_global(cx) {
+                store.update(cx, |store, cx| store.forget(conversation, cx));
+            }
+        });
+        error
+    }
 }
 
 /// Runs an operation on a repository after the Git commands that it already waits for.
@@ -209,25 +272,33 @@ pub fn start_session(
     cancellation: Cancellation,
     window: &mut Window,
     cx: &mut App,
-) -> Task<Result<()>> {
+) -> Task<Result<StartedSession>> {
     window.spawn(cx, async move |cx| {
         let has_agent_panel = workspace.read_with(cx, |workspace, cx| {
             workspace.panel::<AgentPanel>(cx).is_some()
         })?;
         ensure!(has_agent_panel, NO_AGENT_PANEL);
-        let title = title_for_task(&request.task);
+        let title = request
+            .title
+            .clone()
+            .unwrap_or_else(|| title_for_task(&request.task));
         let (sources, other_folders) = match project {
             ProjectInfo::WithoutWorktree(_) => {
                 cancellation.check()?;
                 let workspace = workspace.upgrade().context("The project was closed.")?;
-                cx.update(|window, cx| {
+                return cx.update(|window, cx| {
+                    let folder = first_folder(&workspace, cx)?;
                     let start = conversation_start(&request, title.into());
-                    let session = start_conversation(&workspace, start, None, window, cx)?;
+                    let conversation = start_conversation(&workspace, start, None, window, cx)?;
                     let project = workspace.read(cx).project().clone();
-                    remember_start(session, &project, cx);
-                    anyhow::Ok(())
-                })??;
-                return Ok(());
+                    remember_start(conversation, &project, cx);
+                    anyhow::Ok(StartedSession {
+                        conversation,
+                        workspace,
+                        folder,
+                        worktrees: None,
+                    })
+                })?;
             }
             ProjectInfo::Repositories {
                 sources,
@@ -244,7 +315,7 @@ pub fn start_session(
 
         // The project was opened at the real folder, without links and short names on the way, and
         // the session is looked up there.
-        let fs = cx.update(|_, cx| <dyn Fs>::global(cx))?;
+        let fs = AsyncApp::update(cx, |cx| <dyn Fs>::global(cx));
         let mut worktree_paths = Vec::new();
         for created in &created {
             let path = fs.canonicalize(&created.path).await;
@@ -271,29 +342,116 @@ pub fn start_session(
                 .collect(),
         };
         // Without the record the worktree would be there and nobody would know it is a session.
-        let saved = cx.update(|_, cx| save_session(&record, cx))?;
+        let saved = AsyncApp::update(cx, |cx| save_session(&record, cx));
         saved
             .await
             .context("The session was created and could not be saved.")?;
 
-        let folder = created.first().map(|created| created.path.clone());
-        let conversation = cx
-            .update(|window, cx| {
-                // Without tabs only the panel of its own project shows the session.
-                if !session_tabs_enabled(cx)
-                    && let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten()
-                {
-                    multi_workspace.update(cx, |multi_workspace, cx| {
-                        multi_workspace.activate(session_workspace.clone(), None, window, cx);
-                    });
-                }
-                let start = conversation_start(&request, title.into());
-                start_conversation(&session_workspace, start, folder, window, cx)
-            })?
-            .context("The worktree is ready, and the agent did not start.")?;
+        let folder = created
+            .first()
+            .map(|created| created.path.clone())
+            .context("The session has no worktree.")?;
+        let start = conversation_start(&request, title.into());
+        let started = start_in_worktree(&session_workspace, start, folder.clone(), cx).await;
+        let is_window_open = cx.update(|_, _| ()).is_ok();
+        let conversation = match started {
+            Ok(conversation) => conversation,
+            Err(error) if request.is_from_outside || !is_window_open => {
+                return Err(
+                    take_back(&sources, created, &record, session_workspace, error, cx).await,
+                );
+            }
+            Err(error) => {
+                return Err(error.context("The worktree is ready, and the agent did not start."));
+            }
+        };
         record.conversation = Some(serde_json::to_string(&conversation)?);
-        cx.update(|_, cx| save_session(&record, cx))?.await
+        AsyncApp::update(cx, |cx| save_session(&record, cx)).await?;
+        Ok(StartedSession {
+            conversation,
+            workspace: session_workspace,
+            folder,
+            worktrees: Some(SessionWorktrees {
+                sources,
+                created,
+                record,
+            }),
+        })
     })
+}
+
+async fn start_in_worktree(
+    workspace: &Entity<Workspace>,
+    start: ConversationStart,
+    folder: PathBuf,
+    cx: &mut AsyncWindowContext,
+) -> Result<SessionConversation> {
+    let is_from_outside = start.is_from_outside;
+    let conversation = cx.update(|window, cx| {
+        // Without tabs only the panel of its own project shows the session.
+        if !session_tabs_enabled(cx)
+            && let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten()
+        {
+            multi_workspace.update(cx, |multi_workspace, cx| {
+                multi_workspace.activate(workspace.clone(), None, window, cx);
+            });
+        }
+        start_conversation(workspace, start, Some(folder), window, cx)
+    })??;
+    if is_from_outside {
+        // Nobody sees the message of an agent that does not start.
+        let panel = workspace
+            .read_with(cx, |workspace, cx| workspace.panel::<AgentPanel>(cx))
+            .context(NO_AGENT_PANEL)?;
+        let window = cx.window_handle();
+        panel
+            .update(cx, |panel, cx| {
+                panel.wait_for_start(conversation, window, cx)
+            })
+            .await?;
+    }
+    Ok(conversation)
+}
+
+/// Leaves nothing of a session whose agent did not start, and returns the error.
+async fn take_back(
+    sources: &[Source],
+    created: Vec<CreatedWorktree>,
+    record: &SessionRecord,
+    workspace: Entity<Workspace>,
+    error: anyhow::Error,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Error {
+    let mut record = record.clone();
+    while let Some(repository) = record.repositories.first().cloned() {
+        AsyncApp::update(cx, |cx| {
+            forget_worktree(&record, &repository.worktree_path, cx)
+        })
+        .await
+        .log_err();
+        record.repositories.remove(0);
+    }
+    // The project holds files of its folder as long as it is open.
+    cx.update(|window, cx| {
+        if let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten() {
+            multi_workspace.update(cx, |multi_workspace, cx| {
+                multi_workspace.unload_background(&workspace, cx);
+            });
+        }
+    })
+    // A closed window has let go of it already.
+    .ok();
+    drop(workspace);
+    discard(sources, created, error, cx).await
+}
+
+pub fn first_folder(workspace: &Entity<Workspace>, cx: &App) -> Result<PathBuf> {
+    workspace
+        .read(cx)
+        .root_paths(cx)
+        .first()
+        .map(|path| path.to_path_buf())
+        .context("Open a folder first. An agent works in one.")
 }
 
 fn conversation_start(request: &NewSession, title: SharedString) -> ConversationStart {
@@ -303,6 +461,7 @@ fn conversation_start(request: &NewSession, title: SharedString) -> Conversation
         title: Some(title),
         text: Some(request.task.clone()),
         sends_text: true,
+        is_from_outside: request.is_from_outside,
     }
 }
 
@@ -310,9 +469,10 @@ async fn create_worktrees(
     sources: &[Source],
     request: &NewSession,
     cancellation: &Cancellation,
-    cx: &mut AsyncWindowContext,
+    // Not the window: it can close meanwhile, and what was created is known only here.
+    cx: &mut AsyncApp,
 ) -> Result<Vec<CreatedWorktree>> {
-    let paths = cx.update(|_, cx| worktree_paths(sources, &request.branch, cx))??;
+    let paths = cx.update(|cx| worktree_paths(sources, &request.branch, cx))?;
     let mut created = Vec::new();
     for (source, path) in sources.iter().zip(paths) {
         let worktree = WorktreeRequest {
@@ -328,7 +488,7 @@ async fn create_worktrees(
         };
         let cancellation = cancellation.clone();
         let result = cx
-            .update(|_, cx| {
+            .update(|cx| {
                 with_git(
                     &source.repository,
                     "create_session_worktree",
@@ -337,7 +497,7 @@ async fn create_worktrees(
                     },
                     cx,
                 )
-            })?
+            })
             .await;
         match result {
             Ok(worktree) => created.push(worktree),
@@ -365,10 +525,10 @@ async fn discard(
     sources: &[Source],
     created: Vec<CreatedWorktree>,
     mut error: anyhow::Error,
-    cx: &mut AsyncWindowContext,
+    cx: &mut AsyncApp,
 ) -> anyhow::Error {
     for (source, worktree) in sources.iter().zip(created) {
-        let discarded = cx.update(|_, cx| {
+        let discarded = cx.update(|cx| {
             with_git(
                 &source.repository,
                 "discard_session_worktree",
@@ -376,11 +536,7 @@ async fn discard(
                 cx,
             )
         });
-        let result = match discarded {
-            Ok(discarded) => discarded.await,
-            Err(closed) => Err(closed),
-        };
-        if let Err(leftover) = result {
+        if let Err(leftover) = discarded.await {
             error = anyhow!("{error:#}\n{leftover:#}");
         }
     }
@@ -390,7 +546,7 @@ async fn discard(
 /// How the conversation of a session starts.
 pub struct ConversationStart {
     pub agent: SessionAgent,
-    /// What a preset chooses.
+    /// What a preset or a command chooses.
     pub options: TerminalAgentOptions,
     /// `None` lets the agent or the first message name the session.
     pub title: Option<SharedString>,
@@ -398,6 +554,9 @@ pub struct ConversationStart {
     /// Whether an agent in the chat begins with the text. A terminal gets it into its input in any
     /// case.
     pub sends_text: bool,
+    /// Another program starts the session, while the user can be typing somewhere else. It opens
+    /// behind the tab on the screen, and an agent in a terminal begins with the text as well.
+    pub is_from_outside: bool,
 }
 
 /// Starts an agent in the project of the workspace. An empty chat with the same agent is used
@@ -413,19 +572,16 @@ pub fn start_conversation(
         .read(cx)
         .panel::<AgentPanel>(cx)
         .context(NO_AGENT_PANEL)?;
-    let folder = folder
-        .or_else(|| {
-            workspace
-                .read(cx)
-                .root_paths(cx)
-                .first()
-                .map(|path| path.to_path_buf())
-        })
-        .context("Open a folder first. An agent works in one.")?;
-    // The panel is asked for its tab after this, when the session is in it.
-    workspace.update(cx, |workspace, cx| {
-        workspace.focus_panel::<AgentPanel>(window, cx);
-    });
+    let folder = match folder {
+        Some(folder) => folder,
+        None => first_folder(workspace, cx)?,
+    };
+    if !start.is_from_outside {
+        // The panel is asked for its tab after this, when the session is in it.
+        workspace.update(cx, |workspace, cx| {
+            workspace.focus_panel::<AgentPanel>(window, cx);
+        });
+    }
 
     let ConversationStart {
         agent,
@@ -433,6 +589,7 @@ pub fn start_conversation(
         title,
         text,
         sends_text,
+        is_from_outside,
     } = start;
     let terminal_agent = match agent {
         SessionAgent::Agent(agent) => {
@@ -457,12 +614,16 @@ pub fn start_conversation(
     };
     panel.update(cx, |panel, cx| {
         panel.start_session_terminal(
-            terminal_agent,
-            options,
-            // Without a title and a text the terminal names itself, and nothing is put into it.
-            title.unwrap_or_default(),
-            text.unwrap_or_default(),
-            folder,
+            SessionTerminal {
+                agent: terminal_agent,
+                options,
+                // Without a title and a text the terminal names itself, and nothing is put into it.
+                title: title.unwrap_or_default(),
+                task: text.unwrap_or_default(),
+                sends_task: is_from_outside,
+                working_directory: folder,
+                focus: !is_from_outside,
+            },
             window,
             cx,
         )

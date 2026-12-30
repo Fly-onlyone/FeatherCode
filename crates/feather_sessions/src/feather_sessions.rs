@@ -7,6 +7,7 @@ mod bring_back_modal;
 mod names;
 mod new_session;
 mod new_session_modal;
+mod outside_start;
 mod presets;
 mod remove;
 mod remove_modal;
@@ -34,6 +35,7 @@ use zed_actions::feather_sessions::{
 
 pub use new_session::{new_session_button, start_session_now};
 pub use new_session_modal::open_worktree_dialog;
+pub use outside_start::{OutsideSession, OutsideStart, PromptState, start_from_outside};
 pub use remove_modal::open_dialog as open_remove_dialog;
 
 #[derive(Clone, Debug, PartialEq, Eq, RegisterSetting)]

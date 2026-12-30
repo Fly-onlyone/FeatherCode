@@ -19,7 +19,7 @@ use project::trusted_worktrees::{TrustedWorktrees, TrustedWorktreesEvent};
 use remote::RemoteConnectionOptions;
 use ui::Metrics;
 use workspace::{
-    ItemId, MultiWorkspaceEvent, Pane, SerializableItem, ToggleWorktreeSecurity,
+    ItemId, MultiWorkspaceEvent, Pane, SerializableItem, TabPlacement, ToggleWorktreeSecurity,
     delete_unloaded_items, feather_hidden_windows, item::Item, session_tabs_enabled,
 };
 
@@ -113,6 +113,7 @@ pub struct AgentSessionTab {
     /// The session was left alone, because another program has it open.
     runs_elsewhere: bool,
     was_shown: bool,
+    has_asked_about_trust: bool,
     header: Option<AnyView>,
     menu_handle: PopoverMenuHandle<ContextMenu>,
     focus_handle: FocusHandle,
@@ -137,6 +138,7 @@ impl AgentSessionTab {
             cx.on_focus_in(&focus_handle, window, |this, window, cx| {
                 this.make_current(window, cx);
                 this.check_shown(window, cx);
+                this.ask_about_trust(window, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| this.check_shown(window, cx)),
         ];
@@ -199,6 +201,7 @@ impl AgentSessionTab {
             is_closing: false,
             runs_elsewhere: false,
             was_shown: false,
+            has_asked_about_trust: false,
             header: None,
             menu_handle: PopoverMenuHandle::default(),
             focus_handle,
@@ -242,14 +245,36 @@ impl AgentSessionTab {
             this.refresh(window, cx)
         })];
         if let Some(trusted_worktrees) = TrustedWorktrees::try_get_global(cx) {
-            self._panel_subscriptions.push(
-                cx.subscribe(&trusted_worktrees, |_, _, _: &TrustedWorktreesEvent, cx| {
-                    cx.notify()
-                }),
-            );
+            self._panel_subscriptions.push(cx.subscribe_in(
+                &trusted_worktrees,
+                window,
+                |this, _, _: &TrustedWorktreesEvent, window, cx| {
+                    this.ask_about_trust(window, cx);
+                    cx.notify();
+                },
+            ));
         }
         self.refresh(window, cx);
         self.check_shown(window, cx);
+        self.ask_about_trust(window, cx);
+    }
+
+    /// The project does not ask by itself while it is in the background.
+    fn ask_about_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_asked_about_trust
+            || !self.focus_handle.contains_focused(window, cx)
+            || !self.is_restricted(cx)
+        {
+            return;
+        }
+        self.has_asked_about_trust = true;
+        let owner = self.owner.clone();
+        // The project can be in the middle of an update.
+        window.defer(cx, move |window, cx| {
+            owner
+                .update(cx, |owner, cx| owner.ask_about_trust_in_tab(window, cx))
+                .log_err();
+        });
     }
 
     /// Loads the session, with its project when that is not open. Returns `None` when the session
@@ -1202,7 +1227,7 @@ pub(crate) fn activate_for_session(
 fn show_loaded_session(
     panel: &Entity<AgentPanel>,
     session: SessionConversation,
-    focus: bool,
+    placement: TabPlacement,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -1219,7 +1244,7 @@ fn show_loaded_session(
     let project = SessionProject::of(owner.read(cx), cx);
     let mut displayed = displayed_workspace(window, cx).unwrap_or_else(|| owner.clone());
     if displayed != owner && project.remote.is_some() {
-        if !focus {
+        if placement != TabPlacement::Focused {
             return;
         }
         if let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten() {
@@ -1234,7 +1259,7 @@ fn show_loaded_session(
         tab_in(&displayed, session, cx).unwrap_or_else(|| new_tab(session, project, window, cx));
     tab.update(cx, |tab, cx| tab.attach(panel, &owner, window, cx));
     displayed.update(cx, |displayed, cx| {
-        displayed.show_session_tab(Box::new(tab), focus, window, cx);
+        displayed.show_session_tab(Box::new(tab), placement, window, cx);
     });
 }
 
@@ -1693,7 +1718,7 @@ impl AgentPanel {
     pub(super) fn request_tab(
         &self,
         session: SessionConversation,
-        focus: bool,
+        placement: impl Into<TabPlacement>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1701,8 +1726,9 @@ impl AgentPanel {
             return false;
         }
         let panel = cx.entity();
+        let placement = placement.into();
         window.defer(cx, move |window, cx| {
-            show_loaded_session(&panel, session, focus, window, cx);
+            show_loaded_session(&panel, session, placement, window, cx);
         });
         true
     }

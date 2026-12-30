@@ -9,7 +9,7 @@ use crate::{
 };
 use acp_thread::StubAgentConnection;
 use feather_terminal_agents::ReportedState;
-use gpui::{SystemNotificationResponse, TestAppContext, VisualTestContext};
+use gpui::{SystemNotificationResponse, TestAppContext, UpdateGlobal as _, VisualTestContext};
 use project::{FakeFs, WorktreePaths};
 use serde_json::json;
 use settings::NotifyWhenAgentWaiting;
@@ -886,11 +886,15 @@ async fn test_a_session_without_a_task_shows_no_toast_about_it(cx: &mut TestAppC
     window.panel.update_in(cx, |panel, window, cx| {
         panel
             .start_session_terminal(
-                TerminalAgent::by_id("claude"),
-                Default::default(),
-                SharedString::default(),
-                String::new(),
-                PathBuf::from(path!("/shown")),
+                SessionTerminal {
+                    agent: TerminalAgent::by_id("claude"),
+                    options: Default::default(),
+                    title: SharedString::default(),
+                    task: String::new(),
+                    sends_task: false,
+                    working_directory: PathBuf::from(path!("/shown")),
+                    focus: true,
+                },
                 window,
                 cx,
             )
@@ -902,4 +906,288 @@ async fn test_a_session_without_a_task_shows_no_toast_about_it(cx: &mut TestAppC
     tab.read_with(cx, |tab, cx| {
         assert_eq!(tab.tab_content_text(0, cx), "Claude Code");
     });
+}
+
+/// Puts Claude Code into a folder of the search path that terminals get.
+async fn install_claude(window: &TestWindow, cx: &mut VisualTestContext) {
+    let name = if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    };
+    window
+        .fs
+        .insert_tree(path!("/tools"), json!({ (name): "" }))
+        .await;
+    cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.terminal.get_or_insert_default().project.env =
+                    Some(HashMap::from_iter([(
+                        "PATH".to_string(),
+                        path!("/tools").to_string(),
+                    )]));
+            });
+        });
+    });
+}
+
+/// Starts a session as a script does, in a project that is only on the disk.
+async fn start_from_outside(
+    folder: &str,
+    cx: &mut VisualTestContext,
+) -> (Entity<Workspace>, SessionConversation) {
+    let loading = cx.update(|window, cx| load_project(project_at(folder), window, cx));
+    cx.run_until_parked();
+    let owner = loading.await.unwrap();
+    let panel = panel_of(&owner, cx);
+    let session = panel.update_in(cx, |panel, window, cx| {
+        panel
+            .start_session_terminal(
+                SessionTerminal {
+                    agent: TerminalAgent::by_id("claude"),
+                    options: Default::default(),
+                    title: "From a script".into(),
+                    task: "Fix the bug".into(),
+                    sends_task: true,
+                    working_directory: PathBuf::from(folder),
+                    focus: false,
+                },
+                window,
+                cx,
+            )
+            .unwrap()
+    });
+    cx.run_until_parked();
+    (owner, session)
+}
+
+fn asks_about_trust(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .active_modal::<workspace::security_modal::SecurityModal>(cx)
+            .is_some()
+    })
+}
+
+#[gpui::test]
+async fn test_a_session_from_outside_leaves_the_user_alone(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        project::trusted_worktrees::init(Default::default(), cx);
+    });
+    install_claude(&window, cx).await;
+    let workspace = &window.workspace;
+    let first = start_terminal(&window.panel, "Director", cx);
+    let director = tabs(workspace, cx).remove(0);
+    let is_in_front = |cx: &mut VisualTestContext| {
+        let active = workspace.read_with(cx, |workspace, cx| {
+            workspace.active_item(cx).map(|item| item.item_id())
+        });
+        let has_focus =
+            cx.update(|window, cx| director.focus_handle(cx).contains_focused(window, cx));
+        active == Some(director.entity_id()) && has_focus
+    };
+    assert!(is_in_front(cx));
+
+    // In the project on the screen, and in one that is neither open nor trusted.
+    let (owner, session) = start_from_outside(path!("/shown"), cx).await;
+    assert_eq!(owner, *workspace);
+    assert!(is_in_front(cx));
+    assert_eq!(tabs(workspace, cx).len(), 2);
+    window.panel.read_with(cx, |panel, _| {
+        assert_eq!(panel.active_terminal_id(), Some(first));
+        assert_ne!(session, SessionConversation::Terminal(first));
+    });
+
+    let (owner, session) = start_from_outside(path!("/other"), cx).await;
+    assert_ne!(owner, *workspace);
+    assert!(is_in_front(cx));
+    assert!(!asks_about_trust(&owner, cx));
+    let tab = tabs(workspace, cx)
+        .into_iter()
+        .find(|tab| tab.read_with(cx, |tab, _| tab.session() == session))
+        .unwrap();
+    tab.read_with(cx, |tab, cx| {
+        assert_eq!(tab.tab_content_text(0, cx), "From a script");
+        assert!(tab.is_restricted(cx));
+    });
+
+    // The question comes when the user is there.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&tab, true, true, window, cx);
+    });
+    assert!(asks_about_trust(&owner, cx));
+}
+
+#[gpui::test]
+async fn test_a_project_that_the_user_opens_a_session_of_asks_about_trust(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        project::trusted_worktrees::init(Default::default(), cx);
+    });
+    let session = save_terminal(path!("/other"), "Earlier", cx);
+    let tab = open(&window, session, path!("/other"), true, cx)
+        .await
+        .unwrap();
+    let owner = tab.read_with(cx, |tab, _| tab.owner().unwrap());
+    assert!(asks_about_trust(&owner, cx));
+}
+
+#[gpui::test]
+async fn test_a_session_from_outside_that_cannot_start_leaves_nothing(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    start_terminal(&window.panel, "Director", cx);
+    let saved = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            TerminalThreadMetadataStore::global(cx)
+                .read(cx)
+                .entries()
+                .count()
+        })
+    };
+    let saved_before = saved(cx);
+
+    // The agent was removed after the check, so the launch fails when the session is there.
+    let session = window.panel.update_in(cx, |panel, window, cx| {
+        panel
+            .start_session_terminal(
+                SessionTerminal {
+                    agent: TerminalAgent::by_id("claude"),
+                    options: Default::default(),
+                    title: "From a script".into(),
+                    task: "Fix the bug".into(),
+                    sends_task: true,
+                    working_directory: PathBuf::from(path!("/shown")),
+                    focus: false,
+                },
+                window,
+                cx,
+            )
+            .unwrap()
+    });
+    let started = window.panel.update_in(cx, |panel, window, cx| {
+        panel.wait_for_start(session, window.window_handle(), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        started.await.unwrap_err().to_string(),
+        "Claude Code is not installed on this computer."
+    );
+    cx.run_until_parked();
+    assert_eq!(tabs(&window.workspace, cx).len(), 1);
+    assert_eq!(saved(cx), saved_before);
+    window.panel.read_with(cx, |panel, _| {
+        assert_eq!(panel.terminals.len(), 1);
+        assert!(panel.pending_terminal_tasks.is_empty());
+        assert!(!panel.starts_agents());
+    });
+}
+
+#[gpui::test]
+async fn test_waiting_for_a_start_ends_when_the_window_closes(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    install_claude(&window, cx).await;
+
+    let started = window.panel.update_in(cx, |panel, window, cx| {
+        let session = panel
+            .start_session_terminal(
+                SessionTerminal {
+                    agent: TerminalAgent::by_id("claude"),
+                    options: Default::default(),
+                    title: "From a script".into(),
+                    task: "Fix the bug".into(),
+                    sends_task: true,
+                    working_directory: PathBuf::from(path!("/shown")),
+                    focus: false,
+                },
+                window,
+                cx,
+            )
+            .unwrap();
+        let started = panel.wait_for_start(session, window.window_handle(), cx);
+        // Before the terminal opens. The test holds the panel, as a start for a script does.
+        window.remove_window();
+        started
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(started.is_ready(), "nobody would ever answer the script");
+    assert_eq!(
+        started.await.unwrap_err().to_string(),
+        "The window was closed before the agent started."
+    );
+    window.panel.read_with(cx, |panel, _| {
+        assert!(panel.pending_terminal_tasks.is_empty());
+        assert!(!panel.starts_agents());
+    });
+}
+
+#[gpui::test]
+async fn test_enter_is_not_pressed_again_after_a_visit_of_the_user(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    install_claude(&window, cx).await;
+    cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.terminal.get_or_insert_default().project.shell =
+                    Some(settings::Shell::Program("cmd.exe".to_string()));
+            });
+        });
+    });
+    let workspace = &window.workspace;
+    start_terminal(&window.panel, "Director", cx);
+    let director = tabs(workspace, cx).remove(0);
+    let (_, session) = start_from_outside(path!("/shown"), cx).await;
+    let SessionConversation::Terminal(terminal_id) = session else {
+        panic!("expected a terminal");
+    };
+    let terminal = window.panel.read_with(cx, |panel, cx| {
+        panel.terminals[&terminal_id]
+            .view
+            .read(cx)
+            .terminal()
+            .clone()
+    });
+    let typed = |cx: &mut VisualTestContext| {
+        let input = terminal.update(cx, |terminal, _| terminal.take_input_log());
+        String::from_utf8(input.concat()).unwrap()
+    };
+    terminal.update(cx, |terminal, cx| terminal.write_output(b"\x1b[?2004h", cx));
+    typed(cx);
+    report(&window.panel, terminal_id, ReportedState::Ready, cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(typed(cx), "\x1b[200~Fix the bug\x1b[201~\r");
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    assert_eq!(typed(cx), "\r");
+
+    // The user leaves half a sentence there, all between two attempts.
+    let tab = tabs(workspace, cx)
+        .into_iter()
+        .find(|tab| tab.read_with(cx, |tab, _| tab.session() == session))
+        .unwrap();
+    for tab in [&tab, &director] {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.activate_item(tab, true, true, window, cx);
+        });
+        cx.run_until_parked();
+    }
+    cx.update(|window, cx| {
+        assert!(director.focus_handle(cx).contains_focused(window, cx));
+    });
+    typed(cx);
+    for _ in 0..5 {
+        cx.executor().advance_clock(Duration::from_secs(3));
+        cx.run_until_parked();
+    }
+    assert_eq!(typed(cx), "");
 }

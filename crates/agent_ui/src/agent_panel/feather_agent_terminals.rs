@@ -21,7 +21,7 @@ use feather_terminal_agents::{
 };
 use fs::RemoveOptions;
 use futures::{StreamExt as _, future::Shared};
-use gpui::Global;
+use gpui::{AnyWindowHandle, Global};
 use std::{
     collections::VecDeque,
     ffi::{OsStr, OsString},
@@ -33,6 +33,9 @@ use terminal::{Terminal, UserInput};
 use util::shell::ShellKind;
 use uuid::Uuid;
 
+const START_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+/// Finding the agent and opening its terminal takes a second or two.
+const START_TIMEOUT: Duration = Duration::from_secs(60);
 const REPORT_LATENCY: Duration = Duration::from_millis(50);
 /// How long after new output the agent is looked at. A program that ends leaves a prompt behind,
 /// which is output too.
@@ -68,6 +71,8 @@ pub(super) struct TerminalAgents {
     found: Vec<&'static TerminalAgent>,
     launches: HashMap<TerminalId, Launch>,
     sessions: HashMap<TerminalId, AgentSession>,
+    /// Why agents that nobody looked at did not start, until their starter asks.
+    failed_starts: HashMap<TerminalId, anyhow::Error>,
     watcher: Option<Task<()>>,
 }
 
@@ -77,6 +82,8 @@ struct Launch {
     /// `None` when the agent cannot start. The terminal opens without it.
     command: Option<String>,
     variables: HashMap<String, String>,
+    /// The agent gets its first prompt with the command, and nobody has to type it.
+    has_prompt: bool,
 }
 
 struct AgentSession {
@@ -124,6 +131,10 @@ pub(super) struct AgentTerminalRequest {
     pub custom_title: Option<SharedString>,
     pub initial_title: Option<SharedString>,
     pub created_at: Option<DateTime<Utc>>,
+    /// What the agent begins with by itself. It is among the pending tasks as well.
+    pub prompt: Option<String>,
+    /// Whether the panel shows the terminal.
+    pub select: bool,
     pub focus: bool,
     pub source: AgentThreadSource,
 }
@@ -167,6 +178,10 @@ impl AgentSession {
 }
 
 // Files.
+
+fn not_installed(agent: &TerminalAgent) -> anyhow::Error {
+    anyhow!("{} is not installed on this computer.", agent.name)
+}
 
 fn reports_folder() -> PathBuf {
     paths::data_dir().join("terminal_agents")
@@ -265,12 +280,26 @@ async fn find_program(
     None
 }
 
+fn launch_line(
+    agent: &TerminalAgent,
+    conversation: Option<&str>,
+    options: &TerminalAgentOptions,
+    settings_path: &Path,
+    program: &Path,
+    shell: ShellKind,
+) -> Result<String> {
+    let mut arguments = agent.option_arguments(options)?;
+    arguments.extend(agent.arguments(conversation, settings_path)?);
+    command_line(shell, program, &arguments)
+}
+
 async fn prepare_launch(
     fs: &dyn Fs,
     file_id: Uuid,
     agent: &TerminalAgent,
     conversation: Option<&str>,
     options: &TerminalAgentOptions,
+    prompt: Option<&str>,
     program: &Path,
     shell: ShellKind,
 ) -> Result<Launch> {
@@ -280,15 +309,21 @@ async fn prepare_launch(
     if let Some(settings) = agent.settings(&reporter)? {
         fs.atomic_write(settings_path.clone(), settings).await?;
     }
-    let mut arguments = agent.option_arguments(options)?;
-    arguments.extend(agent.arguments(conversation, &settings_path)?);
-    let line = command_line(shell, program, &arguments)?;
+    let mut line = launch_line(agent, conversation, options, &settings_path, program, shell)?;
+    let mut variables = agent
+        .environment(&report_path(file_id), &reporter)?
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+    let prompt = prompt.and_then(|prompt| agent.prompt_argument(prompt, shell, program));
+    let has_prompt = prompt.is_some();
+    if let Some(prompt) = prompt {
+        line = format!("{line} {}", prompt.text);
+        variables.extend([prompt.variable]);
+    }
     Ok(Launch {
         command: Some(after_clearing_the_screen(shell, &line)),
-        variables: agent
-            .environment(&report_path(file_id), &reporter)?
-            .into_iter()
-            .collect(),
+        variables,
+        has_prompt,
     })
 }
 
@@ -370,6 +405,95 @@ impl AgentPanel {
         })
     }
 
+    /// Why this agent cannot start with these options, before anything of its session is there.
+    pub fn check_terminal_agent(
+        &self,
+        agent: &'static TerminalAgent,
+        options: TerminalAgentOptions,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let folder = self.project.read(cx).first_project_directory(cx);
+        let shell = self.shell_for_agents(&folder, cx);
+        let search = self.find_terminal_agents(folder, cx);
+        cx.background_spawn(async move {
+            let program = search
+                .await
+                .into_iter()
+                .find(|found| found.agent.id == agent.id)
+                .map(|found| found.program);
+            let (Some(program), Some(shell)) = (program, shell) else {
+                return Err(not_installed(agent));
+            };
+            // The file of the session gets another name of the same form.
+            let settings_path = settings_path(Uuid::nil());
+            launch_line(agent, None, &options, &settings_path, &program, shell).map(|_| ())
+        })
+    }
+
+    /// Ends when the terminal of a session is open. An error says why its agent did not start, and
+    /// then nothing of a session that started behind the others is left in the panel. It always
+    /// ends: a window that closes takes the start with it, and nothing else would say so.
+    pub fn wait_for_start(
+        &self,
+        conversation: SessionConversation,
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let SessionConversation::Terminal(terminal_id) = conversation else {
+            return Task::ready(Ok(()));
+        };
+        cx.spawn(async move |this, cx| {
+            let mut waited = Duration::ZERO;
+            loop {
+                let is_window_open = window.update(cx, |_, _, _| ()).is_ok();
+                let result = this.update(cx, |this, cx| {
+                    if let Some(error) = this.terminal_agents.failed_starts.remove(&terminal_id) {
+                        return Some(Err(error));
+                    }
+                    if this.terminals.contains_key(&terminal_id) {
+                        return Some(Ok(()));
+                    }
+                    let problem = if !is_window_open {
+                        "The window was closed before the agent started."
+                    } else if !this.starts_agent(terminal_id) {
+                        "The session was closed before its agent started."
+                    } else if waited >= START_TIMEOUT {
+                        "The terminal of the agent did not open in time."
+                    } else {
+                        return None;
+                    };
+                    // It must not open later, when nobody expects it any more.
+                    this.pending_terminal_tasks.remove(&terminal_id);
+                    this.forget_agent(terminal_id, cx);
+                    cx.emit(AgentPanelEvent::EntryChanged);
+                    cx.notify();
+                    Some(Err(anyhow!(problem)))
+                })?;
+                if let Some(result) = result {
+                    return result;
+                }
+                cx.background_executor().timer(START_CHECK_INTERVAL).await;
+                waited += START_CHECK_INTERVAL;
+            }
+        })
+    }
+
+    /// For a session behind the others: no empty terminal stays, and `wait_for_start` says why.
+    pub(super) fn start_failed(
+        &mut self,
+        terminal_id: TerminalId,
+        error: anyhow::Error,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_terminal_tasks.remove(&terminal_id);
+        self.forget_agent(terminal_id, cx);
+        self.terminal_agents
+            .failed_starts
+            .insert(terminal_id, error);
+        cx.emit(AgentPanelEvent::EntryChanged);
+        cx.notify();
+    }
+
     /// `None` when agents cannot run in the terminals of this project. A project on another
     /// computer and a Linux subsystem have programs of their own, and Feather's reports do not
     /// reach from there.
@@ -410,6 +534,8 @@ impl AgentPanel {
             custom_title: None,
             initial_title: Some(agent.name.into()),
             created_at: None,
+            prompt: None,
+            select: true,
             focus: true,
             source,
         };
@@ -449,6 +575,8 @@ impl AgentPanel {
             custom_title: metadata.custom_title.clone(),
             initial_title: Self::terminal_restore_initial_title(metadata),
             created_at: Some(metadata.created_at),
+            prompt: None,
+            select: true,
             focus,
             source,
         };
@@ -478,7 +606,9 @@ impl AgentPanel {
             .insert(request.terminal_id, session);
         self.read_unknown_jobs(request.terminal_id, cx);
         // As for every terminal, so that the panel does not open something else meanwhile.
-        self.pending_terminal_spawn = Some(request.terminal_id);
+        if request.select {
+            self.pending_terminal_spawn = Some(request.terminal_id);
+        }
         self.watch_reports(window, cx);
 
         let shell = self.shell_for_agents(&request.working_directory, cx);
@@ -490,6 +620,7 @@ impl AgentPanel {
         let store = KeyValueStore::global(cx);
         let conversation = request.conversation.clone();
         let options = request.options.clone();
+        let prompt = request.prompt.clone();
         let launch = cx.background_spawn(async move {
             if let Some(old_reports) = old_reports {
                 old_reports.await;
@@ -512,12 +643,13 @@ impl AgentPanel {
                         agent,
                         conversation.as_deref(),
                         &options,
+                        prompt.as_deref(),
                         &program,
                         shell,
                     )
                     .await
                 }
-                _ => Err(anyhow!("{} is not installed on this computer.", agent.name)),
+                _ => Err(not_installed(agent)),
             };
             (launch, has_reported)
         });
@@ -535,13 +667,23 @@ impl AgentPanel {
                     return;
                 };
                 session.may_ask_about_reports = agent.asks_before_reporting() && !has_reported;
-                let launch = launch.unwrap_or_else(|error| {
-                    this.show_terminal_message(
-                        format!("{} did not start. {error:#}", agent.name),
-                        cx,
-                    );
-                    Launch::default()
-                });
+                let launch = match launch {
+                    Ok(launch) => launch,
+                    Err(error) if !request.select => {
+                        this.start_failed(request.terminal_id, error, cx);
+                        return;
+                    }
+                    Err(error) => {
+                        this.show_terminal_message(
+                            format!("{} did not start. {error:#}", agent.name),
+                            cx,
+                        );
+                        Launch::default()
+                    }
+                };
+                if launch.has_prompt || (launch.command.is_none() && request.prompt.is_some()) {
+                    this.pending_terminal_tasks.remove(&request.terminal_id);
+                }
                 this.terminal_agents
                     .launches
                     .insert(request.terminal_id, launch);
@@ -551,6 +693,7 @@ impl AgentPanel {
                     request.custom_title,
                     request.initial_title,
                     request.created_at,
+                    request.select,
                     request.focus,
                     request.source,
                     window,
@@ -825,7 +968,7 @@ impl AgentPanel {
             _ => None,
         };
         self.agent_state_changed(terminal_id, message, window, cx);
-        self.hand_over_task(terminal_id, &terminal, cx);
+        self.hand_over_task(terminal_id, &terminal, window, cx);
     }
 
     /// The list of sessions marks what the user has not seen yet.
@@ -912,6 +1055,22 @@ impl AgentPanel {
 
     pub(super) fn agent_state(&self, terminal_id: TerminalId) -> Option<TerminalAgentState> {
         self.terminal_agents.sessions.get(&terminal_id)?.state
+    }
+
+    /// What the agent of a session in a terminal does, and the id of its conversation. `None` until
+    /// it has reported something.
+    pub fn reported_state(
+        &self,
+        conversation: SessionConversation,
+    ) -> Option<(TerminalAgentState, Option<SharedString>)> {
+        let SessionConversation::Terminal(terminal_id) = conversation else {
+            return None;
+        };
+        let session = self.terminal_agents.sessions.get(&terminal_id)?;
+        Some((
+            session.state?,
+            session.conversation.clone().map(SharedString::from),
+        ))
     }
 
     pub(super) fn agent_name(&self, terminal_id: TerminalId) -> Option<&'static str> {
@@ -1401,6 +1560,7 @@ impl AgentPanel {
             Some(SharedString::from(title.to_string())),
             None,
             None,
+            true,
             true,
             AgentThreadSource::AgentPanel,
             window,
