@@ -1,6 +1,9 @@
 //! Feather: the sessions of a window that closes, or that was closed while they work.
 
-use super::*;
+use super::{
+    feather_keep::{KeptRunning, is_kept_by_user},
+    *,
+};
 use crate::{ScheduledJob, ThreadWork};
 use acp_thread::RunningCommand;
 use agent_servers::TerminalCommands;
@@ -16,6 +19,7 @@ pub struct PanelSession {
     pub jobs: Vec<ScheduledJob>,
     /// The agent has not said yet whether it has jobs.
     pub may_have_jobs: bool,
+    pub kept: KeptRunning,
     pub(super) source: PanelSessionSource,
 }
 
@@ -110,8 +114,11 @@ impl AgentPanel {
                 continue;
             }
             let conversation = view.read(cx);
+            let session = SessionConversation::Thread(conversation.thread_id);
+            // Nothing goes on when the agent did not start.
+            let has_agent = conversation.is_loading() || conversation.root_thread(cx).is_some();
             sessions.push(PanelSession {
-                conversation: SessionConversation::Thread(conversation.thread_id),
+                conversation: session,
                 agent: conversation.agent_name(cx),
                 title: conversation.session_title(cx),
                 work: conversation.work(cx),
@@ -119,6 +126,10 @@ impl AgentPanel {
                     .root_thread(cx)
                     .map_or_else(Vec::new, |thread| thread.read(cx).scheduled_jobs()),
                 may_have_jobs: false,
+                kept: KeptRunning {
+                    by_user: has_agent && is_kept_by_user(session, cx),
+                    by_agent: None,
+                },
                 source: PanelSessionSource::Thread {
                     thread: conversation.root_thread(cx),
                     view: view.clone(),

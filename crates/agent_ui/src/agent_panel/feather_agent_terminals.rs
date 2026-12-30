@@ -5,6 +5,7 @@
 use super::{
     feather_background::PanelSessionSource,
     feather_jobs::{remember_jobs, remembered_jobs},
+    feather_keep::{AgentKeep, ClosedWindowsGoOn, KeptRunning, is_kept_by_user},
     *,
 };
 use crate::{
@@ -12,8 +13,12 @@ use crate::{
     feather_session_store::{CostSource, SessionStore, StoredCost},
     terminal_thread_metadata_store::AgentInTerminal,
 };
+use ::feather_agent_tools::{
+    AgentToolsSettings, Registration, SERVER_NAME, TOOLS_WITHOUT_QUESTION, ToolSession,
+};
 use ::feather_schedules::{ScheduledJob, keep_planning_times, now, waiting_jobs};
 use agent_servers::TerminalCommands;
+use chrono::Local;
 use feather_terminal_agents::{
     AgentReport, ReportedState, TerminalAgent, TerminalAgentOptions, after_clearing_the_screen,
     candidates, claude_jobs, claude_sessions, command_line, is_below, is_conversation_id,
@@ -42,6 +47,8 @@ const REPORT_LATENCY: Duration = Duration::from_millis(50);
 const CHECK_DELAY: Duration = Duration::from_secs(10);
 /// An agent that works shows it all the time.
 const QUIET_TIME: Duration = Duration::from_secs(5);
+/// How often the end of a keep is looked at. A timer can stand still while the computer sleeps.
+const KEEP_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// Set once an agent that asks before it reports has reported.
 const REPORTS_KEY_PREFIX: &str = "feather_terminal_agent_reports";
 
@@ -115,6 +122,17 @@ struct AgentSession {
     /// The turn has ended while background agents still work. A key that stops a turn leaves them
     /// running.
     has_background_agents: bool,
+    /// The agent wants the session to go on without its window. It is not saved.
+    keep: Option<KeepOfAgent>,
+    /// When the program began its conversation, see `AgentReport::conversation_began`.
+    conversation_began: Option<u64>,
+    /// The tools of Feather, which end with it.
+    _code_tools: Option<Registration>,
+}
+
+struct KeepOfAgent {
+    keep: AgentKeep,
+    _end: Task<()>,
 }
 
 struct FoundAgent {
@@ -158,6 +176,9 @@ impl AgentSession {
             jobs: Vec::new(),
             may_have_jobs: false,
             has_background_agents: false,
+            keep: None,
+            conversation_began: None,
+            _code_tools: None,
         }
     }
 
@@ -174,6 +195,11 @@ impl AgentSession {
     fn is_busy(&self) -> bool {
         self.state
             .is_some_and(|state| state.work() != ThreadWork::Idle)
+    }
+
+    fn keep(&self) -> Option<&AgentKeep> {
+        let keep = &self.keep.as_ref()?.keep;
+        (!keep.is_over()).then_some(keep)
     }
 }
 
@@ -285,12 +311,21 @@ fn launch_line(
     conversation: Option<&str>,
     options: &TerminalAgentOptions,
     settings_path: &Path,
+    tools_path: Option<&Path>,
     program: &Path,
     shell: ShellKind,
 ) -> Result<String> {
     let mut arguments = agent.option_arguments(options)?;
-    arguments.extend(agent.arguments(conversation, settings_path)?);
+    arguments.extend(agent.arguments(conversation, settings_path, tools_path)?);
     command_line(shell, program, &arguments)
+}
+
+/// The rules for the tools of Feather that need no question.
+fn rules_for_tools() -> Vec<String> {
+    TOOLS_WITHOUT_QUESTION
+        .iter()
+        .map(|tool| format!("mcp__{SERVER_NAME}__{tool}"))
+        .collect()
 }
 
 async fn prepare_launch(
@@ -300,16 +335,26 @@ async fn prepare_launch(
     conversation: Option<&str>,
     options: &TerminalAgentOptions,
     prompt: Option<&str>,
+    tools_path: Option<&Path>,
     program: &Path,
     shell: ShellKind,
 ) -> Result<Launch> {
     let reporter = std::env::current_exe().context("The program of Feather was not found.")?;
     fs.create_dir(&reports_folder()).await?;
     let settings_path = settings_path(file_id);
-    if let Some(settings) = agent.settings(&reporter)? {
+    let rules = tools_path.map(|_| rules_for_tools()).unwrap_or_default();
+    if let Some(settings) = agent.settings(&reporter, &rules)? {
         fs.atomic_write(settings_path.clone(), settings).await?;
     }
-    let mut line = launch_line(agent, conversation, options, &settings_path, program, shell)?;
+    let mut line = launch_line(
+        agent,
+        conversation,
+        options,
+        &settings_path,
+        tools_path,
+        program,
+        shell,
+    )?;
     let mut variables = agent
         .environment(&report_path(file_id), &reporter)?
         .into_iter()
@@ -426,7 +471,7 @@ impl AgentPanel {
             };
             // The file of the session gets another name of the same form.
             let settings_path = settings_path(Uuid::nil());
-            launch_line(agent, None, &options, &settings_path, &program, shell).map(|_| ())
+            launch_line(agent, None, &options, &settings_path, None, &program, shell).map(|_| ())
         })
     }
 
@@ -612,6 +657,8 @@ impl AgentPanel {
         self.watch_reports(window, cx);
 
         let shell = self.shell_for_agents(&request.working_directory, cx);
+        let registration =
+            shell.and_then(|_| self.register_code_tools(request.terminal_id, agent, file_id, cx));
         let search = self.find_terminal_agents(request.working_directory.clone(), cx);
         let old_reports = cx
             .try_global::<OldReports>()
@@ -621,39 +668,51 @@ impl AgentPanel {
         let conversation = request.conversation.clone();
         let options = request.options.clone();
         let prompt = request.prompt.clone();
-        let launch = cx.background_spawn(async move {
-            if let Some(old_reports) = old_reports {
-                old_reports.await;
-            }
-            let has_reported = store
-                .read_kvp(&reports_key(agent))
-                .log_err()
-                .flatten()
-                .is_some();
-            let program = search
-                .await
-                .into_iter()
-                .find(|found| found.agent.id == agent.id)
-                .map(|found| found.program);
-            let launch = match (program, shell) {
-                (Some(program), Some(shell)) => {
-                    prepare_launch(
-                        fs.as_ref(),
-                        file_id,
-                        agent,
-                        conversation.as_deref(),
-                        &options,
-                        prompt.as_deref(),
-                        &program,
-                        shell,
-                    )
-                    .await
-                }
-                _ => Err(not_installed(agent)),
-            };
-            (launch, has_reported)
-        });
         cx.spawn_in(window, async move |this, cx| {
+            // Without the tools, the agent starts all the same.
+            let code_tools = match registration {
+                Some(registration) => registration
+                    .await
+                    .context("the agent starts without the tools of Feather")
+                    .log_err(),
+                None => None,
+            };
+            let tools_path = code_tools
+                .as_ref()
+                .map(|code_tools| code_tools.config_path().to_path_buf());
+            let launch = cx.background_spawn(async move {
+                if let Some(old_reports) = old_reports {
+                    old_reports.await;
+                }
+                let has_reported = store
+                    .read_kvp(&reports_key(agent))
+                    .log_err()
+                    .flatten()
+                    .is_some();
+                let program = search
+                    .await
+                    .into_iter()
+                    .find(|found| found.agent.id == agent.id)
+                    .map(|found| found.program);
+                let launch = match (program, shell) {
+                    (Some(program), Some(shell)) => {
+                        prepare_launch(
+                            fs.as_ref(),
+                            file_id,
+                            agent,
+                            conversation.as_deref(),
+                            &options,
+                            prompt.as_deref(),
+                            tools_path.as_deref(),
+                            &program,
+                            shell,
+                        )
+                        .await
+                    }
+                    _ => Err(not_installed(agent)),
+                };
+                (launch, has_reported)
+            });
             let (launch, has_reported) = launch.await;
             this.update_in(cx, |this, window, cx| {
                 let session = this
@@ -667,6 +726,7 @@ impl AgentPanel {
                     return;
                 };
                 session.may_ask_about_reports = agent.asks_before_reporting() && !has_reported;
+                session._code_tools = code_tools.filter(|_| launch.is_ok());
                 let launch = match launch {
                     Ok(launch) => launch,
                     Err(error) if !request.select => {
@@ -705,6 +765,24 @@ impl AgentPanel {
             .ok();
         })
         .detach();
+    }
+
+    /// `None` when the agent gets no tools.
+    fn register_code_tools(
+        &self,
+        terminal_id: TerminalId,
+        agent: &TerminalAgent,
+        file_id: Uuid,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<Registration>>> {
+        if !agent.takes_code_tools() || !AgentToolsSettings::get_global(cx).enabled {
+            return None;
+        }
+        let session = ToolSession {
+            project: self.project.downgrade(),
+            keeper: self.session_keeper(terminal_id, cx),
+        };
+        Some(::feather_agent_tools::register(session, file_id, cx))
     }
 
     fn show_terminal_message(&self, message: String, cx: &mut Context<Self>) {
@@ -911,6 +989,17 @@ impl AgentPanel {
             .conversation
             .filter(|conversation| is_conversation_id(conversation));
         let is_new_conversation = conversation.is_some() && conversation != session.conversation;
+        // The agent does not know in another conversation what it waited for in the last one.
+        let has_begun_anew = match report.conversation_began {
+            // `/clear` changes only this. The id follows with the first message, and its report can
+            // come after the agent has asked to keep the session.
+            Some(began) => session.conversation_began != Some(began),
+            None => is_new_conversation && session.conversation.is_some(),
+        };
+        session.conversation_began = report.conversation_began;
+        if has_begun_anew || state.is_none() {
+            session.keep = None;
+        }
         if is_new_conversation {
             session.conversation = conversation;
             if report.jobs.is_none() {
@@ -1384,6 +1473,7 @@ impl AgentPanel {
         };
         let was_busy = session.is_busy();
         let name = session.agent.name;
+        session.keep = None;
         if session.state.take().is_none() {
             return;
         }
@@ -1393,6 +1483,64 @@ impl AgentPanel {
         log::info!("{name} ended without a report");
         let message = was_busy.then_some("Agent ended before it was done");
         self.agent_state_changed(terminal_id, message, window, cx);
+    }
+}
+
+// An agent that keeps its session without the window.
+
+impl AgentPanel {
+    /// Replaces what the agent asked for before.
+    pub(super) fn keep_for_agent(
+        &mut self,
+        terminal_id: TerminalId,
+        keep: AgentKeep,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            cx.has_global::<ClosedWindowsGoOn>(),
+            "Feather cannot keep a session without its window on this system."
+        );
+        let session = self
+            .terminal_agents
+            .sessions
+            .get_mut(&terminal_id)
+            .context("This session has ended.")?;
+        // Feather would not notice when the agent ends.
+        anyhow::ensure!(
+            session.state.is_some(),
+            "Feather cannot keep this session, because its agent does not say what it does."
+        );
+        let until = keep.until;
+        let end = cx.spawn(async move |this, cx| {
+            while let Ok(remaining) = (until - Local::now()).to_std() {
+                let wait = remaining.min(KEEP_CHECK_INTERVAL);
+                cx.background_executor().timer(wait).await;
+            }
+            // The panel is gone, and its terminals with it.
+            this.update(cx, |this, cx| this.end_keep_of_agent(terminal_id, cx))
+                .ok();
+        });
+        session.keep = Some(KeepOfAgent { keep, _end: end });
+        cx.emit(AgentPanelEvent::EntryChanged);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Whether the agent kept the session until now.
+    pub(super) fn end_keep_of_agent(
+        &mut self,
+        terminal_id: TerminalId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(session) = self.terminal_agents.sessions.get_mut(&terminal_id) else {
+            return false;
+        };
+        let was_kept = session.keep().is_some();
+        if session.keep.take().is_some() {
+            cx.emit(AgentPanelEvent::EntryChanged);
+            cx.notify();
+        }
+        was_kept
     }
 }
 
@@ -1407,13 +1555,18 @@ impl AgentPanel {
             .filter_map(|(terminal_id, session)| {
                 let state = session.state?;
                 let terminal = self.terminals.get(terminal_id)?;
+                let conversation = SessionConversation::Terminal(*terminal_id);
                 Some(PanelSession {
-                    conversation: SessionConversation::Terminal(*terminal_id),
+                    conversation,
                     agent: session.agent.name.into(),
                     title: terminal.title(cx),
                     work: state.work(),
                     jobs: waiting_jobs(&session.jobs, now()),
                     may_have_jobs: session.may_have_jobs,
+                    kept: KeptRunning {
+                        by_user: is_kept_by_user(conversation, cx),
+                        by_agent: session.keep().cloned(),
+                    },
                     source: PanelSessionSource::Terminal {
                         commands: session.commands.clone(),
                         shell_process_id: terminal
@@ -1590,18 +1743,15 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let time = self
-            .terminal_agents
-            .sessions
-            .get(&terminal_id)
-            .map_or(0, |session| session.report_time)
-            + 1;
+        let session = self.terminal_agents.sessions.get(&terminal_id);
+        let time = session.map_or(0, |session| session.report_time) + 1;
         let report = AgentReport {
             state,
             conversation: Some("conversation-1".to_string()),
             time,
             total_cost_usd: None,
             jobs,
+            conversation_began: session.and_then(|session| session.conversation_began),
         };
         self.apply_report(terminal_id, report, window, cx);
     }

@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use acp_thread::KeptByUser;
 use agent_client_protocol::v2::schema as acp;
 use anyhow::{Context as _, Result, ensure};
 use chrono::{DateTime, Utc};
@@ -17,7 +18,9 @@ use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Subscrip
 use util::ResultExt as _;
 use workspace::{ItemId, PathList, SerializedPathList, WorkspaceId};
 
-use crate::{SessionConversation, thread_metadata_store::ThreadMetadataStore};
+use crate::{
+    SessionConversation, agent_panel::is_kept_by_user, thread_metadata_store::ThreadMetadataStore,
+};
 
 /// The table that `workspace::delete_unloaded_items` cleans up for the tabs of sessions.
 pub const SESSION_TABS_TABLE: &str = "feather_agent_session_tabs";
@@ -101,6 +104,8 @@ pub struct SessionExtras {
     /// When the agent of a terminal last began or ended something. A chat has the time of its
     /// last message.
     pub active_at: Option<DateTime<Utc>>,
+    /// The user wants the session to go on when its window closes, also while its agent is idle.
+    pub keeps_running: bool,
 }
 
 /// The totals of one source in one currency.
@@ -158,6 +163,11 @@ pub struct SessionStore {
 
 pub fn init(cx: &mut App) {
     SessionStore::init_global(cx);
+    cx.set_global(KeptByUser(|session_id, cx| {
+        ThreadMetadataStore::try_global(cx)
+            .and_then(|metadata| Some(metadata.read(cx).entry_by_session(session_id)?.thread_id))
+            .is_some_and(|thread_id| is_kept_by_user(SessionConversation::Thread(thread_id), cx))
+    }));
     // The built-in agent is in a crate below this one, so its threads are followed from here.
     cx.observe_new(|_: &mut agent::Thread, _, cx| {
         cx.subscribe_self(
@@ -288,6 +298,13 @@ impl SessionStore {
             .get(&session)
             .map(|stored| stored.extras.clone())
             .unwrap_or_default()
+    }
+
+    /// The part of `extras` that is asked for at every look at the loaded sessions.
+    pub fn keeps_running(&self, session: SessionConversation) -> bool {
+        self.sessions
+            .get(&session)
+            .is_some_and(|stored| stored.extras.keeps_running)
     }
 
     /// Changes and saves what is known about a session. A change of `costs` does not count.
@@ -510,6 +527,9 @@ impl Domain for SessionStoreDb {
         sql!(
             ALTER TABLE feather_agent_sessions ADD COLUMN active_at INTEGER;
         ),
+        sql!(
+            ALTER TABLE feather_agent_sessions ADD COLUMN keeps_running INTEGER NOT NULL DEFAULT 0;
+        ),
     ];
 }
 
@@ -525,13 +545,13 @@ type ExtrasRow = (
     Option<u32>,
     Option<u32>,
     // A row has at most ten parts, and a part can be several columns.
-    (Option<String>, bool, Option<i64>),
+    (Option<String>, bool, Option<i64>, bool),
 );
 
 type CountRow = (String, String, String, i64, i64);
 
 const SELECT_EXTRAS: &str = "SELECT session, pinned_at, group_id, unread, terminal_archived, \
-     start_commits, lines_added, lines_removed, name, hidden, active_at \
+     start_commits, lines_added, lines_removed, name, hidden, active_at, keeps_running \
      FROM feather_agent_sessions";
 const SELECT_COUNTS: &str =
     "SELECT session, source, currency, settled, current FROM feather_agent_session_costs";
@@ -638,7 +658,7 @@ fn extras_from_row(row: ExtrasRow) -> Result<(SessionConversation, SessionExtras
         start_commits,
         lines_added,
         lines_removed,
-        (name, hidden, active_at),
+        (name, hidden, active_at, keeps_running),
     ) = row;
     let extras = SessionExtras {
         pinned_at: pinned_at.and_then(DateTime::from_timestamp_millis),
@@ -657,6 +677,7 @@ fn extras_from_row(row: ExtrasRow) -> Result<(SessionConversation, SessionExtras
             .map(|(added, removed)| LineCounts { added, removed }),
         costs: Vec::new(),
         active_at: active_at.and_then(DateTime::from_timestamp_millis),
+        keeps_running,
     };
     Ok((session_from_key(&session)?, extras))
 }
@@ -684,8 +705,8 @@ fn save_extras(
     connection.exec_bound::<ExtrasRow>(
         "INSERT INTO feather_agent_sessions(session, pinned_at, group_id, unread, \
              terminal_archived, start_commits, lines_added, lines_removed, name, hidden, \
-             active_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+             active_at, keeps_running) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
          ON CONFLICT(session) DO UPDATE SET \
              pinned_at = excluded.pinned_at, \
              group_id = excluded.group_id, \
@@ -696,7 +717,8 @@ fn save_extras(
              lines_removed = excluded.lines_removed, \
              name = excluded.name, \
              hidden = excluded.hidden, \
-             active_at = excluded.active_at",
+             active_at = excluded.active_at, \
+             keeps_running = excluded.keeps_running",
     )?((
         session_key(session)?,
         extras.pinned_at.map(|time| time.timestamp_millis()),
@@ -710,6 +732,7 @@ fn save_extras(
             extras.name.as_ref().map(ToString::to_string),
             extras.hidden,
             extras.active_at.map(|time| time.timestamp_millis()),
+            extras.keeps_running,
         ),
     ))
 }
@@ -829,6 +852,7 @@ mod tests {
             }),
             costs: vec![cost(1_230_000_000_000, "USD", CostSource::Agent)],
             active_at: DateTime::from_timestamp_millis(1_700_000_100_456),
+            keeps_running: true,
         };
         store.update(cx, |store, cx| {
             store.update_extras(terminal, |extras| *extras = expected.clone(), cx);
@@ -841,6 +865,30 @@ mod tests {
         assert_eq!(extras(&store, thread(), cx), SessionExtras::default());
         store.read_with(cx, |store, _| {
             assert_eq!(store.groups(), [(group, "Release".into())]);
+        });
+    }
+
+    #[gpui::test]
+    async fn test_the_switch_of_the_user_survives_a_restart_and_goes_with_its_session(
+        cx: &mut TestAppContext,
+    ) {
+        let db = SessionStoreDb::open_test_db("feather_session_store_keeps_running").await;
+        let store = start(&db, cx);
+        let (kept, other) = (thread(), SessionConversation::Terminal(TerminalId::new()));
+        store.update(cx, |store, cx| {
+            for session in [kept, other] {
+                store.update_extras(session, |extras| extras.keeps_running = true, cx);
+            }
+        });
+        let store = start(&db, cx);
+        store.update(cx, |store, cx| {
+            assert!(store.keeps_running(kept) && store.keeps_running(other));
+            assert!(!store.keeps_running(thread()));
+            store.forget(other, cx);
+            assert!(!store.keeps_running(other));
+        });
+        start(&db, cx).read_with(cx, |store, _| {
+            assert!(store.keeps_running(kept) && !store.keeps_running(other));
         });
     }
 

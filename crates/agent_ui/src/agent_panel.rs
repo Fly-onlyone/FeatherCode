@@ -38,6 +38,7 @@ use zed_actions::{
 mod feather_agent_terminals;
 mod feather_background;
 mod feather_jobs;
+mod feather_keep;
 #[path = "feather_session_tab.rs"]
 mod feather_session_tab;
 mod feather_sessions;
@@ -47,6 +48,10 @@ pub(crate) use feather_agent_terminals::remove_old_reports;
 use feather_agent_terminals::{TerminalAgentEntries, TerminalAgents};
 pub use feather_background::PanelSession;
 pub(crate) use feather_jobs::{last_use_of_thread, remember_changed_jobs, restore_jobs_of_history};
+pub(crate) use feather_keep::is_kept_by_user;
+pub use feather_keep::{
+    AgentKeep, ClosedWindowsGoOn, KEEP_RUNNING_LABEL, KeptRunning, can_keep_running,
+};
 pub use feather_session_tab::{
     AgentSessionTab, RunsElsewhere, SessionProject, SessionTabHeader, load_project, open_session,
 };
@@ -4549,8 +4554,9 @@ impl AgentPanel {
             .retained_threads
             .iter()
             .filter(|(id, view)| {
-                // Feather: a tab keeps its thread.
-                if self.has_session_tab(SessionConversation::Thread(**id)) {
+                // Feather: a tab keeps its thread, and so does the user.
+                let session = SessionConversation::Thread(**id);
+                if self.has_session_tab(session) || is_kept_by_user(session, cx) {
                     return false;
                 }
                 let view = view.read(cx);
@@ -5932,7 +5938,10 @@ impl AgentPanel {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let terminal = self.active_terminal_id().map(SessionConversation::Terminal);
+        let thread = self.active_thread_id(cx).map(SessionConversation::Thread);
         self.render_options_menu(
+            terminal.or(thread),
             self.active_conversation_view().cloned(),
             matches!(self.visible_surface(), VisibleSurface::Terminal(_)),
             self.focus_handle(cx),
@@ -5944,6 +5953,7 @@ impl AgentPanel {
     // Feather: the tabs of the sessions have this menu too, each for its own session.
     fn render_options_menu(
         &self,
+        session: Option<SessionConversation>,
         conversation_view: Option<Entity<ConversationView>>,
         showing_terminal: bool,
         focus_handle: FocusHandle,
@@ -5991,6 +6001,7 @@ impl AgentPanel {
 
         let workspace = self.workspace.clone();
         let is_session = self.is_session(cx);
+        let kept_session = session.filter(|session| self.has_keep_entry(*session, cx));
 
         PopoverMenu::new("agent-options-menu")
             .trigger_with_tooltip(
@@ -6015,6 +6026,9 @@ impl AgentPanel {
                         // Feather: review the session's changes and bring them back.
                         if is_session {
                             menu = feather_sessions::session_menu(menu);
+                        }
+                        if let Some(session) = kept_session {
+                            menu = feather_keep::keep_menu(menu, session, cx);
                         }
 
                         if has_thread_messages {
@@ -12319,6 +12333,47 @@ mod tests {
                 !panel.retained_threads.contains_key(&thread_ids[6]),
                 "the active thread should not also be stored as a retained thread"
             );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_a_thread_that_the_user_keeps_is_not_cleaned_up(cx: &mut TestAppContext) {
+        let (panel, mut cx) = setup_panel(cx).await;
+        cx.update(|_, cx| {
+            cx.set_global(crate::ClosedWindowsGoOn);
+            crate::SessionStore::init_global(cx);
+        });
+        cx.run_until_parked();
+        let connection = StubAgentConnection::new()
+            .with_supports_load_session(true)
+            .with_agent_id("loadable-stub".into())
+            .with_telemetry_id("loadable-stub".into());
+        // The panel shows the last one.
+        let [kept, other, _] = [(); 3].map(|_| {
+            let (session_id, thread_id) =
+                open_generating_thread_with_loadable_connection(&panel, &connection, &mut cx);
+            connection.end_turn(session_id, acp::StopReason::EndTurn);
+            cx.run_until_parked();
+            thread_id
+        });
+        cx.update(|_, cx| {
+            crate::SessionStore::global(cx).update(cx, |store, cx| {
+                let session = SessionConversation::Thread(kept);
+                store.update_extras(session, |extras| extras.keeps_running = true, cx);
+            });
+        });
+
+        panel.update(&mut cx, |panel, cx| {
+            AgentSettings::override_global(
+                AgentSettings {
+                    max_idle_retained_threads: 0,
+                    ..AgentSettings::get_global(cx).clone()
+                },
+                cx,
+            );
+            panel.cleanup_retained_threads(cx);
+            assert!(panel.retained_threads.contains_key(&kept));
+            assert!(!panel.retained_threads.contains_key(&other));
         });
     }
 

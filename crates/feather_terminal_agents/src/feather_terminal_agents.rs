@@ -203,14 +203,25 @@ impl TerminalAgent {
         self.kind == Kind::Copilot
     }
 
+    /// Whether the agent tells Feather when it works, waits and is done.
+    pub fn reports_state(&self) -> bool {
+        matches!(self.kind, Kind::Claude | Kind::Codex)
+    }
+
+    /// Whether the agent can be given the tools of Feather when it starts.
+    pub fn takes_code_tools(&self) -> bool {
+        self.kind == Kind::Claude
+    }
+
     /// Whether the agent can plan work for later, which it brings back with its conversation.
     pub fn plans_jobs(&self) -> bool {
         self.kind == Kind::Claude
     }
 
     /// The settings file for one run. The settings and hooks of the user stay in force, because
-    /// Claude Code merges the hooks of all its settings.
-    pub fn settings(&self, reporter: &Path) -> Result<Option<String>> {
+    /// Claude Code merges the hooks and the permissions of all its settings. `allowed_tools` are
+    /// the rules for what the agent may use without a question.
+    pub fn settings(&self, reporter: &Path, allowed_tools: &[String]) -> Result<Option<String>> {
         if self.kind != Kind::Claude {
             return Ok(None);
         }
@@ -233,16 +244,20 @@ impl TerminalAgent {
             }
             hooks.insert(event.name.to_string(), json!([group]));
         }
-        Ok(Some(serde_json::to_string_pretty(
-            &json!({ "hooks": hooks }),
-        )?))
+        let mut settings = json!({ "hooks": hooks });
+        if !allowed_tools.is_empty() {
+            settings["permissions"] = json!({ "allow": allowed_tools });
+        }
+        Ok(Some(serde_json::to_string_pretty(&settings)?))
     }
 
-    /// `settings_path` is the file with the text of `settings`.
+    /// `settings_path` is the file with the text of `settings`, and `tools_path` the one that names
+    /// the tools of Feather.
     pub fn arguments(
         &self,
         conversation: Option<&str>,
         settings_path: &Path,
+        tools_path: Option<&Path>,
     ) -> Result<Vec<String>> {
         if let Some(conversation) = conversation {
             ensure!(
@@ -253,10 +268,10 @@ impl TerminalAgent {
         let conversation = conversation.map(str::to_string);
         Ok(match self.kind {
             Kind::Claude => {
-                let mut arguments = vec![
-                    "--settings".to_string(),
-                    text_of(settings_path)?.to_string(),
-                ];
+                // This option takes every value up to the next option, so it is never the last one.
+                let tools_path = tools_path.map(text_of).transpose()?;
+                let mut arguments = flag("--mcp-config", tools_path).collect::<Vec<_>>();
+                arguments.extend(flag("--settings", Some(text_of(settings_path)?)));
                 if let Some(conversation) = conversation {
                     arguments.extend(["--resume".to_string(), conversation]);
                 }
@@ -399,7 +414,7 @@ impl TerminalAgent {
 
     /// The variables that the hooks of the agent inherit from the terminal.
     pub fn environment(&self, report: &Path, reporter: &Path) -> Result<Vec<(String, String)>> {
-        if !matches!(self.kind, Kind::Claude | Kind::Codex) {
+        if !self.reports_state() {
             return Ok(Vec::new());
         }
         let reporter = text_of(reporter)?;
@@ -655,8 +670,32 @@ mod tests {
         conversation: Option<&str>,
     ) -> String {
         let settings = Path::new(r"C:\Users\Ann Lee\terminal_agents\1.settings.json");
-        let arguments = agent.arguments(conversation, settings).unwrap();
+        let arguments = agent.arguments(conversation, settings, None).unwrap();
         command_line(shell, Path::new(program), &arguments).unwrap()
+    }
+
+    #[test]
+    fn test_the_tools_come_before_the_settings_and_only_for_claude_code() {
+        let settings = Path::new("1.settings.json");
+        let tools = Path::new("1.mcp.json");
+        assert_eq!(
+            agent("claude")
+                .arguments(Some(ID), settings, Some(tools))
+                .unwrap(),
+            [
+                "--mcp-config",
+                "1.mcp.json",
+                "--settings",
+                "1.settings.json",
+                "--resume",
+                ID
+            ]
+        );
+        for agent in TerminalAgent::all() {
+            let without = agent.arguments(Some(ID), settings, None).unwrap();
+            let with = agent.arguments(Some(ID), settings, Some(tools)).unwrap();
+            assert_eq!(with != without, agent.takes_code_tools(), "{}", agent.id);
+        }
     }
 
     #[test]
@@ -704,7 +743,9 @@ mod tests {
 
     #[test]
     fn test_codex_gets_its_hooks_before_the_conversation() {
-        let arguments = agent("codex").arguments(Some(ID), Path::new("")).unwrap();
+        let arguments = agent("codex")
+            .arguments(Some(ID), Path::new(""), None)
+            .unwrap();
         assert_eq!(arguments.len(), 4);
         assert_eq!(arguments[0], "-c");
         assert_eq!(arguments[2..], ["resume".to_string(), ID.to_string()]);
@@ -719,7 +760,9 @@ mod tests {
         }
         // The user trusts this text once.
         assert_eq!(
-            agent("codex").arguments(None, Path::new("other")).unwrap()[1],
+            agent("codex")
+                .arguments(None, Path::new("other"), None)
+                .unwrap()[1],
             *hooks
         );
     }
@@ -950,10 +993,18 @@ mod tests {
     }
 
     #[test]
-    fn test_the_settings_of_claude_code_only_add_hooks() {
+    fn test_the_settings_of_claude_code_only_add_hooks_and_the_given_rules() {
         let reporter = Path::new(r"C:\Program Files\Feather IDE\feathercode.exe");
-        let settings = agent("claude").settings(reporter).unwrap().unwrap();
-        let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+        let settings = |allowed_tools: &[String]| -> serde_json::Value {
+            let settings = agent("claude").settings(reporter, allowed_tools);
+            serde_json::from_str(&settings.unwrap().unwrap()).unwrap()
+        };
+        let rules = ["mcp__feather__get_file_problems".to_string()];
+        let with_rules = settings(&rules);
+        assert_eq!(with_rules.as_object().unwrap().len(), 2);
+        assert_eq!(with_rules["permissions"], json!({ "allow": rules }));
+        let settings = settings(&[]);
+        assert_eq!(with_rules["hooks"], settings["hooks"]);
         assert_eq!(settings.as_object().unwrap().len(), 1);
         let hooks = settings["hooks"].as_object().unwrap();
         assert_eq!(hooks.len(), CLAUDE_EVENTS.len());
@@ -965,7 +1016,7 @@ mod tests {
         assert_eq!(hooks["PreToolUse"][0]["matcher"], "AskUserQuestion");
         assert_eq!(hooks["PostToolUse"][0]["hooks"][0]["async"], true);
         assert!(hooks["Stop"][0]["hooks"][0].get("async").is_none());
-        assert!(agent("codex").settings(reporter).unwrap().is_none());
+        assert!(agent("codex").settings(reporter, &rules).unwrap().is_none());
     }
 
     #[test]
@@ -983,7 +1034,7 @@ mod tests {
                 assert!(
                     TerminalAgent::by_id(agent)
                         .unwrap()
-                        .arguments(Some(id), Path::new("settings"))
+                        .arguments(Some(id), Path::new("settings"), None)
                         .is_err()
                 );
             }

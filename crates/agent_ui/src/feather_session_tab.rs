@@ -564,6 +564,7 @@ impl AgentSessionTab {
                     });
                 let menu = panel
                     .render_options_menu(
+                        Some(session),
                         view,
                         matches!(session, SessionConversation::Terminal(_)),
                         focus_handle,
