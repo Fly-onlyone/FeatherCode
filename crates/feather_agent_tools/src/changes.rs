@@ -17,12 +17,14 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use collections::HashSet;
 use futures::{channel::oneshot, lock::OwnedMutexGuard};
 use gpui::{AsyncApp, Entity};
-use language::{Buffer, LanguageServerId, LocalFile as _, PointUtf16};
+use language::{Buffer, LanguageServerId, LocalFile as _, PointUtf16, point_to_lsp};
 use project::{
     File, PrepareRenameResponse, Project,
     lsp_store::{FormatTrigger, LspFormatTarget},
+    project_settings::ProjectSettings,
 };
 use serde::Serialize;
+use settings::Settings as _;
 use util::ResultExt as _;
 
 const UNSAVED: &str =
@@ -254,9 +256,12 @@ pub(crate) async fn rename(
         cx,
     )
     .await?;
-    if let Servers::NotReady(reason) = servers {
-        bail!("Nothing was renamed: {reason}. Try again later.");
-    }
+    let servers = match servers {
+        Servers::Ready(servers) => servers,
+        Servers::NotReady(reason) => {
+            bail!("Nothing was renamed: {reason}. Try again later.")
+        }
+    };
 
     let snapshot = file.snapshot(cx);
     let position = find_symbol(&snapshot, rename.line, &rename.symbol, rename.column);
@@ -285,11 +290,96 @@ pub(crate) async fn rename(
             rename.line
         ),
     };
+    if let Some(server_id) = server_id.or(servers.first().copied()) {
+        ensure_unsaved_files_stay(&file, position, &new_name, server_id, cx).await?;
+    }
     to_the_end(
         async move |cx| rename_and_save(&file, position, new_name, server_id, writes, cx).await,
         cx,
     )
     .await?
+}
+
+fn unsaved_buffers(project: &Entity<Project>, cx: &AsyncApp) -> HashSet<Entity<Buffer>> {
+    project.read_with(cx, |project, cx| {
+        project
+            .opened_buffers(cx)
+            .into_iter()
+            .filter(|buffer| is_unsaved(buffer.read(cx)))
+            .collect()
+    })
+}
+
+/// A server can give a file the new name as well, as for a module of Rust. The editor would save
+/// the file before it moves it, so this asks the server first when there are unsaved edits.
+async fn ensure_unsaved_files_stay(
+    file: &OpenFile,
+    position: PointUtf16,
+    new_name: &str,
+    server_id: LanguageServerId,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let unsaved = unsaved_buffers(&file.place.project, cx);
+    if unsaved.is_empty() {
+        return Ok(());
+    }
+    let lsp_store = file.lsp_store(cx);
+    let request = cx.update(|cx| {
+        let path = File::from_dyn(file.buffer.read(cx).file())?.abs_path(cx);
+        let uri = lsp::Uri::from_file_path(path).ok()?;
+        let server = lsp_store.read(cx).language_server_for_id(server_id)?;
+        let timeout = ProjectSettings::get_global(cx)
+            .global_lsp_settings
+            .get_request_timeout();
+        Some(server.request::<lsp::request::Rename>(
+            lsp::RenameParams {
+                text_document_position: lsp::TextDocumentPositionParams {
+                    text_document: lsp::TextDocumentIdentifier { uri },
+                    position: point_to_lsp(position),
+                },
+                new_name: new_name.to_string(),
+                work_done_progress_params: Default::default(),
+            },
+            timeout,
+        ))
+    });
+    let edit = request
+        .context("The language server has just stopped")?
+        .await
+        .into_response()
+        .context("The language server could not rename this")?;
+    let Some(lsp::DocumentChanges::Operations(operations)) =
+        edit.and_then(|edit| edit.document_changes)
+    else {
+        return Ok(());
+    };
+    let moved = operations
+        .into_iter()
+        .filter_map(|operation| match operation {
+            lsp::DocumentChangeOperation::Op(lsp::ResourceOp::Rename(rename)) => {
+                rename.old_uri.to_file_path().ok()
+            }
+            lsp::DocumentChangeOperation::Op(lsp::ResourceOp::Delete(delete)) => {
+                delete.uri.to_file_path().ok()
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for buffer in unsaved {
+        let path = buffer.read_with(cx, |buffer, cx| {
+            Some(File::from_dyn(buffer.file())?.abs_path(cx))
+        });
+        if let Some(path) = path
+            && moved.iter().any(|moved| path.starts_with(moved))
+        {
+            bail!(
+                "Nothing was renamed. The language server would also move {}, where the user has \
+                 unsaved edits. Ask the user to save it first.",
+                path.display()
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn rename_and_save(
@@ -301,13 +391,7 @@ async fn rename_and_save(
     cx: &mut AsyncApp,
 ) -> Result<Renamed> {
     let project = &file.place.project;
-    let unsaved_before = project.read_with(cx, |project, cx| {
-        project
-            .opened_buffers(cx)
-            .into_iter()
-            .filter(|buffer| is_unsaved(buffer.read(cx)))
-            .collect::<HashSet<_>>()
-    });
+    let unsaved_before = unsaved_buffers(project, cx);
     let transaction = project
         .update(cx, |project, cx| {
             project.perform_rename(file.buffer.clone(), position, new_name, server_id, cx)

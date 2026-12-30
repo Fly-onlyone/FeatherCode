@@ -224,6 +224,38 @@ async fn a_rename_saves_all_files_but_those_with_unsaved_edits(cx: &mut TestAppC
 }
 
 #[gpui::test]
+async fn a_file_with_unsaved_edits_is_not_moved(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = renaming_server(&fixture, true);
+    let (project, session) = fixture.rust_project(cx).await;
+    let (other, _editor) = open_in_editor(&project, OTHER, cx).await;
+    let server = servers.next().await.unwrap();
+    server.set_request_handler::<lsp::request::Rename, _, _>(|_, _| {
+        let rename = lsp::ResourceOp::Rename(lsp::RenameFile {
+            old_uri: uri(OTHER),
+            new_uri: uri(path!("/project/renamed.rs")),
+            options: None,
+            annotation_id: None,
+        });
+        future::ready(Ok(Some(lsp::WorkspaceEdit {
+            document_changes: Some(lsp::DocumentChanges::Operations(vec![
+                lsp::DocumentChangeOperation::Op(rename),
+            ])),
+            ..Default::default()
+        })))
+    });
+    let on_disk = fixture.disk_text(OTHER);
+    other.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "// mine\n")], None, cx)
+    });
+    let task = start_rename(&session, 1, "main", cx);
+    let error = finish(task, cx).await.unwrap_err().to_string();
+    assert!(error.contains("would also move"), "{error}");
+    assert_eq!(fixture.disk_text(OTHER), on_disk);
+    assert!(other.read_with(cx, |buffer, _| buffer.is_dirty()));
+}
+
+#[gpui::test]
 async fn a_rename_sees_an_edit_from_a_moment_ago(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
     let _servers = renaming_server(&fixture, true);
