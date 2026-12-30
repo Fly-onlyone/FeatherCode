@@ -275,6 +275,13 @@ pub struct AgentSettingsContent {
     ///
     /// Default: keep_running
     pub unknown_jobs_on_close: Option<UnknownJobsOnClose>,
+    /// Whether Claude Code in a terminal gets the code tools of Feather: the problems of a file,
+    /// formatting, renaming, symbols, run configurations, and keeping its session when the window
+    /// closes. A change counts for agents that start after it, and off also ends the tools of those
+    /// that run.
+    ///
+    /// Default: true
+    pub terminal_code_tools: Option<bool>,
     /// Ignored files that a new agent session gets a copy of in its worktree, such as `.env`.
     /// A pattern without a slash is compared with the name of a file in any folder, a pattern
     /// with a slash with its path. Folders are not copied, and links are not followed.

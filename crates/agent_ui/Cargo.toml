@@ -53,6 +53,7 @@ editor.workspace = true
 eval_utils = { workspace = true, optional = true }
 extension.workspace = true
 extension_host.workspace = true
+feather_agent_tools.workspace = true
 feather_efficiency.workspace = true
 feather_schedules.workspace = true
 feather_terminal_agents.workspace = true
