@@ -9136,7 +9136,7 @@ try { [void]$stream.Read($bytes, 0, $bytes.Length) } finally { $stream.Dispose()
 '@.Replace('__EXE__', "$($app.Target)\feathercode.exe")
         $subsystem = (Invoke-GuestCode -Code $code -InProcess).Trim()
         Show-GuestWindow -ProcessName $app.Process | Out-Null
-        Switch-SessionList
+        Show-SessionList
         Select-SessionRow "s56 main*"
         Wait-Settled "the terminal of the session" 2
         Add-Picture "tools-listed"
@@ -9184,10 +9184,8 @@ foreach ($one in @(@('__TREE__', 'vm tree run', 'only-here.txt'), @('__PROJECT__
         $file = Invoke-CodeTool -Agent $tree.Agent -Tool "get_file_problems" -Arguments @{ files = @("$($tree.Folder)\only-here.txt") }
         $main = Invoke-CodeTool -Agent $script:t56.Agent -Tool "get_run_configurations" -Arguments @{ folder = $project }
         $entered = Invoke-CodeTool -Agent $script:t56.Agent -Tool "get_run_configurations" -Arguments @{ folder = "$project\.claude\worktrees\entered" } -Within 90
-        Switch-SessionList
-        Wait-Settled "the list of sessions" 2
+        Show-SessionList
         Add-Picture "tools-worktrees"
-        Switch-SessionList
         Set-Checks @(
             (New-Check "the worktree's session is in a worktree" ($tree.Folder -and $tree.Folder -ne $project) "$($tree.Folder)"),
             (New-Check "it sees the configuration that only its worktree has" ($own.Text -match 'vm tree run') $own.Text),
@@ -9314,7 +9312,7 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
         $script:stepProject = ""
         $session = Start-ToolSession $own "s56 kept user"
         Show-GuestWindow -ProcessName $app.Process | Out-Null
-        Switch-SessionList
+        Show-SessionList
         Select-SessionRow "s56 kept user*" -Button right
         Add-Picture "kept-user-menu"
         Select-Named "Keep Running When Closed"
@@ -9323,7 +9321,6 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
         Select-SessionRow "s56 kept user*" -Button right
         Add-Picture "kept-user-menu-checked"
         Send-Keys "esc"
-        Switch-SessionList
         $checks = Test-KeptSession -Session $session -Project $own -TrayText "*Kept running by you*" -Prefix "kept-user"
         $script:openProject = ""
         Set-Checks $checks -Look "a check mark at the entry; an icon on the row; a notification; the tray's window" -Output ($script:t56Evidence -join "`n")
