@@ -611,6 +611,10 @@ fn quote(shell: ShellKind, word: &str) -> Result<String> {
         !word.chars().any(char::is_control),
         "A command line cannot have control characters."
     );
+    if matches!(shell, ShellKind::PowerShell | ShellKind::Pwsh) && word.starts_with('~') {
+        // PowerShell 7 would put the home folder there. A task may want that, and a name does not.
+        return Ok(ShellKind::powershell_literal(word));
+    }
     if shell != ShellKind::Cmd {
         return shell
             .try_quote(word)
@@ -871,6 +875,15 @@ mod tests {
             assert_eq!(
                 line(shell, "claude.exe", "#12", "D:\\tasks").unwrap(),
                 "&claude.exe --name '#12' --add-dir D:\\tasks --settings s.json"
+            );
+        }
+        for (name, folder, expected) in [
+            ("~", "D:\\tasks", "--name '~' --add-dir D:\\tasks"),
+            ("~/x", "~\\it's", "--name '~/x' --add-dir '~\\it''s'"),
+        ] {
+            assert_eq!(
+                line(ShellKind::Pwsh, "claude.exe", name, folder).unwrap(),
+                format!("&claude.exe {expected} --settings s.json")
             );
         }
         for name in ["x&calc", "%PATH%", "a \" b", "a|b", "a>b", "a^b"] {

@@ -554,10 +554,9 @@ impl ShellKind {
 
     fn needs_quoting_powershell(s: &str) -> bool {
         s.is_empty()
-            // A comment, the home folder, and what PowerShell takes for a dash.
-            || s.starts_with(['#', '~', '\u{2013}', '\u{2014}', '\u{2015}'])
-            // Stops the parsing of all that follows.
-            || s == "--%"
+            // A comment, and what PowerShell takes for a dash. Not `~` and `--%`: whoever writes them
+            // into a task means the home folder, and the end of the parsing.
+            || s.starts_with(['#', '\u{2013}', '\u{2014}', '\u{2015}'])
             || s.chars().any(|c| {
                 c.is_whitespace()
                     || matches!(
@@ -930,15 +929,21 @@ mod tests {
             ),
             ("\u{201C}q\u{201D}\u{201E}", "'\u{201C}q\u{201D}\u{201E}'"),
             ("#12", "'#12'"),
-            ("~", "'~'"),
-            ("--%", "'--%'"),
             ("\u{2013}x", "'\u{2013}x'"),
         ] {
             for shell_kind in [ShellKind::PowerShell, ShellKind::Pwsh] {
                 assert_eq!(shell_kind.try_quote(word).unwrap(), quoted, "{word:?}");
             }
         }
-        for word in ["issue#12", "--settings", "a\u{2013}b", "backup~1"] {
+        for word in [
+            "issue#12",
+            "--settings",
+            "a\u{2013}b",
+            "backup~1",
+            "~/x",
+            "~",
+            "--%",
+        ] {
             assert_eq!(ShellKind::Pwsh.try_quote(word).unwrap(), word);
         }
     }
@@ -953,8 +958,6 @@ mod tests {
             "\u{201C}q\u{201D} \u{201E}",
             "#12",
             "# a comment",
-            "~",
-            "--%",
             "\u{2013}dash",
             "@{a=1}",
             "$env:PATH `n $(1)",
