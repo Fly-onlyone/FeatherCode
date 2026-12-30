@@ -26,6 +26,8 @@ To stop the update checks, set `"auto_update": false`. Language support and lang
 
 An agent sends your prompts, and the files and output it reads, to its model provider. That is the provider you set up, or the one the agent signs in to itself, also when it runs in a terminal. That provider's terms apply. No provider is set up at the start. Inline code predictions are off by default.
 
+With the [code tools](../agents/code-tools.md), Claude Code in a terminal can read from Feather the problems, symbols and run configurations of a trusted project. What it reads goes to its model provider, like the files it reads. The tools themselves open no network port.
+
 The list of agent sessions also shows the sessions that Claude Code keeps on this computer. For that, Feather reads the beginning and the end of its session files while the list is open, and takes the title, the folder, the branch and the times. Nothing of it is sent. The title is saved only when you open such a session in Feather. To stop this, set `"agent": {"show_outside_sessions": false}`.
 
 For a session with [scheduled jobs](../agents/closing.md#scheduled-jobs), Feather saves the times and the beginning of the prompts on your computer, to show what the session waits for.
