@@ -2112,27 +2112,30 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
         1 => "1 agent is still working.".to_string(),
         _ => format!("{count} agents are still working."),
     };
-    if has_jobs {
-        names.push(
-            match question {
-                AgentQuestion::Exit if can_hide => {
-                    "\nIn the background, Feather goes on until you stop the scheduled jobs."
-                }
-                _ => "\nScheduled jobs do not run while Feather is closed.",
-            }
-            .to_string(),
-        );
-    }
-    if has_kept {
-        names.push(
-            match question {
-                AgentQuestion::Exit if can_hide => {
-                    "\nIn the background, Feather goes on for a session as long as it is kept."
-                }
-                _ => "\nA session does not go on while Feather is closed, also when it is kept.",
-            }
-            .to_string(),
-        );
+    let goes_on = question == AgentQuestion::Exit && can_hide;
+    let consequence = match (has_jobs, has_kept) {
+        (true, true) if goes_on => {
+            "\nIn the background, Feather goes on until you stop the scheduled jobs and the sessions \
+             that are kept."
+        }
+        (true, true) => {
+            "\nScheduled jobs do not run while Feather is closed, and sessions that are kept do not \
+             go on."
+        }
+        (true, false) if goes_on => {
+            "\nIn the background, Feather goes on until you stop the scheduled jobs."
+        }
+        (true, false) => "\nScheduled jobs do not run while Feather is closed.",
+        (false, true) if goes_on => {
+            "\nIn the background, Feather goes on for a session as long as it is kept."
+        }
+        (false, true) => {
+            "\nA session does not go on while Feather is closed, also when it is kept."
+        }
+        (false, false) => "",
+    };
+    if !consequence.is_empty() {
+        names.push(consequence.to_string());
     }
 
     // A question needs a window. Without a visible one, a hidden one comes back for it.

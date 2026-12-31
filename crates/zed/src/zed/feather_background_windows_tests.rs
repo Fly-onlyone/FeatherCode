@@ -1472,6 +1472,27 @@ async fn test_a_kept_session_is_not_asked_about_for_unknown_jobs(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn test_an_exit_says_once_that_jobs_and_kept_sessions_go_on(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let kept = project.open_agent_terminal(Some(ReportedState::Done), cx);
+    set_kept(SessionConversation::Terminal(kept), true, cx);
+    let with_job = project.open_agent_terminal(None, cx);
+    project.report_jobs(with_job, vec![hourly_job()], cx);
+
+    exit(project.window, cx);
+    let (message, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "2 agents are kept running or have scheduled jobs.");
+    assert_eq!(detail.matches("In the background").count(), 1, "{detail}");
+    assert!(
+        detail.contains("until you stop the scheduled jobs and the sessions that are kept."),
+        "{detail}"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
 async fn test_an_exit_says_who_keeps_a_session(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
     let project = fixture.open_new(path!("/shop"), cx).await;
