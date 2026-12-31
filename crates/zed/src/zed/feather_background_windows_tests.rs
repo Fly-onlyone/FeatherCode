@@ -1148,6 +1148,23 @@ async fn test_a_session_that_the_user_keeps_goes_on_until_the_switch_is_off(
 }
 
 #[gpui::test]
+async fn test_a_kept_session_that_works_is_not_said_to_end_when_it_finishes(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Working), cx);
+    set_kept(SessionConversation::Terminal(terminal_id), true, cx);
+
+    project.close(cx);
+    assert!(project.is_hidden(cx));
+    assert_eq!(
+        toast("1 agent is still working.", cx).unwrap().body,
+        "Feather stays for sessions that are kept running, until you stop them."
+    );
+}
+
+#[gpui::test]
 async fn test_stop_ends_a_kept_chat_and_leaves_the_switch_on(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
     let project = fixture.open_new(path!("/shop"), cx).await;

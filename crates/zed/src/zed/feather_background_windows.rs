@@ -838,7 +838,10 @@ fn window_was_hidden(
     if closes_app {
         close_settings_window(cx);
     }
-    show_closing_toast(closes_app, cx);
+    let works_and_is_kept = sessions.iter().any(|observed| {
+        observed.session.work != ThreadWork::Idle && observed.session.kept.is_kept()
+    });
+    show_closing_toast(closes_app, works_and_is_kept, cx);
     save_status(cx);
     start_watcher(cx);
 }
@@ -1576,7 +1579,7 @@ fn kept_tag(window: WindowHandle<MultiWorkspace>) -> NotificationTag {
 }
 
 /// Only the first time that a window ever hides, so that a new user learns that Feather goes on.
-fn show_closing_toast(closes_app: bool, cx: &mut App) {
+fn show_closing_toast(closes_app: bool, works_and_is_kept: bool, cx: &mut App) {
     let state = cx.global_mut::<BackgroundWindows>();
     if std::mem::replace(&mut state.has_told_about_background, true) {
         return;
@@ -1612,19 +1615,26 @@ fn show_closing_toast(closes_app: bool, cx: &mut App) {
     } else if waiting > 0 || unknown > 0 {
         closing_toast_with_jobs(agents.len(), waiting, unknown)
     } else {
-        closing_toast(agents.len(), closes_app)
+        closing_toast(agents.len(), closes_app, works_and_is_kept)
     };
     system_notifications::show(cx, closing_tag(), title.into(), body.into(), |cx| {
         show_latest(cx);
     });
 }
 
-fn closing_toast(agents: usize, closes_app: bool) -> (String, &'static str) {
+fn closing_toast(
+    agents: usize,
+    closes_app: bool,
+    works_and_is_kept: bool,
+) -> (String, &'static str) {
     let title = match agents {
         1 => "1 agent is still working.".to_string(),
         _ => format!("{agents} agents are still working."),
     };
     let body = match (agents, closes_app) {
+        _ if works_and_is_kept => {
+            "Feather stays for sessions that are kept running, until you stop them."
+        }
         (1, true) => "Feather closes when it finishes.",
         (_, true) => "Feather closes when they finish.",
         (1, false) => "Its project closes when it finishes.",
@@ -1684,7 +1694,7 @@ fn closing_toast_with_jobs(
 ) -> (String, &'static str) {
     let working = agents.saturating_sub(waiting + unknown);
     if working > 0 {
-        let title = closing_toast(working, false).0;
+        let title = closing_toast(working, false, false).0;
         let body = match (waiting, unknown) {
             (0, 1) => {
                 "Feather also stays for a session that may have scheduled jobs, until you stop it."
