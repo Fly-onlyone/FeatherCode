@@ -35,6 +35,9 @@ The answers come from the language servers of Feather, so they are as good as [t
 | `incomplete` | The time ran out, or a server did not confirm. The answer has what is known so far and says what is missing. |
 | `not_ready` | The server is starting, loading the project or downloading, or it failed. The answer says why. |
 | `no_language_server` | Nothing in Feather checks this language. |
+| `failed` | The file could not be read, or it lies outside the project. The answer says why. |
+
+For Rust, `cargo check` stops at a crate that does not compile. As long as one file of the project has such an error, the other Rust files are `incomplete`, and the answer names the file to repair first. A new Rust file that no `mod` line names is `incomplete` too.
 
 ## What asks you first
 
@@ -51,11 +54,13 @@ The file decides, not the window in front.
 
 {% hint style="info" %}
 A worktree that Feather loads this way needs its own language server, and for Rust its own `cargo check` and `target` folder. In a big repository that takes much memory and disk space, and the first check is slow.
+
+Windows does not delete the folder of a worktree while Feather has it loaded. `git worktree remove` can then report an error and leave an empty folder behind. Feather lets go of it a moment later, and you can delete it.
 {% endhint %}
 
 ## Files that are not saved
 
-Your unsaved edits are never overwritten or saved. The problems are then those of the text in the editor, and the answer says so. A file with unsaved edits is not formatted. A rename changes it in the editor, leaves it unsaved and names it.
+Your unsaved edits are never overwritten or saved. The problems are then those of the text in the editor, and the answer says so. A file with unsaved edits is not formatted. A rename changes it in the editor, leaves it unsaved and names it. The same is true for what you type while a rename runs. If a file changes on the disk in the meantime, the tool undoes its change and says so.
 
 ## Who can use the tools
 
