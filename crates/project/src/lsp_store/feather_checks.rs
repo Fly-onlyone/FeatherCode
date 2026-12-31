@@ -46,6 +46,7 @@ pub(super) struct ServerReports {
     started_again: HashSet<LanguageServerId>,
     formatting: HashMap<BufferId, FormatReport>,
     edit_check: Option<EditCheck>,
+    formatter_limits: HashMap<BufferId, Duration>,
 }
 
 /// Fails when an edit must not touch one of these files.
@@ -440,6 +441,23 @@ impl LspStore {
 
     pub fn edit_check(&self) -> Option<&EditCheck> {
         self.feather_reports.edit_check.as_ref()
+    }
+
+    /// How long a program that formats the buffer may run before it is ended. The editor sets no
+    /// limit for its own saves.
+    pub fn limit_formatter(&mut self, buffer_id: BufferId, limit: Option<Duration>) {
+        let limits = &mut self.feather_reports.formatter_limits;
+        match limit {
+            Some(limit) => limits.insert(buffer_id, limit),
+            None => limits.remove(&buffer_id),
+        };
+    }
+
+    pub(super) fn formatter_limit(&self, buffer_id: BufferId) -> Option<Duration> {
+        self.feather_reports
+            .formatter_limits
+            .get(&buffer_id)
+            .copied()
     }
 
     /// Looks at the whole edit before the first part of it is made.

@@ -10050,6 +10050,86 @@ async fn test_range_formatting_prefers_range_capable_current_server(cx: &mut gpu
     );
 }
 
+/// Feather: formats a file on the disk with a program, and returns its text before and after.
+async fn format_with_program(
+    program: &str,
+    arguments: &[&str],
+    limit: Option<Duration>,
+    cx: &mut gpui::TestAppContext,
+) -> (String, Result<String>) {
+    init_test(cx);
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.all_languages.defaults.formatter =
+                    Some(FormatterList::Single(Formatter::External {
+                        command: program.to_string(),
+                        arguments: Some(arguments.iter().map(|text| text.to_string()).collect()),
+                    }));
+            });
+        });
+    });
+    let text = (0..60_000)
+        .map(|line| format!("the line {line}\n"))
+        .collect::<String>();
+    let folder = TempTree::new(json!({ "long.txt": text }));
+    let path = folder.path().join("long.txt");
+    let project = Project::test(RealFs::new(None, cx.executor()), [folder.path()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| project.open_local_buffer(&path, cx))
+        .await
+        .unwrap();
+    let format = project.update(cx, |project, cx| {
+        let buffer_id = buffer.read(cx).remote_id();
+        project.lsp_store().update(cx, |lsp_store, _| {
+            lsp_store.limit_formatter(buffer_id, limit)
+        });
+        project.format(
+            HashSet::from_iter([buffer.clone()]),
+            project::lsp_store::LspFormatTarget::Buffers,
+            false,
+            project::lsp_store::FormatTrigger::Manual,
+            cx,
+        )
+    });
+    // The program needs real time, and the limit counts that of the test.
+    let begin = std::time::Instant::now();
+    while !format.is_ready() {
+        assert!(begin.elapsed() < Duration::from_secs(60), "it hangs");
+        std::thread::sleep(Duration::from_millis(20));
+        cx.executor().advance_clock(Duration::from_millis(20));
+        cx.run_until_parked();
+    }
+    let result = format.await;
+    let formatted = buffer.read_with(cx, |buffer, _| buffer.text());
+    (text, result.map(|_| formatted))
+}
+
+#[gpui::test]
+async fn test_a_formatter_that_writes_while_it_reads(cx: &mut gpui::TestAppContext) {
+    let (program, arguments): (&str, &[&str]) = if cfg!(windows) {
+        ("findstr", &["^"])
+    } else {
+        ("cat", &[])
+    };
+    let (before, after) = format_with_program(program, arguments, None, cx).await;
+    assert_eq!(after.unwrap().lines().count(), before.lines().count());
+}
+
+#[gpui::test]
+async fn test_a_formatter_that_hangs_is_ended(cx: &mut gpui::TestAppContext) {
+    let (program, arguments): (&str, &[&str]) = if cfg!(windows) {
+        ("ping", &["-n", "300", "127.0.0.1"])
+    } else {
+        ("sleep", &["300"])
+    };
+    let limit = Some(Duration::from_secs(2));
+    let (_, after) = format_with_program(program, arguments, limit, cx).await;
+    let error = format!("{:#}", after.unwrap_err());
+    assert!(error.contains("still running after 2 seconds"), "{error}");
+}
+
 #[gpui::test]
 async fn test_full_buffer_formatting_edit_preserves_unchanged_anchors(
     cx: &mut gpui::TestAppContext,

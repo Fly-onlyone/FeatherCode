@@ -2,6 +2,7 @@
 //! language servers behind them.
 
 use crate::{
+    checks::SILENT_COMPANIONS,
     hosted_projects::{self, InUse},
     kept_files::{self, UsedFile},
     routing::Place,
@@ -370,7 +371,11 @@ pub(crate) fn ended_servers(file: &OpenFile, cx: &mut AsyncApp) -> Option<String
 }
 
 /// Waits until no server of the file starts or loads something. Fails with what it waited for.
-pub(crate) async fn wait_for_all_servers(file: &OpenFile, cx: &mut AsyncApp) -> Result<(), String> {
+pub(crate) async fn wait_for_all_servers(
+    file: &OpenFile,
+    deadline: Instant,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
     let lsp_store = file.lsp_store(cx);
     let start = cx.background_executor().now();
     let mut quiet_since = None;
@@ -383,6 +388,8 @@ pub(crate) async fn wait_for_all_servers(file: &OpenFile, cx: &mut AsyncApp) -> 
             lsp_store
                 .servers_of_file(&file.buffer, cx)
                 .into_iter()
+                // These neither format nor hold anything up.
+                .filter(|server| !SILENT_COMPANIONS.contains(&server.name.0.as_ref()))
                 .find_map(|server| match server.state {
                     FileServerState::Starting(activity) => {
                         Some(format!("{} {activity}", server.name))
@@ -402,7 +409,7 @@ pub(crate) async fn wait_for_all_servers(file: &OpenFile, cx: &mut AsyncApp) -> 
             }
             Some(reason) => {
                 quiet_since = None;
-                if now - start >= SERVER_WAIT {
+                if now >= deadline {
                     return Err(reason);
                 }
             }

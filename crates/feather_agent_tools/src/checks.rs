@@ -58,7 +58,7 @@ const TYPESCRIPT_SERVERS: [&str; 2] = ["vtsls", "typescript-language-server"];
 /// Feather attaches these beside the main server of a language. They say nothing at all when the
 /// project has nothing for them. These two never do: one shows the versions of npm packages, and
 /// one completes abbreviations.
-const SILENT_COMPANIONS: [&str; 2] = ["package-version-server", "emmet-language-server"];
+pub(crate) const SILENT_COMPANIONS: [&str; 2] = ["package-version-server", "emmet-language-server"];
 /// How long the silence of a companion has to last after its start, when it looks for its
 /// configuration, and after a question. Tailwind waits half a second before it answers.
 const COMPANION_START: Duration = Duration::from_secs(5);

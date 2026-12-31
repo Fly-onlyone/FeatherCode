@@ -6,10 +6,10 @@ mod tests;
 
 use crate::{
     ToolSession,
-    hosted_projects::{use_language_servers, writes_of},
+    hosted_projects::{begin_change, use_language_servers},
     open_files::{
-        OpenFile, Servers, bring_up_to_date, find_symbol, is_unsaved, name_ended_servers,
-        open_text, servers_that_can, wait_for_all_servers,
+        OpenFile, SERVER_WAIT, Servers, bring_up_to_date, find_symbol, is_unsaved,
+        name_ended_servers, open_text, servers_that_can, wait_for_all_servers,
     },
     routing::{ensure_in_project, place_of},
 };
@@ -25,9 +25,16 @@ use project::{
 };
 use serde::Serialize;
 use settings::Settings as _;
-use std::rc::Rc;
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 use util::ResultExt as _;
 
+/// How long a program that formats one file may run.
+const FORMATTER_LIMIT: Duration = Duration::from_secs(60);
+/// No file is begun after this.
+const LONGEST_CALL: Duration = Duration::from_secs(10 * 60);
 const CHANGED_ON_DISK: &str = "The file changed on the disk meanwhile. Try again.";
 const NAME_IN_EDITOR_ONLY: &str = "The user has unsaved edits in this file. The name is changed in the editor only, until the user \
      saves.";
@@ -57,9 +64,21 @@ pub(crate) async fn format_files(
     files: &[String],
     cx: &mut AsyncApp,
 ) -> Vec<FormattedFile> {
+    let begin = cx.background_executor().now();
+    // The files share the wait for the servers and for another change.
+    let deadline = begin + SERVER_WAIT;
     let mut formatted = Vec::new();
     for file in files {
-        let (status, note) = match format_file(session, file, cx).await {
+        let outcome = if cx.background_executor().now() - begin >= LONGEST_CALL {
+            Err(anyhow!(
+                "Not formatted, because this call has already taken {} minutes. Try again with \
+                 fewer files.",
+                LONGEST_CALL.as_secs() / 60
+            ))
+        } else {
+            format_file(session, file, deadline, cx).await
+        };
+        let (status, note) = match outcome {
             Ok(outcome) => outcome,
             Err(error) => (FormatStatus::Failed, Some(format!("{error:#}"))),
         };
@@ -77,10 +96,12 @@ type FormatOutcome = (FormatStatus, Option<String>);
 async fn format_file(
     session: &ToolSession,
     file: &str,
+    deadline: Instant,
     cx: &mut AsyncApp,
 ) -> Result<FormatOutcome> {
     let place = place_of(session, file, cx).await?;
-    let writes = cx.update(|cx| writes_of(&place.project, cx)).await;
+    let change = format!("the formatting of {}", place.abs_path.display());
+    let writes = begin_change(&place.project, change, deadline, cx).await?;
     // Some formatters are programs of their own, so stopped servers matter only in the end.
     let servers = cx.update(|cx| use_language_servers(&place.project, cx));
     let (servers, servers_error) = match servers {
@@ -93,7 +114,7 @@ async fn format_file(
     }
     let file = OpenFile::register(place, buffer, servers, cx);
     if servers_error.is_none()
-        && let Err(reason) = wait_for_all_servers(&file, cx).await
+        && let Err(reason) = wait_for_all_servers(&file, deadline, cx).await
     {
         bail!("The file was not formatted: {reason}. Try again later.");
     }
@@ -143,7 +164,10 @@ async fn format_and_save(
     if is_unsaved_now {
         return Ok((FormatStatus::UnsavedChanges, Some(UNSAVED.to_string())));
     }
-    lsp_store.update(cx, |lsp_store, _| lsp_store.take_format_report(buffer_id));
+    lsp_store.update(cx, |lsp_store, _| {
+        lsp_store.take_format_report(buffer_id);
+        lsp_store.limit_formatter(buffer_id, Some(FORMATTER_LIMIT));
+    });
     let result = project
         .update(cx, |project, cx| {
             project.format(
@@ -155,7 +179,10 @@ async fn format_and_save(
             )
         })
         .await;
-    let report = lsp_store.update(cx, |lsp_store, _| lsp_store.take_format_report(buffer_id));
+    let report = lsp_store.update(cx, |lsp_store, _| {
+        lsp_store.limit_formatter(buffer_id, None);
+        lsp_store.take_format_report(buffer_id)
+    });
     let Some(report) = report else {
         result?;
         bail!("The editor formats this file right now. Try again.");
@@ -249,7 +276,9 @@ pub(crate) async fn rename(
         "`new_name` must be a name."
     );
     let place = place_of(session, &rename.file, cx).await?;
-    let writes = cx.update(|cx| writes_of(&place.project, cx)).await;
+    let change = format!("the renaming of `{}`", rename.symbol);
+    let deadline = cx.background_executor().now() + SERVER_WAIT;
+    let writes = begin_change(&place.project, change, deadline, cx).await?;
     // The server changes all files that use the name, and it knows the open ones only from here.
     let open_buffers = place
         .project

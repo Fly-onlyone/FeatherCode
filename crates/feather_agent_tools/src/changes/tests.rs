@@ -661,3 +661,79 @@ async fn a_server_cannot_leave_the_project_by_itself_during_a_rename(cx: &mut Te
     cx.run_until_parked();
     assert!(answer.await.into_response().unwrap().applied);
 }
+
+#[gpui::test]
+async fn a_change_does_not_wait_for_ever_for_another(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = formatting_server(&fixture, Some(vec![insert("// new\n")]));
+    let (project, session) = fixture.rust_project(cx).await;
+    let deadline = cx.executor().now() + SERVER_WAIT;
+    let another = begin_change(
+        &project,
+        "the formatting of slow.rs".to_string(),
+        deadline,
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    let start_format = |cx: &mut TestAppContext| {
+        let session = session.clone();
+        let files = [MAIN.to_string(), OTHER.to_string()];
+        call(async move |cx| format_files(&session, &files, cx).await, cx)
+    };
+    let waiting = [start_format(cx)];
+    let renaming = start_rename(&session, 1, "main", cx);
+    // The second file does not get a wait of its own.
+    crate::test_support::wait(SERVER_WAIT + Duration::from_secs(1), cx);
+    for task in waiting {
+        assert!(task.is_ready());
+        for formatted in finish(task, cx).await {
+            assert_eq!(formatted.status, FormatStatus::Failed);
+            let note = formatted.note.unwrap();
+            assert!(
+                note.contains("the formatting of slow.rs still runs"),
+                "{note}"
+            );
+        }
+    }
+    assert!(renaming.is_ready());
+    let error = finish(renaming, cx).await.unwrap_err().to_string();
+    assert!(error.contains("slow.rs still runs"), "{error}");
+
+    drop(another);
+    let task = start_format(cx);
+    for formatted in finish(task, cx).await {
+        assert_eq!(formatted.status, FormatStatus::Formatted, "{formatted:?}");
+    }
+}
+
+#[gpui::test]
+async fn the_files_to_format_share_one_wait(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = formatting_server(&fixture, Some(Vec::new()));
+    let mut companions = fixture.rust_server(FakeLspAdapter {
+        name: "package-version-server",
+        capabilities: capabilities(),
+        ..Default::default()
+    });
+    let (project, session) = fixture.rust_project(cx).await;
+    let _editor = open_in_editor(&project, MAIN, cx).await;
+    let server = servers.next().await.unwrap();
+    let companion = companions.next().await.unwrap();
+    // This one does not format, so nobody waits for it.
+    companion.start_progress("reading").await;
+    cx.run_until_parked();
+    let formatted = format(&session, MAIN, cx).await;
+    assert_eq!(formatted.status, FormatStatus::Unchanged, "{formatted:?}");
+
+    server.start_progress("indexing").await;
+    cx.run_until_parked();
+    let files = [MAIN, OTHER, MAIN, OTHER].map(str::to_string);
+    let task = call(async move |cx| format_files(&session, &files, cx).await, cx);
+    crate::test_support::wait(SERVER_WAIT + Duration::from_secs(2), cx);
+    assert!(task.is_ready());
+    for formatted in finish(task, cx).await {
+        assert_eq!(formatted.status, FormatStatus::Failed);
+        assert!(formatted.note.unwrap().contains("indexing"));
+    }
+}

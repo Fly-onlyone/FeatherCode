@@ -67,7 +67,7 @@ use futures::{
     AsyncWriteExt, Future, FutureExt, StreamExt,
     channel::oneshot,
     future::{Shared, join_all},
-    select, select_biased,
+    pin_mut, select, select_biased,
     stream::FuturesUnordered,
 };
 use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
@@ -2036,12 +2036,20 @@ impl LocalLspStore {
                 zlog::trace!(logger => "formatting");
                 let _timer = zlog::time!(logger => "Formatting buffer via external command");
 
-                let diff =
-                    Self::format_via_external_command(buffer, &command, arguments.as_deref(), cx)
-                        .await
-                        .with_context(|| {
-                            format!("Failed to format buffer via external command: {}", command)
-                        })?;
+                let buffer_id = buffer.handle.read_with(cx, |buffer, _| buffer.remote_id());
+                let limit =
+                    lsp_store.read_with(cx, |lsp_store, _| lsp_store.formatter_limit(buffer_id))?;
+                let diff = Self::format_via_external_command(
+                    buffer,
+                    &command,
+                    arguments.as_deref(),
+                    limit,
+                    cx,
+                )
+                .await
+                .with_context(|| {
+                    format!("Failed to format buffer via external command: {}", command)
+                })?;
                 let Some(diff) = diff else {
                     zlog::trace!(logger => "No changes");
                     return Ok(true);
@@ -2871,6 +2879,7 @@ impl LocalLspStore {
         buffer: &FormattableBuffer,
         command: &str,
         arguments: Option<&[String]>,
+        limit: Option<Duration>,
         cx: &mut AsyncApp,
     ) -> Result<Option<Diff>> {
         let working_dir_path = buffer.handle.update(cx, |buffer, cx| {
@@ -2908,18 +2917,43 @@ impl LocalLspStore {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(limit.is_some())
             .spawn()?;
 
-        let stdin = child.stdin.as_mut().context("failed to acquire stdin")?;
+        let mut stdin = child.stdin.take().context("failed to acquire stdin")?;
         let text = buffer
             .handle
             .read_with(cx, |buffer, _| buffer.as_rope().clone());
-        for chunk in text.chunks() {
-            stdin.write_all(chunk.as_bytes()).await?;
-        }
-        stdin.flush().await?;
-
-        let output = child.output().await?;
+        // Feather: write and read side by side. A formatter that writes while it reads would wait
+        // for ever as soon as the text is larger than a pipe.
+        let run = {
+            let text = text.clone();
+            async move {
+                let write = async move {
+                    for chunk in text.chunks() {
+                        stdin.write_all(chunk.as_bytes()).await?;
+                    }
+                    stdin.flush().await
+                };
+                futures::join!(write, child.output())
+            }
+        };
+        let (written, output) = match limit {
+            Some(limit) => {
+                let run = run.fuse();
+                let mut timer = cx.background_executor().timer(limit).fuse();
+                pin_mut!(run);
+                select_biased! {
+                    result = run => result,
+                    _ = timer => anyhow::bail!(
+                        "it was still running after {} seconds, and was ended",
+                        limit.as_secs()
+                    ),
+                }
+            }
+            None => run.await,
+        };
+        let output = output?;
         anyhow::ensure!(
             output.status.success(),
             "command failed with exit code {:?}:\nstdout: {}\nstderr: {}",
@@ -2927,6 +2961,7 @@ impl LocalLspStore {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
         );
+        written?;
 
         let stdout = String::from_utf8(output.stdout)?;
         if stdout.is_empty() && !text.is_empty() {

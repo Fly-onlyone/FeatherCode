@@ -7,7 +7,8 @@ use collections::{HashMap, HashSet};
 use futures::{
     FutureExt as _,
     future::Shared,
-    lock::{Mutex, OwnedMutexLockFuture},
+    lock::{Mutex, OwnedMutexGuard},
+    select_biased,
 };
 use gpui::{App, AsyncApp, Entity, EntityId, Global, SharedString, Task, WeakEntity};
 use project::{
@@ -17,7 +18,7 @@ use project::{
 };
 use settings::Settings as _;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -58,7 +59,14 @@ struct Keeping {
 struct HostedProjects {
     next_id: usize,
     keepings: Vec<Keeping>,
-    writes: HashMap<EntityId, Arc<Mutex<()>>>,
+    changes: HashMap<EntityId, Changes>,
+}
+
+#[derive(Clone, Default)]
+struct Changes {
+    lock: Arc<Mutex<()>>,
+    /// What holds the lock, or held it last.
+    present: Rc<RefCell<String>>,
 }
 
 impl Global for HostedProjects {}
@@ -162,15 +170,31 @@ pub(crate) fn use_language_servers(
     use_kept(id, cx).map(Some)
 }
 
-/// Only one call at a time changes the files of a project.
-pub(crate) fn writes_of(project: &Entity<Project>, cx: &mut App) -> OwnedMutexLockFuture<()> {
-    let writes = &mut cx.default_global::<HostedProjects>().writes;
-    writes.retain(|_, lock| Arc::strong_count(lock) > 1);
-    writes
-        .entry(project.entity_id())
-        .or_default()
-        .clone()
-        .lock_owned()
+/// Only one call at a time changes the files of a project. `change` completes “still runs”.
+pub(crate) async fn begin_change(
+    project: &Entity<Project>,
+    change: String,
+    deadline: Instant,
+    cx: &mut AsyncApp,
+) -> Result<OwnedMutexGuard<()>> {
+    let Changes { lock, present } = cx.update(|cx| {
+        let changes = &mut cx.default_global::<HostedProjects>().changes;
+        changes.retain(|_, changes| Arc::strong_count(&changes.lock) > 1);
+        changes.entry(project.entity_id()).or_default().clone()
+    });
+    let time_left = deadline.saturating_duration_since(cx.background_executor().now());
+    let mut time_is_up = cx.background_executor().timer(time_left).fuse();
+    let mut locked = lock.lock_owned().fuse();
+    select_biased! {
+        guard = locked => {
+            *present.borrow_mut() = change;
+            Ok(guard)
+        }
+        _ = time_is_up => bail!(
+            "Nothing was changed: {} still runs. Try again later.",
+            present.borrow()
+        ),
+    }
 }
 
 fn keep(kept: impl FnOnce(usize, &mut App) -> Kept, cx: &mut App) -> usize {
