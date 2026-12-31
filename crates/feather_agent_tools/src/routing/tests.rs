@@ -8,7 +8,7 @@ use collections::HashSet;
 use gpui::TestAppContext;
 use project::trusted_worktrees::{self, PathTrust};
 use serde_json::json;
-use std::time::Duration;
+use std::{cell::RefCell, time::Duration};
 use util::path;
 use workspace::Workspace;
 
@@ -294,6 +294,33 @@ async fn the_project_that_is_idle_longest_makes_room(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_loaded_project_ends_when_its_worktree_is_deleted(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    repository(&fixture, path!("/repo")).await;
+    add_worktree(&fixture, path!("/repo"), "feature", path!("/feature")).await;
+    let project = fixture.open(&[path!("/repo")], cx).await;
+    let session = fixture.session(&project);
+    let loaded = {
+        let place = place(&session, path!("/feature/main.rs"), cx)
+            .await
+            .unwrap();
+        place.project.downgrade()
+    };
+    wait(Duration::from_secs(30), cx);
+    assert!(loaded.upgrade().is_some());
+    fixture
+        .fs
+        .remove_file(
+            Path::new(path!("/feature/.git")),
+            fs::RemoveOptions::default(),
+        )
+        .await
+        .unwrap();
+    wait(Duration::from_secs(2), cx);
+    assert!(loaded.upgrade().is_none());
+}
+
+#[gpui::test]
 async fn an_untrusted_project_is_refused_until_the_user_trusts_it(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
     cx.update(|cx| trusted_worktrees::init(Default::default(), cx));
@@ -325,6 +352,21 @@ async fn an_untrusted_project_is_refused_until_the_user_trusts_it(cx: &mut TestA
         TrustedWorktrees::has_restricted_worktrees(&loaded.project.read(cx).worktree_store(), cx)
     });
     assert!(!is_restricted);
+    // Nobody trusted the folder itself, so nothing about it may be saved.
+    let saved = Rc::new(RefCell::new(None));
+    cx.update(|cx| {
+        let saved = saved.clone();
+        let trusted = TrustedWorktrees::try_get_global(cx).unwrap();
+        trusted.update(cx, |trusted, cx| {
+            trusted.schedule_serialization(cx, move |paths, _| {
+                saved.replace(Some(paths));
+                gpui::Task::ready(())
+            })
+        });
+    });
+    let saved = saved.take().unwrap();
+    let saved = saved.values().flatten().collect::<Vec<_>>();
+    assert_eq!(saved, [Path::new(path!("/repo"))]);
 
     // Another project that shows the worktree is judged by its own trust.
     let shown = fixture.open(&[path!("/feature")], cx).await;

@@ -28,6 +28,8 @@ use workspace::AppState;
 /// How long something stays after the last call that used it.
 pub(crate) const IDLE_TIME: Duration = Duration::from_secs(10 * 60);
 const MAX_LOADED_PROJECTS: usize = 2;
+/// How often to look whether a loaded worktree was deleted.
+const WORKTREE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(crate) const SERVERS_STOPPED: &str = "The user stopped the language servers of this project in Feather. The tools cannot use them until \
      the user starts them again.";
@@ -36,7 +38,11 @@ pub(crate) const SERVERS_STOPPED: &str = "The user stopped the language servers 
 type Loading = Shared<Task<Result<Entity<Project>, SharedString>>>;
 
 enum Kept {
-    Project { root: PathBuf, loading: Loading },
+    Project {
+        root: PathBuf,
+        loading: Loading,
+        _end_with_worktree: Task<()>,
+    },
     Servers(WeakEntity<Project>),
 }
 
@@ -92,6 +98,7 @@ pub(crate) async fn project_of_working_copy(
                 Kept::Project {
                     root: other,
                     loading,
+                    ..
                 } if other == root => Some((keeping.id, loading.clone())),
                 _ => None,
             });
@@ -100,11 +107,15 @@ pub(crate) async fn project_of_working_copy(
             None => {
                 make_room(cx)?;
                 let loading = load(root.to_path_buf(), cx).shared();
-                let kept = Kept::Project {
-                    root: root.to_path_buf(),
-                    loading: loading.clone(),
-                };
-                (keep(kept, cx), loading)
+                let id = keep(
+                    |id, cx| Kept::Project {
+                        root: root.to_path_buf(),
+                        loading: loading.clone(),
+                        _end_with_worktree: end_with_worktree(id, root, cx),
+                    },
+                    cx,
+                );
+                (id, loading)
             }
         };
         anyhow::Ok((loading, use_kept(id, cx)?))
@@ -146,7 +157,7 @@ pub(crate) fn use_language_servers(
     }
     let id = match id {
         Some(id) => id,
-        None => keep(Kept::Servers(project.downgrade()), cx),
+        None => keep(|_, _| Kept::Servers(project.downgrade()), cx),
     };
     use_kept(id, cx).map(Some)
 }
@@ -162,19 +173,49 @@ pub(crate) fn writes_of(project: &Entity<Project>, cx: &mut App) -> OwnedMutexLo
         .lock_owned()
 }
 
-fn keep(kept: Kept, cx: &mut App) -> usize {
+fn keep(kept: impl FnOnce(usize, &mut App) -> Kept, cx: &mut App) -> usize {
     let last_use = cx.background_executor().now();
     let hosted = cx.default_global::<HostedProjects>();
     let id = hosted.next_id;
     hosted.next_id += 1;
-    hosted.keepings.push(Keeping {
-        id,
-        kept,
-        users: Rc::default(),
-        last_use,
-        ending: None,
-    });
+    let kept = kept(id, cx);
+    cx.default_global::<HostedProjects>()
+        .keepings
+        .push(Keeping {
+            id,
+            kept,
+            users: Rc::default(),
+            last_use,
+            ending: None,
+        });
     id
+}
+
+/// Windows does not delete the folder in which a language server runs. So the servers end as soon
+/// as someone begins to delete the worktree, also when a call still uses the project.
+fn end_with_worktree(id: usize, root: &Path, cx: &mut App) -> Task<()> {
+    let Some(app_state) = AppState::try_global(cx) else {
+        return Task::ready(());
+    };
+    let dot_git = root.join(".git");
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(WORKTREE_CHECK_INTERVAL)
+                .await;
+            // An error says nothing about the file.
+            if let Ok(None) = app_state.fs.metadata(&dot_git).await {
+                break;
+            }
+        }
+        cx.update(|cx| {
+            let keepings = &mut cx.default_global::<HostedProjects>().keepings;
+            if let Some(index) = keepings.iter().position(|keeping| keeping.id == id) {
+                let keeping = keepings.remove(index);
+                end(keeping, cx);
+            }
+        });
+    })
 }
 
 fn use_kept(id: usize, cx: &mut App) -> Result<InUse> {
@@ -289,7 +330,10 @@ async fn load_project(
             app_state.languages.clone(),
             app_state.fs.clone(),
             None,
-            LocalProjectFlags::default(),
+            LocalProjectFlags {
+                init_worktree_trust: false,
+                ..Default::default()
+            },
             cx,
         )
     });
@@ -302,6 +346,8 @@ async fn load_project(
         if ProjectSettings::get_global(cx).session.trust_all_worktrees {
             return;
         }
+        // The user trusts the source, which every call checks. Nobody trusted this folder for ever,
+        // so the trust must not be saved: it is not when `init_worktree_trust` is off.
         if let Some(trusted) = TrustedWorktrees::try_get_global(cx) {
             let worktree_store = project.read(cx).worktree_store();
             let paths = HashSet::from_iter([PathTrust::Worktree(worktree.read(cx).id())]);
