@@ -9977,20 +9977,21 @@ $global:LASTEXITCODE = 0
                 "src/main.ts"   = $good
             })
         $agent = (Start-ToolSession $typeScript "s57 ts").Agent
-        # The first call also downloads Node and the server.
-        $first = Get-Problems -Agent $agent -File $main -Wait 600
-        $second = Get-Problems -Agent $agent -File $shapes -Wait 600
+        # The first call also downloads Node and the servers, which takes about a minute. A clean file
+        # that waits to the end of these limits is what the step looks for.
+        $first = Get-Problems -Agent $agent -File $main -Wait 240
+        $second = Get-Problems -Agent $agent -File $shapes -Wait 90
         Set-OutsideFile $main "$($good)const wrong: number = `"text`";`nconsole.log(wrong);`n"
-        $broken = Get-Problems -Agent $agent -File $main -Wait 600
+        $broken = Get-Problems -Agent $agent -File $main -Wait 90
         Set-OutsideFile $main $good
-        $again = Get-Problems -Agent $agent -File $main -Wait 600
+        $again = Get-Problems -Agent $agent -File $main -Wait 90
         $renamed = Invoke-CodeTool -Agent $agent -Tool "rename_refactoring" -Arguments @{ file = $shapes; line = 1; symbol = "totalArea"; new_name = "sumOfAreas" } -Within 300
         $text = (Get-GuestText $shapes) + (Get-GuestText $main)
         Set-Checks @(
-            (New-ProblemCheck "clean: checked with [], before the wait is used up" ($first.Status -eq "checked" -and $first.HasList -and -not $first.Problems.Count -and $first.Last -lt 590) $first),
-            (New-ProblemCheck "a second clean file within 120 s" ($second.Status -eq "checked" -and $second.HasList -and -not $second.Problems.Count -and $second.Last -lt 120) $second),
+            (New-ProblemCheck "clean: checked with [], before the wait is used up" ($first.Status -eq "checked" -and $first.HasList -and -not $first.Problems.Count -and $first.Last -lt 230) $first),
+            (New-ProblemCheck "a second clean file within 80 s" ($second.Status -eq "checked" -and $second.HasList -and -not $second.Problems.Count -and $second.Last -lt 80) $second),
             (New-ProblemCheck "the type error of an edit from outside" ($broken.Status -eq "checked" -and $broken.Errors -match 'not assignable') $broken),
-            (New-ProblemCheck "clean again after the next edit, within 120 s" ($again.Status -eq "checked" -and -not $again.Problems.Count -and $again.Last -lt 120) $again),
+            (New-ProblemCheck "clean again after the next edit, within 80 s" ($again.Status -eq "checked" -and -not $again.Problems.Count -and $again.Last -lt 80) $again),
             (New-Check "renamed in both files" ($text -notmatch 'totalArea' -and [regex]::Matches($text, 'sumOfAreas').Count -ge 3) "$($renamed.Seconds) s: $($renamed.Text) $text")) -Output ($script:toolEvidence -join "`n")
     }
 
