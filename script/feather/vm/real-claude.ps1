@@ -10,8 +10,9 @@
 #   pwsh script\feather\vm\real-claude.ps1 -Finish
 # -Prepare restores the checkpoint, installs Feather, MinGit, rustup with
 # rust-analyzer and rustfmt, and Claude Code by its native installer
-# (https://code.claude.com/docs/en/setup), and leaves the guest running with a
-# terminal. -LoginLink brings the sign-in address from the guest to this computer.
+# (https://code.claude.com/docs/en/setup). It starts Claude Code's sign-in in the
+# guest, which it leaves running, and puts the sign-in address on this computer's
+# clipboard, so that the user only signs in. -LoginLink copies the address again.
 # -Check uses the user's subscription, with the small model and short prompts.
 # -Finish signs out, shuts the guest down and restores the checkpoint.
 #
@@ -358,6 +359,59 @@ function Get-ToolChecks {
     )
 }
 
+# The terminal of the sign-in is maximized; a click on its title bar gives it the keyboard.
+function Set-SignInFocus {
+    $size = Get-GuestScreenSize
+    Send-Click -X ([int]($size.Width / 2)) -Y 10
+    Wait-ScreenSettled -TimeoutSec 3 -What "the terminal has the keyboard"
+}
+
+# Presses c at Claude Code's sign-in, which copies the address, and puts it on this computer's
+# clipboard without printing it. $false when the guest's clipboard got no address.
+function Copy-SignInAddress {
+    Set-SignInFocus
+    [void](Invoke-GuestCode -Code "Set-Clipboard -Value 'nothing'")
+    Send-Text "c"
+    $code = '$text = "$(Get-Clipboard -Raw)".Trim()' + "`n" + $giveData
+    foreach ($attempt in 1..5) {
+        Start-Sleep -Seconds 2
+        $address = ConvertFrom-GuestData (Invoke-GuestCode -Code $code -TimeoutSec 90)
+        if ($address -match '^https://(claude\.ai|claude\.com|platform\.claude\.com|console\.anthropic\.com)/\S+$') {
+            Set-Clipboard -Value $address
+            return $true
+        }
+    }
+    $false
+}
+
+# /login and the first way to sign in, which is the subscription. A second try covers a question
+# about the folder, which takes the first Enter.
+function Start-SignIn {
+    foreach ($attempt in 1..2) {
+        Set-SignInFocus
+        Send-Keys (@("backspace") * 12)
+        Send-Text "/login"
+        Send-Keys "enter"
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 4 -What "the ways to sign in"
+        Send-Keys "enter"
+        Wait-ScreenSettled -TimeoutSec 20 -MinSec 8 -What "the sign-in"
+        if (Copy-SignInAddress) { return $true }
+    }
+    $false
+}
+
+# The file that Claude Code was started with, and the socket of its run beside its folder.
+function Get-ToolsLayout {
+    param([string]$Name)
+    $code = @'
+$line = "$((Get-CimInstance Win32_Process -Filter "Name='claude.exe'" | Where-Object { "$($_.CommandLine)" -match '__NAME__' } | Select-Object -First 1).CommandLine)"
+$config = [regex]::Match($line, '--mcp-config\s+"?([^"]+?mcp\.json)').Groups[1].Value
+"config=$config"
+if ($config) { "socket=$(@(Get-ChildItem -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $config)) 's') -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -contains 's')" }
+'@.Replace('__NAME__', $Name)
+    (Invoke-GuestCode -Code $code -TimeoutSec 90).Trim()
+}
+
 # The claude.exe of the session with this name.
 function Test-RealRuns {
     param([string]$Name)
@@ -551,49 +605,54 @@ $utf8 = New-Object System.Text.UTF8Encoding $false
 $file = "$env:USERPROFILE\.claude.json"
 $data = if (Test-Path $file) { [IO.File]::ReadAllText($file) | ConvertFrom-Json } else { New-Object psobject }
 $data | Add-Member -NotePropertyName hasCompletedOnboarding -NotePropertyValue $true -Force
+# The folder of the project is trusted already, so that the user is asked nothing but to sign in.
+$projects = if ($data.projects) { $data.projects } else { New-Object psobject }
+foreach ($key in '__PROJECT__', '__SLASHES__') { $projects | Add-Member -NotePropertyName $key -NotePropertyValue ([pscustomobject]@{ hasTrustDialogAccepted = $true }) -Force }
+$data | Add-Member -NotePropertyName projects -NotePropertyValue $projects -Force
 [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $data -Depth 20), $utf8)
-"browser=$([bool](Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "$env:ProgramFiles\Mozilla Firefox\firefox.exe" -ErrorAction SilentlyContinue))"
-'@.Replace('__SETTINGS__', (ConvertTo-GuestText $settings))
-    $browser = (Invoke-GuestCode -Code $code -TimeoutSec 90) -match 'browser=True'
+'@.Replace('__SETTINGS__', (ConvertTo-GuestText $settings)).Replace('__PROJECT__', $project).Replace('__SLASHES__', $project.Replace('\', '/'))
+    [void](Invoke-GuestCode -Code $code -TimeoutSec 90)
 
     New-ShopProject
     Set-GuestSettings @{ enable_language_server = $true }
     Set-GuestFile $keymap $keys
 
-    $open = "`$env:Path = '$toolPath;$($script:guestGit);' + `$env:Path`nSet-Location -LiteralPath '$project'`nWrite-Host 'Type claude'"
+    $open = "`$env:Path = '$toolPath;$($script:guestGit);' + `$env:Path`nSet-Location -LiteralPath '$project'`nclaude"
     Start-GuestExe -Exe $script:guestPowershell -Arguments "-NoLogo", "-NoExit", "-WindowStyle", "Maximized", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
         ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($open)))
-    Wait-ScreenSettled -TimeoutSec 20 -MinSec 5 -What "the terminal"
-    Shot "terminal-waits" | Out-Null
+    Wait-ScreenSettled -TimeoutSec 40 -MinSec 15 -What "Claude Code has started"
+    $copied = Start-SignIn
+    Shot "sign-in-waits" | Out-Null
 
-    @"
+    if ($copied) {
+        @"
 
-The guest runs and waits for your sign-in. $(if ($browser) { 'It has a browser.' } else { 'It has NO browser: use step 5.' })
-1. Open its window:  vmconnect.exe localhost "$VmName"
-   If it offers an enhanced session, close that offer (the basic session is enough).
-2. In the PowerShell window of the guest, type:  claude
-3. Claude Code asks whether you trust the folder. Choose Yes.
-4. Type:  /login   and choose your Claude subscription.
-5. To sign in with the browser of this computer: press c in the guest, then run here
-     pwsh script\feather\vm\real-claude.ps1 -LoginLink
-   Open the address that is then on your clipboard, sign in, and copy the code. In the window of
-   the guest choose Clipboard > Type clipboard text, then press Enter.
-6. When it says that the login succeeded, press Enter, then type:  /exit
-7. Tell the session: signed in. It goes on with -Check.
-The sign-in stays in the running guest until -Finish. Do not take a checkpoint of the guest.
+The sign-in waits in the guest, and its address is on this computer's clipboard. The user only does this:
+1. Open the address in a browser here, sign in, and copy the code that the page shows.
+2. Open the guest's window (vmconnect.exe localhost "$VmName"; the basic session is enough),
+   choose Clipboard > Type clipboard text, and press Enter.
+3. Tell the director: signed in.
+Then run -Check. The sign-in stays in the running guest until -Finish. Take no checkpoint of the guest.
 "@
+    } else {
+        @"
+
+The guest runs, and the sign-in gave no address. Read the screenshot 'sign-in-waits', run -LoginLink,
+and see the picture again. When an address is on the clipboard, the user does: sign in with it,
+type the code into the guest's window (Clipboard > Type clipboard text, Enter), and say: signed in.
+"@
+    }
 }
 
 # The sign-in address from the guest's clipboard to this computer's, without printing it.
 function Invoke-LoginLink {
     [void](Read-State)
     Assert-Running
-    $code = '$text = "$(Get-Clipboard -Raw)".Trim()' + "`n" + $giveData
-    $address = ConvertFrom-GuestData (Invoke-GuestCode -Code $code -TimeoutSec 90)
-    if ($address -notmatch '^https://(claude\.ai|claude\.com|platform\.claude\.com|console\.anthropic\.com)/\S+$') {
-        throw "the guest's clipboard holds no sign-in address. Press c in Claude Code's sign-in first."
+    # The sign-in can be gone from the screen, as after a wrong code.
+    if (-not (Copy-SignInAddress) -and -not (Start-SignIn)) {
+        Shot "sign-in-missing" | Out-Null
+        throw "the guest gave no sign-in address; read the screenshot 'sign-in-missing'"
     }
-    Set-Clipboard -Value $address
     "The sign-in address is on your clipboard."
 }
 
@@ -627,6 +686,9 @@ function Invoke-Check {
             $said = @($entries | Where-Object { $_.kind -eq "text" } | ForEach-Object { $_.text }) -join "`n"
             $checks = @(New-Check "the server's eight tools are listed" (@("get_file_problems", "reformat_file", "rename_refactoring", "search_symbol", "get_symbol_info", "get_run_configurations", "keep_session_running", "release_session" | Where-Object { $said -notmatch $_ }).Count -eq 0) $said)
             $checks += Get-ToolChecks $entries $project
+            $layout = Get-ToolsLayout $name
+            $checks += New-Check "Claude Code got agent_tools\<run>\<id>\mcp.json, and the run has its socket s\s" `
+                ($layout -match 'config=.*\\agent_tools\\[0-9a-f]{8}\\[0-9a-f-]{36}\\mcp\.json' -and $layout -match 'socket=True') $layout
             Set-Checks $checks -Look "'question-*': Claude Code asks before reformat_file and rename_refactoring, and for no other code tool; asked: $($script:asked -join ', ')" `
                 -Output (Get-Content -Raw (Join-Path $transcripts "$name.txt"))
         }
