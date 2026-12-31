@@ -181,6 +181,8 @@ pub(crate) struct PerformRename {
     pub new_name: String,
     pub push_to_history: bool,
     pub language_server_id: Option<LanguageServerId>,
+    /// Feather: see `LspStore::check_edits`.
+    pub has_edit_check: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1206,6 +1208,9 @@ impl LspCommand for PerformRename {
                 Some(renamed) => renamed,
                 None => (edit, Vec::new()),
             };
+            if self.has_edit_check {
+                LspStore::ensure_edit_is_allowed(&lsp_store, &edit, &mut cx).await?;
+            }
             // Feather: a rename that fails halfway must not stay in some files.
             LocalLspStore::deserialize_workspace_edit_or_undo(
                 lsp_store,
@@ -1253,6 +1258,7 @@ impl LspCommand for PerformRename {
             new_name: message.new_name,
             push_to_history: false,
             language_server_id: message.language_server_id.map(LanguageServerId::from_proto),
+            has_edit_check: false,
         };
         if let Some(server_id) = request.language_server_id {
             // Only a store that runs the servers can judge the id; non-local stores forward

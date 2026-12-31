@@ -4985,13 +4985,27 @@ impl Project {
         language_server_id: Option<LanguageServerId>,
         cx: &mut Context<Self>,
     ) -> Task<Result<ProjectTransaction>> {
-        let push_to_history = true;
         let position = position.to_point_utf16(buffer.read(cx));
+        self.perform_rename_with(buffer, position, new_name, language_server_id, false, cx)
+    }
+
+    /// Feather: with `has_edit_check`, the check of `LspStore::check_edits` can refuse the edit.
+    pub fn perform_rename_with(
+        &mut self,
+        buffer: Entity<Buffer>,
+        position: PointUtf16,
+        new_name: String,
+        language_server_id: Option<LanguageServerId>,
+        has_edit_check: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ProjectTransaction>> {
+        let push_to_history = true;
         let mut request = PerformRename {
             position,
             new_name,
             push_to_history,
             language_server_id,
+            has_edit_check,
         };
         if let Some(server_id) = request.language_server_id {
             let server_is_capable = !self.is_local()

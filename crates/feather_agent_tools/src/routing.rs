@@ -11,7 +11,7 @@ use crate::{
     ToolSession,
     hosted_projects::{self, InUse},
 };
-use anyhow::{Context as _, Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use fs::Fs;
 use gpui::{App, AsyncApp, Entity, EntityId};
 use project::{
@@ -170,6 +170,67 @@ pub(crate) async fn place_of(
     let roots = roots_of(&loaded, fs, cx).await;
     let root = nearest_root(&roots, &abs_path).ok_or_else(outside)?;
     place_in(session, loaded, root, abs_path, Some(Rc::new(in_use)))
+}
+
+/// Fails when a change of these files would leave the project. They need not exist. Another working
+/// copy inside of the project is not a part of it.
+pub(crate) async fn ensure_in_project(
+    project: &Entity<Project>,
+    paths: &[PathBuf],
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let fs = project.read_with(cx, |project, _| project.fs().clone());
+    let fs = fs.as_ref();
+    let shown = project.read_with(cx, |project, cx| {
+        project
+            .visible_worktrees(cx)
+            .map(|worktree| worktree.read(cx).abs_path())
+            .collect::<Vec<_>>()
+    });
+    let roots = roots_of(project, fs, cx).await;
+    for path in paths {
+        let is_known = is_on_a_drive(path) || shown.iter().any(|root| reads_as_below(path, root));
+        if !is_known || !is_in_roots(&roots, path, fs).await {
+            bail!(
+                "The language server would also change {}, which is outside of this project.",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn is_in_roots(roots: &[Root], path: &Path, fs: &dyn Fs) -> bool {
+    if path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return false;
+    }
+    let mut real_path = None;
+    for ancestor in path.ancestors() {
+        if let Ok(real) = canonical(fs, ancestor).await
+            && let Ok(rest) = path.strip_prefix(ancestor)
+        {
+            // Joined with nothing, a file would get a separator at its end.
+            real_path = Some(if rest.as_os_str().is_empty() {
+                real
+            } else {
+                real.join(rest)
+            });
+            break;
+        }
+    }
+    let Some(real_path) = real_path else {
+        return false;
+    };
+    let Some(root) = nearest_root(roots, &real_path) else {
+        return false;
+    };
+    match working_copy_of(fs, &real_path).await {
+        Some(working_copy) => !is_worktree_inside(fs, &working_copy, &root.abs_path).await,
+        None => true,
+    }
 }
 
 /// Windows sends the name and a proof of the password of the user to any computer that a network

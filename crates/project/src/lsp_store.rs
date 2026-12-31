@@ -158,7 +158,9 @@ pub use document_links::{
     ResolvedDocumentLink,
 };
 use feather_checks::AppliedWorkspaceEdit;
-pub use feather_checks::{FileServer, FileServerState, FormatReport, Publish, TAILWIND_SERVER};
+pub use feather_checks::{
+    EditCheck, FileServer, FileServerState, FormatReport, Publish, TAILWIND_SERVER,
+};
 pub use folding_ranges::LspFoldingRange;
 pub use fs::*;
 pub use language::Location;
@@ -4506,6 +4508,14 @@ impl LocalLspStore {
         let language_server = this
             .read_with(cx, |this, _| this.language_server_for_id(server_id))
             .context("language server not found")?;
+        if let Err(error) = LspStore::ensure_edit_is_allowed(&this, &params.edit, cx).await {
+            log::warn!("refused an edit of {}: {error:#}", language_server.name());
+            return Ok(lsp::ApplyWorkspaceEditResponse {
+                applied: false,
+                failed_change: None,
+                failure_reason: Some(format!("{error:#}")),
+            });
+        }
         let transaction = Self::deserialize_workspace_edit(
             this.clone(),
             params.edit,

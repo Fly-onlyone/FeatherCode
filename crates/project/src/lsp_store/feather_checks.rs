@@ -4,12 +4,14 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use collections::{HashMap, HashSet};
+use futures::future::LocalBoxFuture;
 use gpui::{App, AsyncApp, Context, Entity, Task, WeakEntity};
 use language::{BinaryStatus, Buffer, LocalFile as _, ServerHealth, point_to_lsp};
 use lsp::{LanguageServerId, LanguageServerName};
@@ -43,7 +45,11 @@ pub(super) struct ServerReports {
     /// The servers that replace one that had ended, and have not confirmed a file yet.
     started_again: HashSet<LanguageServerId>,
     formatting: HashMap<BufferId, FormatReport>,
+    edit_check: Option<EditCheck>,
 }
+
+/// Fails when an edit must not touch one of these files.
+pub type EditCheck = Rc<dyn Fn(Vec<PathBuf>, AsyncApp) -> LocalBoxFuture<'static, Result<()>>>;
 
 /// The last time that a server sent the problems of a file on its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -90,6 +96,38 @@ impl PublishedFile {
 pub(super) struct AppliedWorkspaceEdit {
     pub(super) transaction: ProjectTransaction,
     pub(super) moved: Vec<(PathBuf, PathBuf)>,
+}
+
+fn paths_of_edit(edit: &lsp::WorkspaceEdit) -> Result<Vec<PathBuf>> {
+    let mut uris = Vec::new();
+    match &edit.document_changes {
+        Some(lsp::DocumentChanges::Edits(edits)) => {
+            uris.extend(edits.iter().map(|edit| &edit.text_document.uri));
+        }
+        Some(lsp::DocumentChanges::Operations(operations)) => {
+            for operation in operations {
+                match operation {
+                    lsp::DocumentChangeOperation::Edit(edit) => uris.push(&edit.text_document.uri),
+                    lsp::DocumentChangeOperation::Op(lsp::ResourceOp::Create(create)) => {
+                        uris.push(&create.uri)
+                    }
+                    lsp::DocumentChangeOperation::Op(lsp::ResourceOp::Rename(rename)) => {
+                        uris.extend([&rename.old_uri, &rename.new_uri])
+                    }
+                    lsp::DocumentChangeOperation::Op(lsp::ResourceOp::Delete(delete)) => {
+                        uris.push(&delete.uri)
+                    }
+                }
+            }
+        }
+        None => uris.extend(edit.changes.iter().flat_map(|changes| changes.keys())),
+    }
+    uris.into_iter()
+        .map(|uri| {
+            uri.to_file_path()
+                .map_err(|()| anyhow!("the edit is for {uri:?}, which is no file"))
+        })
+        .collect()
 }
 
 /// The C# server sends this once it has read the projects. Before that it knows only the syntax.
@@ -392,6 +430,29 @@ impl LspStore {
             .complaints
             .get(&server_id)
             .map(|(health, message)| (*health, message.as_str()))
+    }
+
+    /// As long as this is set, each edit that a server sends by itself has to pass the check, and
+    /// each rename that asks for it. The editor's own renames do not. Returns what was set before.
+    pub fn check_edits(&mut self, check: Option<EditCheck>) -> Option<EditCheck> {
+        std::mem::replace(&mut self.feather_reports.edit_check, check)
+    }
+
+    pub fn edit_check(&self) -> Option<&EditCheck> {
+        self.feather_reports.edit_check.as_ref()
+    }
+
+    /// Looks at the whole edit before the first part of it is made.
+    pub(crate) async fn ensure_edit_is_allowed(
+        lsp_store: &Entity<Self>,
+        edit: &lsp::WorkspaceEdit,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let check = lsp_store.read_with(cx, |lsp_store, _| lsp_store.edit_check().cloned());
+        match check {
+            Some(check) => check(paths_of_edit(edit)?, cx.clone()).await,
+            None => Ok(()),
+        }
     }
 
     /// Takes what became of the last formatting of a buffer.

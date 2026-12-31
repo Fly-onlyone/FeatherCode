@@ -11,20 +11,21 @@ use crate::{
         OpenFile, Servers, bring_up_to_date, find_symbol, is_unsaved, name_ended_servers,
         open_text, servers_that_can, wait_for_all_servers,
     },
-    routing::place_of,
+    routing::{ensure_in_project, place_of},
 };
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use collections::{HashMap, HashSet};
-use futures::{channel::oneshot, lock::OwnedMutexGuard};
+use futures::{FutureExt as _, channel::oneshot, lock::OwnedMutexGuard};
 use gpui::{AsyncApp, Entity};
 use language::{Buffer, LanguageServerId, LocalFile as _, PointUtf16, TransactionId, point_to_lsp};
 use project::{
-    File, PrepareRenameResponse, Project,
-    lsp_store::{FormatTrigger, LspFormatTarget},
+    File, LspStore, PrepareRenameResponse, Project,
+    lsp_store::{EditCheck, FormatTrigger, LspFormatTarget},
     project_settings::ProjectSettings,
 };
 use serde::Serialize;
 use settings::Settings as _;
+use std::rc::Rc;
 use util::ResultExt as _;
 
 const CHANGED_ON_DISK: &str = "The file changed on the disk meanwhile. Try again.";
@@ -305,18 +306,71 @@ pub(crate) async fn rename(
             rename.line
         ),
     };
+    let edits_in_project = EditsInProject::new(&file, cx);
     if let Some(server_id) = server_id.or(servers.first().copied()) {
         let result = ensure_unsaved_files_stay(&file, position, &new_name, server_id, cx).await;
         name_ended_servers(&file, result, cx)?;
     }
     to_the_end(
         async move |cx| {
+            let _edits_in_project = edits_in_project;
             let result = rename_and_save(&file, position, new_name, server_id, writes, cx).await;
             name_ended_servers(&file, result, cx)
         },
         cx,
     )
     .await?
+}
+
+/// As long as this lives, the servers cannot change a file outside of the project.
+struct EditsInProject {
+    lsp_store: Entity<LspStore>,
+    check: EditCheck,
+    cx: AsyncApp,
+}
+
+impl EditsInProject {
+    fn new(file: &OpenFile, cx: &mut AsyncApp) -> Self {
+        let project = file.place.project.downgrade();
+        let check: EditCheck = Rc::new(move |paths, mut cx| {
+            let project = project.clone();
+            async move {
+                let project = project.upgrade().context("the project was closed")?;
+                ensure_in_project(&project, &paths, &mut cx).await
+            }
+            .boxed_local()
+        });
+        let lsp_store = file.lsp_store(cx);
+        lsp_store.update(cx, |lsp_store, _| {
+            lsp_store.check_edits(Some(check.clone()))
+        });
+        Self {
+            lsp_store,
+            check,
+            cx: cx.clone(),
+        }
+    }
+}
+
+impl Drop for EditsInProject {
+    fn drop(&mut self) {
+        let (lsp_store, check) = (self.lsp_store.downgrade(), self.check.clone());
+        // The app can be borrowed where this is dropped, and the next rename can have begun.
+        self.cx
+            .spawn(async move |cx| {
+                lsp_store
+                    .update(cx, |lsp_store, _| {
+                        if lsp_store
+                            .edit_check()
+                            .is_some_and(|present| Rc::ptr_eq(present, &check))
+                        {
+                            lsp_store.check_edits(None);
+                        }
+                    })
+                    .ok();
+            })
+            .detach();
+    }
 }
 
 fn unsaved_buffers(project: &Entity<Project>, cx: &AsyncApp) -> HashSet<Entity<Buffer>> {
@@ -420,7 +474,14 @@ async fn rename_and_save(
     });
     let transaction = project
         .update(cx, |project, cx| {
-            project.perform_rename(file.buffer.clone(), position, new_name, server_id, cx)
+            project.perform_rename_with(
+                file.buffer.clone(),
+                position,
+                new_name,
+                server_id,
+                true,
+                cx,
+            )
         })
         .await
         .context("The language server could not rename this")?;

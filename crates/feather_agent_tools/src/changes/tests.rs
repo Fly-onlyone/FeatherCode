@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::{Fixture, call, capabilities, finish, open_in_editor, uri};
+use fs::Fs as _;
 use futures::{
     StreamExt as _,
     channel::{mpsc::UnboundedReceiver, oneshot},
@@ -8,6 +9,7 @@ use futures::{
 use gpui::{Task, TestAppContext};
 use language::FakeLspAdapter;
 use lsp::FakeLanguageServer;
+use std::{path::Path, sync::Arc};
 use util::path;
 
 const MAIN: &str = path!("/project/main.rs");
@@ -480,4 +482,182 @@ async fn a_server_without_renames_is_named(cx: &mut TestAppContext) {
     let task = start_rename(&session, 1, "main", cx);
     let error = finish(task, cx).await.unwrap_err().to_string();
     assert!(error.contains("cannot rename symbols"), "{error}");
+}
+
+const OUTSIDE: &str = path!("/outside/far.rs");
+
+fn insertion(path: &str) -> lsp::DocumentChangeOperation {
+    lsp::DocumentChangeOperation::Edit(lsp::TextDocumentEdit {
+        text_document: lsp::OptionalVersionedTextDocumentIdentifier {
+            uri: uri(path),
+            version: None,
+        },
+        edits: vec![lsp::Edit::Plain(insert("// changed\n"))],
+    })
+}
+
+fn operations(operations: Vec<lsp::DocumentChangeOperation>) -> lsp::WorkspaceEdit {
+    lsp::WorkspaceEdit {
+        document_changes: Some(lsp::DocumentChanges::Operations(operations)),
+        ..Default::default()
+    }
+}
+
+/// With a file outside of the project, and another working copy inside of it.
+async fn files_outside(fixture: &Fixture) {
+    for (path, text) in [
+        (OUTSIDE, "fn far() {}\n"),
+        (
+            path!("/project/worktrees/feature/.git"),
+            "gitdir: nowhere\n",
+        ),
+        (
+            path!("/project/worktrees/feature/near.rs"),
+            "fn near() {}\n",
+        ),
+    ] {
+        fixture.fs.insert_file(path, text.as_bytes().to_vec()).await;
+    }
+}
+
+#[gpui::test]
+async fn a_rename_does_not_leave_the_project(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = renaming_server(&fixture, true);
+    let (project, session) = fixture.rust_project(cx).await;
+    files_outside(&fixture).await;
+    let (_main, _editor) = open_in_editor(&project, MAIN, cx).await;
+    let server = servers.next().await.unwrap();
+    let new_file = path!("/outside/new.rs");
+    let other_copy = path!("/project/worktrees/feature/near.rs");
+    let resource = lsp::DocumentChangeOperation::Op;
+    let move_file = |from: &str, to: &str| {
+        resource(lsp::ResourceOp::Rename(lsp::RenameFile {
+            old_uri: uri(from),
+            new_uri: uri(to),
+            options: None,
+            annotation_id: None,
+        }))
+    };
+    let edits = [
+        (
+            operations(vec![insertion(MAIN), insertion(OUTSIDE)]),
+            OUTSIDE,
+        ),
+        (
+            lsp::WorkspaceEdit {
+                changes: Some(
+                    [(uri(OUTSIDE), vec![insert("// changed\n")])]
+                        .into_iter()
+                        .collect(),
+                ),
+                ..Default::default()
+            },
+            OUTSIDE,
+        ),
+        (
+            operations(vec![
+                insertion(MAIN),
+                resource(lsp::ResourceOp::Create(lsp::CreateFile {
+                    uri: uri(new_file),
+                    options: None,
+                    annotation_id: None,
+                })),
+            ]),
+            new_file,
+        ),
+        (
+            operations(vec![insertion(MAIN), move_file(OTHER, new_file)]),
+            new_file,
+        ),
+        (operations(vec![move_file(OUTSIDE, MAIN)]), OUTSIDE),
+        (
+            operations(vec![
+                insertion(MAIN),
+                resource(lsp::ResourceOp::Delete(lsp::DeleteFile {
+                    uri: uri(OUTSIDE),
+                    options: None,
+                })),
+            ]),
+            OUTSIDE,
+        ),
+        (
+            operations(vec![insertion(MAIN), insertion(other_copy)]),
+            other_copy,
+        ),
+    ];
+    let files = [MAIN, OTHER, OUTSIDE, other_copy];
+    let before = files.map(|file| fixture.disk_text(file));
+    for (edit, named) in edits {
+        server.set_request_handler::<lsp::request::Rename, _, _>(move |_, _| {
+            future::ready(Ok(Some(edit.clone())))
+        });
+        let task = start_rename(&session, 1, "main", cx);
+        let error = format!("{:#}", finish(task, cx).await.unwrap_err());
+        assert!(error.contains("outside of this project"), "{error}");
+        assert!(error.contains(named), "{error}");
+        assert_eq!(files.map(|file| fixture.disk_text(file)), before);
+        assert!(!fixture.fs.is_file(Path::new(new_file)).await);
+        project.read_with(cx, |project, cx| {
+            for buffer in project.opened_buffers(cx) {
+                assert!(!buffer.read(cx).is_dirty());
+            }
+        });
+    }
+
+    // A rename by the user stays as it was.
+    server.set_request_handler::<lsp::request::Rename, _, _>(|_, _| {
+        future::ready(Ok(Some(operations(vec![insertion(OUTSIDE)]))))
+    });
+    let transaction = project
+        .update(cx, |project, cx| {
+            let buffer = project.opened_buffers(cx).remove(0);
+            project.perform_rename(buffer, 3_usize, "renamed".to_string(), None, cx)
+        })
+        .await
+        .unwrap();
+    assert_eq!(transaction.0.len(), 1);
+}
+
+#[gpui::test]
+async fn a_server_cannot_leave_the_project_by_itself_during_a_rename(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = renaming_server(&fixture, true);
+    let (project, session) = fixture.rust_project(cx).await;
+    files_outside(&fixture).await;
+    let (_main, _editor) = open_in_editor(&project, MAIN, cx).await;
+    let server = servers.next().await.unwrap();
+    let apply = |server: &FakeLanguageServer, edit: lsp::WorkspaceEdit| {
+        server.request::<lsp::request::ApplyWorkspaceEdit>(
+            lsp::ApplyWorkspaceEditParams { label: None, edit },
+            std::time::Duration::from_secs(10),
+        )
+    };
+    let answers = Arc::new(std::sync::Mutex::new(Vec::new()));
+    server.set_request_handler::<lsp::request::Rename, _, _>({
+        let server = server.clone();
+        let answers = answers.clone();
+        move |_, _| {
+            let far = apply(&server, operations(vec![insertion(OUTSIDE)]));
+            let answers = answers.clone();
+            async move {
+                let answer = far.await.into_response()?;
+                answers.lock().unwrap().push(answer.applied);
+                Ok(Some(renames_in_both_files()))
+            }
+        }
+    });
+    let far_before = fixture.disk_text(OUTSIDE);
+    let task = start_rename(&session, 1, "main", cx);
+    assert_eq!(finish(task, cx).await.unwrap().changed_files.len(), 2);
+    assert_eq!(*answers.lock().unwrap(), [false]);
+    assert_eq!(fixture.disk_text(OUTSIDE), far_before);
+
+    // Afterwards the editor does again what a server asks for.
+    cx.run_until_parked();
+    let answer = cx
+        .background_executor
+        .spawn(apply(&server, operations(vec![insertion(OUTSIDE)])));
+    cx.run_until_parked();
+    assert!(answer.await.into_response().unwrap().applied);
 }
