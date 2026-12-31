@@ -56,7 +56,7 @@ The file decides, not the window in front.
 * A file of the session's project is answered by that project.
 * A file in another worktree of the same repository is answered by that worktree, if it is open in Feather. Worktrees that Feather made for a session are.
 * A worktree that is not open, such as one that Claude Code made during the session, is loaded without showing it. It closes 10 minutes after the last call. At most two are loaded at a time.
-* Any other file is refused.
+* Any other file is refused, also one on another computer, such as `\\server\share`. If a rename would change a file outside the project, nothing is renamed.
 
 After a call, the language servers keep running for 10 minutes, also when no tab needs them. So the next check does not wait for them to load the project again.
 
@@ -65,6 +65,10 @@ A worktree that Feather loads this way needs its own language server, and for Ru
 
 Windows does not delete the folder of a worktree while Feather has it loaded. `git worktree remove` can then report an error and leave an empty folder behind. Feather lets go of it a moment later, and you can delete it.
 {% endhint %}
+
+## Private files
+
+Files that your setting `private_files` names, such as `.env`, are refused by the tools that run without a question.
 
 ## Files that are not saved
 
