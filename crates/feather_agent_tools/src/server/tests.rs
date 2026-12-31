@@ -374,7 +374,7 @@ async fn the_file_starts_the_relay_with_a_token_of_its_own(cx: &mut TestAppConte
             .map(|entry| entry.unwrap().path())
             .collect::<Vec<_>>()
     };
-    assert_eq!(names(socket_folder), [socket.clone()]);
+    assert_eq!(names(socket_folder), std::slice::from_ref(&socket));
     assert_eq!(names(folder), [first.config_path()]);
     let config: Value = serde_json::from_slice(&fs::read(first.config_path()).unwrap()).unwrap();
     assert_eq!(

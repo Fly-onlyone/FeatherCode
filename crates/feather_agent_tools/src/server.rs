@@ -293,12 +293,12 @@ fn is_old_folder(path: &Path, least_age: Duration) -> io::Result<bool> {
 }
 
 fn is_abandoned(socket: &Path) -> bool {
-    net::UnixStream::connect(socket).is_err_and(|error| {
-        matches!(
-            error.kind(),
-            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-        )
-    })
+    // When its folder is missing as well, Windows does not say on a connection that it is not there.
+    let is_missing =
+        fs::symlink_metadata(socket).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+    is_missing
+        || net::UnixStream::connect(socket)
+            .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused)
 }
 
 fn random_hex<const BYTES: usize>() -> Result<String> {
