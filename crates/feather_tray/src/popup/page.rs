@@ -1003,6 +1003,18 @@ impl TrayPopup {
             .into_any_element()
     }
 
+    /// The sessions in closed windows that somebody keeps running, which can be without an end.
+    pub(super) fn kept_sessions(&self) -> usize {
+        self.running_sessions
+            .iter()
+            .filter(|session| {
+                session.is_window_closed
+                    && matches!(&session.agent.state, BackgroundAgentState::CommandsLeft { kept, .. }
+                        if !kept.is_empty())
+            })
+            .count()
+    }
+
     fn render_waiting_for_agents(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
         let title = if count == 1 {
             "Waiting for 1 agent to finish".to_string()
@@ -1013,28 +1025,24 @@ impl TrayPopup {
             .closing
             .as_ref()
             .map_or("Update Now", |closing| closing.now_button);
-        render_message(
-            title,
-            vec![
-                "Feather closes when the work in its closed windows is done. You can also end \
-                 the agents now. Their conversations are saved first.",
-            ],
-            cx,
-        )
-        .child(
-            h_flex()
-                .gap_2()
-                .justify_end()
-                .child(Self::render_cancel_button("Cancel", cx))
-                .child(
-                    Button::new("end-agents", now_button)
-                        .style(ButtonStyle::Filled)
-                        .size(ButtonSize::Large)
-                        .tab_index(TAB_INDEX)
-                        .on_click(cx.listener(|this, _, window, cx| this.end_agents(window, cx))),
-                ),
-        )
-        .into_any_element()
+        let notes = notes_while_waiting(self.kept_sessions(), now_button);
+        render_message(title, notes, cx)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Self::render_cancel_button("Cancel", cx))
+                    .child(
+                        Button::new("end-agents", now_button)
+                            .style(ButtonStyle::Filled)
+                            .size(ButtonSize::Large)
+                            .tab_index(TAB_INDEX)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.end_agents(window, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_uninstall_question(cx: &mut Context<Self>) -> AnyElement {
@@ -1085,6 +1093,29 @@ impl TrayPopup {
             .tab_index(TAB_INDEX)
             .on_click(cx.listener(|this, _, window, cx| this.cancel_change(window, cx)))
     }
+}
+
+/// What a change that waits for the agents says. `kept` is how many of them are kept running.
+pub(super) fn notes_while_waiting(kept: usize, now_button: &str) -> Vec<String> {
+    if kept == 0 {
+        return vec![
+            "Feather closes when the work in its closed windows is done. You can also end the \
+             agents now. Their conversations are saved first."
+                .to_string(),
+        ];
+    }
+    let kept = if kept == 1 {
+        "1 session is kept running.".to_string()
+    } else {
+        format!("{kept} sessions are kept running.")
+    };
+    vec![
+        format!("{kept} Feather does not close by itself while a session is kept."),
+        format!(
+            "“{now_button}” ends all agents in closed windows, the kept ones too. Their \
+             conversations are saved first."
+        ),
+    ]
 }
 
 pub(super) fn state_in_words(state: &BackgroundAgentState) -> String {
@@ -1319,7 +1350,7 @@ fn render_note(text: SharedString, color: Color, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn render_message(title: String, notes: Vec<&'static str>, cx: &App) -> Div {
+fn render_message(title: String, notes: Vec<impl Into<SharedString>>, cx: &App) -> Div {
     card(cx)
         .flex_1()
         .justify_center()

@@ -7,7 +7,7 @@ use futures::{FutureExt as _, channel::mpsc::UnboundedSender, future::BoxFuture}
 use gpui::{Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 
 use super::{
-    page::{RowKey, state_in_words},
+    page::{RowKey, notes_while_waiting, state_in_words},
     *,
 };
 use crate::releases::KnownReleases;
@@ -766,6 +766,39 @@ fn an_update_waits_until_the_agents_finish(cx: &mut TestAppContext) {
         [prepared("0.1.0-pre.4", false, true)]
     );
     assert!(backend.state().requests.is_empty());
+}
+
+#[gpui::test]
+fn an_update_says_that_kept_sessions_hold_it_back(cx: &mut TestAppContext) {
+    let kept = |id| {
+        let text = "Kept running by you".to_string();
+        let state = BackgroundAgentState::CommandsLeft {
+            commands: Vec::new(),
+            jobs: vec![text.clone()],
+            kept: vec![text],
+        };
+        agent(id, state)
+    };
+    let backend = backend_with_hidden_agents();
+    backend.state().agents.push(kept(3));
+    // Its window closes with Feather, so nothing waits for it.
+    backend.state().open_agents = vec![kept(4)];
+    let (popup, cx) = open_popup(&backend, Page::Tools, cx);
+    ask_to_change(&popup, "0.1.0-pre.4", cx);
+    accept(&popup, cx);
+    assert_waits_for_agents(&popup, 3, cx);
+    popup.read_with(cx, |popup, _| assert_eq!(popup.kept_sessions(), 1));
+
+    assert_eq!(
+        notes_while_waiting(1, "Update Now"),
+        [
+            "1 session is kept running. Feather does not close by itself while a session is kept.",
+            "“Update Now” ends all agents in closed windows, the kept ones too. Their \
+             conversations are saved first.",
+        ]
+    );
+    assert!(notes_while_waiting(2, "Go Back Now")[0].starts_with("2 sessions are kept running."));
+    assert!(!notes_while_waiting(0, "Update Now")[0].contains("kept"));
 }
 
 #[gpui::test]
