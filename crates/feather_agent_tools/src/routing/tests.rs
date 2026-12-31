@@ -348,3 +348,64 @@ async fn an_untrusted_project_is_refused_until_the_user_trusts_it(cx: &mut TestA
         NOT_TRUSTED
     );
 }
+
+#[cfg(windows)]
+#[gpui::test]
+async fn a_path_on_the_network_is_refused_before_a_look_at_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let (_project, session) = fixture.rust_project(cx).await;
+    for path in [
+        r"\\other\share\main.rs",
+        "//other/share/main.rs",
+        r"/\other\share\main.rs",
+        r"\\?\UNC\other\share\main.rs",
+        r"\\.\pipe\name",
+        r"\\?\GLOBALROOT\Device\name",
+    ] {
+        // A look would say that the file does not exist.
+        let refusal = refusal(&session, path, cx).await;
+        assert!(
+            refusal.contains("on the network or on a device"),
+            "{refusal}"
+        );
+    }
+    let missing = refusal(&session, r"C:\project\missing.rs", cx).await;
+    assert!(missing.contains("does not exist"), "{missing}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_project_on_the_network_is_known_by_its_text() {
+    let root = Path::new(r"\\other\share\project");
+    for path in [
+        r"\\other\share\project\src\main.rs",
+        "//OTHER/share/project/main.rs",
+        r"\\other\share\project",
+    ] {
+        assert!(reads_as_below(Path::new(path), root), "{path}");
+    }
+    for path in [
+        r"\\third\share\project\main.rs",
+        r"\\other\share\project2\main.rs",
+        r"\\other\share\project\..\main.rs",
+    ] {
+        assert!(!reads_as_below(Path::new(path), root), "{path}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_of_git_leads_to_no_other_computer() {
+    let folder = Path::new(r"C:\project");
+    for text in [
+        r"\\other\share\.git",
+        "//other/share/.git",
+        r"\\.\pipe\name",
+    ] {
+        assert_eq!(path_in_git_file(folder, text), None, "{text}");
+    }
+    assert!(path_in_git_file(folder, "../repo/.git/worktrees/a\n").is_some());
+    let shared = Path::new(r"\\other\share\project");
+    assert!(path_in_git_file(shared, r"\\other\share\repo\.git").is_some());
+    assert!(path_in_git_file(shared, r"\\third\share\repo\.git").is_none());
+}

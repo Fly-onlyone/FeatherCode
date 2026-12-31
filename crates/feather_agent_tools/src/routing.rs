@@ -18,7 +18,7 @@ use project::{
     Project, ProjectPath, WorktreeId, is_submodule_git_dir, trusted_worktrees::TrustedWorktrees,
 };
 use std::{
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
     rc::Rc,
 };
 use util::{
@@ -96,6 +96,15 @@ pub(crate) async fn place_of(
         "{path} is not an absolute path. After a move to a Git worktree, a relative path could mean \
          a file of the main checkout. Give the whole path."
     );
+    let is_in_project = project.read_with(cx, |project, cx| {
+        project
+            .visible_worktrees(cx)
+            .any(|worktree| reads_as_below(Path::new(path), &worktree.read(cx).abs_path()))
+    });
+    ensure!(
+        is_in_project || is_on_a_drive(Path::new(path)),
+        "{path} is on the network or on a device, and outside this session's project."
+    );
     let abs_path = canonical(fs, Path::new(path))
         .await
         .map_err(|_| anyhow!("{path} does not exist."))?;
@@ -142,6 +151,43 @@ pub(crate) async fn place_of(
     let roots = roots_of(&loaded, fs, cx).await;
     let root = nearest_root(&roots, &abs_path).ok_or_else(outside)?;
     place_in(session, loaded, root, abs_path, Some(Rc::new(in_use)))
+}
+
+/// Windows sends the name and a proof of the password of the user to any computer that a network
+/// path names, already when a program only looks whether the file is there.
+fn is_on_a_drive(path: &Path) -> bool {
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => {
+            matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        }
+        _ => true,
+    }
+}
+
+/// Compares only the texts, and touches no file.
+fn reads_as_below(path: &Path, folder: &Path) -> bool {
+    let words = |path: &Path| {
+        SanitizedPath::new(path)
+            .as_path()
+            .components()
+            .map(|component| {
+                component
+                    .as_os_str()
+                    .to_string_lossy()
+                    .replace('/', "\\")
+                    .to_lowercase()
+            })
+            .collect::<Vec<_>>()
+    };
+    let path = words(path);
+    !path.iter().any(|word| word == "..") && path.starts_with(&words(folder))
+}
+
+/// A path that a file of Git names. Anyone can write such a file, so it must not lead to another
+/// computer.
+fn path_in_git_file(folder: &Path, text: &str) -> Option<PathBuf> {
+    let path = folder.join(text.trim());
+    (is_on_a_drive(&path) || path.components().next() == folder.components().next()).then_some(path)
 }
 
 fn place_in(
@@ -276,7 +322,9 @@ async fn git_folder_of_file(fs: &dyn Fs, folder: &Path, dot_git: &Path) -> Optio
     let Some(git_folder) = content.trim().strip_prefix("gitdir:") else {
         return Some(GitFolder::Missing);
     };
-    let git_folder = folder.join(git_folder.trim());
+    let Some(git_folder) = path_in_git_file(folder, git_folder) else {
+        return Some(GitFolder::Missing);
+    };
     if is_submodule_git_dir(&git_folder) {
         return None;
     }
@@ -322,11 +370,11 @@ async fn repository_of(fs: &dyn Fs, working_copy: &WorkingCopy) -> Option<PathBu
         GitFolder::Missing => return None,
     };
     let repository = fs.load(&git_folder.join("commondir")).await.ok()?;
-    let repository = canonical(fs, &git_folder.join(repository.trim()))
+    let repository = canonical(fs, &path_in_git_file(git_folder, &repository)?)
         .await
         .ok()?;
     let working_copy_file = fs.load(&git_folder.join("gitdir")).await.ok()?;
-    let working_copy_file = canonical(fs, &git_folder.join(working_copy_file.trim()))
+    let working_copy_file = canonical(fs, &path_in_git_file(git_folder, &working_copy_file)?)
         .await
         .ok()?;
     let is_real = working_copy_file == working_copy.root.join(".git")
