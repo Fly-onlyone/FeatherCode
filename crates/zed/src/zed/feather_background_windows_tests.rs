@@ -1394,6 +1394,7 @@ async fn test_the_switch_going_off_leaves_the_setting_about_unknown_jobs(cx: &mu
     assert!(toast("1 agent is kept running.", cx).is_some());
     set_kept(conversation, false, cx);
     wait(Duration::from_secs(3600), cx);
+    assert!(project.is_open(cx));
     assert!(project.has_terminal(terminal_id, cx));
 }
 
