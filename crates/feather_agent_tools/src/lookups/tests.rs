@@ -249,3 +249,74 @@ async fn run_configurations_come_without_the_values_of_variables(cx: &mut TestAp
     );
     assert_eq!(configuration["environment_variables"], json!(["API_KEY"]));
 }
+
+#[gpui::test]
+async fn the_text_of_a_file_is_not_told(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = fixture.rust_server(symbol_server("other"));
+    let (_project, session) = fixture.rust_project(cx).await;
+    let secret = path!("/project/.env");
+    fixture
+        .fs
+        .insert_file(secret, b"KEY=hidden\n".to_vec())
+        .await;
+    let ask = |file: &'static str, cx: &mut TestAppContext| {
+        let session = session.clone();
+        call(
+            async move |cx| symbol_info(&session, file, 1, "x", None, cx).await,
+            cx,
+        )
+    };
+    let task = ask(secret, cx);
+    let error = format!("{:#}", finish(task, cx).await.unwrap_err());
+    assert!(error.contains("`private_files`"), "{error}");
+    assert!(!error.contains("hidden"), "{error}");
+    let task = ask(path!("/project/notes.txt"), cx);
+    let error = format!("{:#}", finish(task, cx).await.unwrap_err());
+    assert!(error.contains("`x` is not in line 1"), "{error}");
+    assert!(!error.contains("a note"), "{error}");
+
+    let session = session.clone();
+    let task = call(
+        async move |cx| search_symbol(&session, "oth", secret, 50, cx).await,
+        cx,
+    );
+    let error = format!("{:#}", finish(task, cx).await.unwrap_err());
+    assert!(error.contains("`private_files`"), "{error}");
+}
+
+/// A definition can lie in a private file, although the question was about another one.
+#[gpui::test]
+async fn a_definition_in_a_private_file_comes_without_its_text(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let secret = path!("/project/.env.rs");
+    let _servers = fixture.rust_server(FakeLspAdapter {
+        capabilities: lsp::ServerCapabilities {
+            definition_provider: Some(lsp::OneOf::Left(true)),
+            ..capabilities()
+        },
+        initializer: Some(Box::new(move |server| {
+            server.set_request_handler::<lsp::request::GotoDefinition, _, _>(move |_, _| {
+                future::ready(Ok(Some(lsp::GotoDefinitionResponse::Scalar(
+                    lsp::Location::new(uri(secret), lsp::Range::default()),
+                ))))
+            });
+        })),
+        ..Default::default()
+    });
+    let (_project, session) = fixture.rust_project(cx).await;
+    fixture
+        .fs
+        .insert_file(secret, b"KEY=hidden\n".to_vec())
+        .await;
+    cx.run_until_parked();
+    let task = call(
+        async move |cx| symbol_info(&session, MAIN, 2, "one", None, cx).await,
+        cx,
+    );
+    let answer = finish(task, cx).await.unwrap();
+    assert_eq!(
+        answer["definitions"],
+        json!([{ "path": secret, "line": 1, "column": 1 }])
+    );
+}

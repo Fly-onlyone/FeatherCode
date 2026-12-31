@@ -435,7 +435,8 @@ pub(crate) fn find_symbol(
         .map(|&offset| (offset, column_of(&text, offset)))
         .collect::<Vec<_>>();
     let found = match (columns.as_slice(), column) {
-        ([], _) => bail!("`{symbol}` is not in line {line}: `{}`", shorten(&text)),
+        // Without the text of the line, or an agent could read any file with wrong names.
+        ([], _) => bail!("`{symbol}` is not in line {line}. Read the file again."),
         ([(offset, _)], None) => *offset,
         (_, None) => bail!(
             "`{symbol}` is {} times in line {line}. Say which one with `column`: {}.",

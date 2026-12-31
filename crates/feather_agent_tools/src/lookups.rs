@@ -54,6 +54,7 @@ pub(crate) async fn search_symbol(
         "`query` is empty. Give a name or a part of it."
     );
     let place = place_of(session, file, cx).await?;
+    cx.update(|cx| place.ensure_not_private(cx))?;
     let file = OpenFile::open(place, cx).await?;
     let servers = servers_that_can(
         &file,
@@ -180,7 +181,9 @@ struct Definition {
     path: String,
     line: u32,
     column: u32,
-    code: String,
+    /// Missing for a private file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
 }
 
 pub(crate) async fn symbol_info(
@@ -192,6 +195,7 @@ pub(crate) async fn symbol_info(
     cx: &mut AsyncApp,
 ) -> Result<serde_json::Value> {
     let place = place_of(session, file, cx).await?;
+    cx.update(|cx| place.ensure_not_private(cx))?;
     let file = OpenFile::open(place, cx).await?;
     // A wrong line is said at once, not after the server has started.
     find_symbol(&file.snapshot(cx), line, symbol, column)?;
@@ -261,7 +265,10 @@ fn definition(link: LocationLink, cx: &AsyncApp) -> Definition {
             path: path_of(buffer, cx),
             line,
             column,
-            code: shorten(&line_text(&snapshot, start.row)),
+            code: buffer
+                .file()
+                .is_none_or(|file| !file.is_private())
+                .then(|| shorten(&line_text(&snapshot, start.row))),
         }
     })
 }

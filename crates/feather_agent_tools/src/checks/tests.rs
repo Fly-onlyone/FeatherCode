@@ -1543,3 +1543,16 @@ async fn a_file_of_another_language_does_not_stop_the_servers(cx: &mut TestAppCo
         assert_no_server_starts(servers);
     }
 }
+
+#[gpui::test]
+async fn a_private_file_is_not_checked(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = answering_server(&fixture, None, Vec::new());
+    let (_project, session) = fixture.rust_project(cx).await;
+    let secret = path!("/project/.env.rs");
+    fixture.fs.insert_file(secret, b"KEY=1".to_vec()).await;
+    let checked = check_one(&session, secret, 30, cx).await;
+    assert_eq!(checked.status, CheckStatus::Failed);
+    assert_eq!(checked.problems, None);
+    assert!(note(&checked).contains("`private_files`"), "{checked:?}");
+}

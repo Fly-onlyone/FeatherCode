@@ -15,8 +15,10 @@ use anyhow::{Context as _, Result, anyhow, ensure};
 use fs::Fs;
 use gpui::{App, AsyncApp, Entity, EntityId};
 use project::{
-    Project, ProjectPath, WorktreeId, is_submodule_git_dir, trusted_worktrees::TrustedWorktrees,
+    Project, ProjectPath, WorktreeId, WorktreeSettings, is_submodule_git_dir,
+    trusted_worktrees::TrustedWorktrees,
 };
+use settings::{Settings as _, SettingsLocation};
 use std::{
     path::{Component, Path, PathBuf, Prefix},
     rc::Rc,
@@ -44,6 +46,23 @@ pub(crate) struct Place {
 }
 
 impl Place {
+    /// For the tools that an agent may call without a question to its user.
+    pub fn ensure_not_private(&self, cx: &App) -> Result<()> {
+        let location = SettingsLocation {
+            worktree_id: self.path.worktree_id,
+            path: &self.path.path,
+        };
+        let is_private = [None, Some(location)]
+            .into_iter()
+            .any(|location| WorktreeSettings::get(location, cx).is_path_private(&self.path.path));
+        ensure!(
+            !is_private,
+            "{} matches the setting `private_files` of the user, so this tool does not read it.",
+            self.abs_path.display()
+        );
+        Ok(())
+    }
+
     /// Whether Feather has loaded the project only for the tools, so that no window shows it.
     pub fn is_loaded_for_tools(&self) -> bool {
         self.in_use.is_some()

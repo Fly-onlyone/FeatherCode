@@ -460,13 +460,14 @@ async fn a_rename_says_why_it_was_not_made(cx: &mut TestAppContext) {
     let before = fixture.disk_text(MAIN);
     for (line, symbol, reason) in [
         (1, "main", "refuses to rename `main` in line 1"),
-        (1, "mai", "`mai` is not in line 1: `fn main() {`"),
+        (1, "mai", "`mai` is not in line 1. "),
         (2, "main", "`main` is not in line 2"),
         (9, "main", "There is no line 9"),
     ] {
         let task = start_rename(&session, line, symbol, cx);
         let error = format!("{:#}", finish(task, cx).await.unwrap_err());
         assert!(error.contains(reason), "{error}");
+        assert!(!error.contains("fn main"), "{error}");
     }
     assert_eq!(fixture.disk_text(MAIN), before);
 }

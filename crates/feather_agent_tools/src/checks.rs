@@ -386,6 +386,7 @@ impl Check {
     async fn start(session: &ToolSession, file: &str, cx: &mut AsyncApp) -> Result<Started> {
         let begin = cx.background_executor().now();
         let place = routing::place_of(session, file, cx).await?;
+        cx.update(|cx| place.ensure_not_private(cx))?;
         let servers =
             match cx.update(|cx| hosted_projects::use_language_servers(&place.project, cx)) {
                 Ok(servers) => servers,
