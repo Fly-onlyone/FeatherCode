@@ -53,4 +53,7 @@ language_model = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+# The other test features turn on `remote/test-support`, with which the title bar of the shell
+# compiles only when it has its own.
+title_bar = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
