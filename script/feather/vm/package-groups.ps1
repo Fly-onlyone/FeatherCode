@@ -9087,6 +9087,10 @@ function Test-KeptSession {
     $names2 = Get-TrayWindowNames "$Prefix-tray-before-stop" "Stop $($Session.Name)*"
     $stopped = Invoke-NamedControl "Stop $($Session.Name)*" -ProcessName "feathercode-tray" -TimeoutSec 8
     $gone = Wait-ProcessesGone $processes 60
+    # The tray reads the sessions every 2 s.
+    $dropped = Wait-Step "the tray no longer lists the session" 15 {
+        (Get-TrayPopupWindow) -and -not (Invoke-NamedControl "Stop $($Session.Name)*" -ProcessName "feathercode-tray" -NoClick -TimeoutSec 1)
+    }
     Add-Picture "$Prefix-stopped"
     @(
         (New-Check "no window after Alt+F4" $closed "a window stayed"),
@@ -9094,7 +9098,8 @@ function Test-KeptSession {
         (New-Check "the tray shows $TrayText" ($shown.Count -ge 1) ($names -join " | ")),
         (New-Check "the session takes a message and its code tool answers" ($answer.Answered -and -not $answer.Refused) $answer.Text),
         (New-Check "Stop in the tray" $stopped ($names2 -join " | ")),
-        (New-Check "everything ended after Stop" ($gone.Left.Count -eq 0) ($gone.Left -join " ; "))
+        (New-Check "everything ended after Stop" ($gone.Left.Count -eq 0) ($gone.Left -join " ; ")),
+        (New-Check "the tray no longer lists it" $dropped "it still does, or its window closed")
     )
 }
 
@@ -9106,6 +9111,10 @@ function Invoke-AgentToolsGroup {
     $eight = "get_file_problems get_run_configurations get_symbol_info keep_session_running reformat_file release_session rename_refactoring search_symbol"
     $script:t56 = $null
     $script:t56Evidence = [System.Collections.Generic.List[string]]::new()
+    $expected = $app.ExpectedErrors
+    # The editor logs this when a worktree appears inside a project, as after EnterWorktree, before
+    # its scan has listed the folder. The tools answer from that worktree all the same (T56.3).
+    $app.ExpectedErrors += 'working directory `\.claude\\worktrees\\entered` not indexed'
     Start-PackageGroup -Minutes 34
 
     Invoke-Step -Id "T56.0" -Title "A project, the made-up claude with the server it is given, and the tray" -Expect "Feather gives the terminal a server, and it answers" -LimitSec 240 -Setup {
@@ -9341,7 +9350,9 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
         Set-Checks $checks -Look "a notification; the tray's window with the time and the reason" -Output ($script:t56Evidence -join "`n")
     }
 
-    Invoke-Step -Id "T56.8" -Title "Not kept: the session ends after the quiet minute as before" -Expect "everything but the tray is gone, not before a minute" -LimitSec 300 {
+    # Only a session that still has work keeps its window alive, so an idle one that nobody keeps
+    # ends at once, without the quiet minute that follows work.
+    Invoke-Step -Id "T56.8" -Title "Not kept: an idle session ends with the window, as before" -Expect "everything but the tray is gone soon after the window" -LimitSec 200 {
         $script:t56Evidence.Clear()
         $own = Start-ToolProject "not kept"
         $script:stepProject = ""
@@ -9350,16 +9361,15 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
         $processes = @(Get-AppProcesses)
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
         $closed = Close-AgentWindow
-        Add-ToastPicture "not-kept-toast"
-        $gone = Wait-ProcessesGone $processes 150
+        $gone = Wait-ProcessesGone $processes 40
         $seconds = [int]$clock.Elapsed.TotalSeconds
+        Add-Picture "not-kept-closed"
         $alive = @(Get-ClaudeProcesses | Where-Object { $_.Id -eq $session.Agent }).Count
         $folders = @(Get-ToolFolders)
         $script:openProject = ""
         Set-Checks @(
             (New-Check "no window after Alt+F4" $closed "a window stayed"),
-            (New-Check "everything ended" ($gone.Left.Count -eq 0 -and $alive -eq 0) ($gone.Left -join " ; ")),
-            (New-Check "not before the quiet minute" ($seconds -ge 55) "after $seconds s"),
+            (New-Check "everything ended without a quiet minute" ($gone.Left.Count -eq 0 -and $alive -eq 0 -and $seconds -lt 55) "after $seconds s: $($gone.Left -join ' ; ')"),
             (New-Check "the tray stays" (Test-GuestProcess "feathercode-tray") "gone")) -Output (($script:t56Evidence -join "`n") + "`nfolders of the code tools afterwards: $($folders -join ', ')")
     }
 
@@ -9431,6 +9441,7 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
     $script:guestExtraPath = ""
     $log = Get-GuestText $script:claudeLog
     if ($log) { Set-Content (Join-Path $logs "claude-agent-tools.log") $log -NoNewline }
+    $app.ExpectedErrors = $expected
     $numbers = @(Get-ClaudeProcesses | ForEach-Object { $_.Id }) -join ","
     if ($numbers) { [void](Invoke-GuestCode -Code "Stop-Process -Id $numbers -Force -ErrorAction SilentlyContinue" -InProcess) }
     [void](Invoke-GuestCode -Code "Get-Process feathercode-tray -ErrorAction SilentlyContinue | Stop-Process -Force; Remove-Item '$keymap' -Force -ErrorAction SilentlyContinue" -InProcess)

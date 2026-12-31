@@ -409,7 +409,8 @@ function Test-RealClosing {
     Show-GuestWindow -ProcessName $app.Process | Out-Null
     $closed = Close-AgentWindow
     Add-ToastPicture "$name-toast"
-    Hold-For 100 -Reason "past the quiet minute after which a session that nobody keeps ends"
+    # An idle session that nobody keeps ends with the window; a kept one must outlive the quiet minute.
+    Hold-For 100 -Reason "past the quiet minute that follows a session's work"
     $runs = Test-RealRuns $name
     $checks = @(New-Check "no window after Alt+F4" $closed "a window stayed")
     if ($Keep -ne "none") {
@@ -434,6 +435,11 @@ function Test-RealClosing {
         $checks += New-Check "Stop in the tray" $stopped ($names -join " | ")
         $gone = Wait-ProcessesGone $processes 60
         $checks += New-Check "everything ended after Stop" ($gone.Left.Count -eq 0) ($gone.Left -join " ; ")
+        # The tray reads the sessions every 2 s.
+        $dropped = Wait-Step "the tray no longer lists the session" 15 {
+            (Get-TrayPopupWindow) -and -not (Invoke-NamedControl "Stop $name*" -ProcessName "feathercode-tray" -NoClick -TimeoutSec 1)
+        }
+        $checks += New-Check "the tray no longer lists it" $dropped "it still does, or its window closed"
         Add-Picture "$name-stopped"
         # Closes the tray's window.
         Send-Keys "esc"
@@ -658,7 +664,7 @@ function Invoke-Check {
 
     if ($Part -contains "closing") {
         # The kept one by the user comes last: its switch is saved with its session.
-        Invoke-RealStep -Id "R4" -Title "Closing, not kept" -Expect "the session ends after the quiet minute, and a message reaches nothing" { Test-RealClosing -Keep "none" -Number $number }
+        Invoke-RealStep -Id "R4" -Title "Closing, not kept" -Expect "the idle session ends with the window, and a message reaches nothing" { Test-RealClosing -Keep "none" -Number $number }
         Invoke-RealStep -Id "R5" -Title "Closing, kept by Claude" -Expect "a message from another session starts a turn whose code tool works; Stop ends it" { Test-RealClosing -Keep "claude" -Number $number }
         Invoke-RealStep -Id "R6" -Title "Closing, kept by the user" -Expect "the same with Keep Running When Closed" { Test-RealClosing -Keep "user" -Number $number }
     }
