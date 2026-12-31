@@ -8116,7 +8116,8 @@ async fn test_lsp_server_document_matches_buffer_line_endings(cx: &mut gpui::Tes
                                             let end = offset_of(&document, range.end);
                                             document.replace_range(start..end, &change.text);
                                         }
-                                        None => *document = change.text,
+                                        // Feather: vtsls ends itself after a change without a range.
+                                        None => panic!("a change without a range"),
                                     }
                                 }
                             }

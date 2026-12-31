@@ -10331,7 +10331,15 @@ impl LspStore {
 
             let build_change = || {
                 if line_ending_changed {
-                    build_full_change()
+                    // Feather: vtsls ends itself after a change without a range.
+                    vec![lsp::TextDocumentContentChangeEvent {
+                        range: Some(lsp::Range::new(
+                            lsp::Position::new(0, 0),
+                            point_to_lsp(previous_snapshot.snapshot.max_point_utf16()),
+                        )),
+                        range_length: None,
+                        text: next_snapshot.text_with_line_endings(),
+                    }]
                 } else {
                     build_incremental_change()
                 }

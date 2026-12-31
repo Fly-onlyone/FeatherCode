@@ -11,7 +11,7 @@ use std::{
 use anyhow::Result;
 use collections::{HashMap, HashSet};
 use gpui::{App, AsyncApp, Context, Entity, WeakEntity};
-use language::{BinaryStatus, Buffer, LocalFile as _, ServerHealth};
+use language::{BinaryStatus, Buffer, LocalFile as _, ServerHealth, point_to_lsp};
 use lsp::{LanguageServerId, LanguageServerName};
 use serde::{Deserialize, Serialize};
 use text::BufferId;
@@ -460,6 +460,9 @@ impl LspStore {
     /// something about a text only after a change, and some do nothing when the new text is the
     /// same. So this makes a change and takes it back. That of C does not look at a change that
     /// another one follows, but has a way to ask for a new look.
+    ///
+    /// The changes have a range when the server takes parts of a text, as those of the editor.
+    /// vtsls computes the range that is missing from the wrong text, and ends itself.
     pub fn send_text_again(
         &mut self,
         buffer_handle: &Entity<Buffer>,
@@ -469,7 +472,6 @@ impl LspStore {
         let buffer = buffer_handle.read(cx);
         let abs_path = File::from_dyn(buffer.file())?.abs_path(cx);
         let uri = file_path_to_lsp_url(&abs_path).log_err()?;
-        let snapshot = buffer.text_snapshot();
         let buffer_id = buffer.remote_id();
         let local = self.as_local_mut()?;
         let Some(LanguageServerState::Running {
@@ -479,22 +481,33 @@ impl LspStore {
             return None;
         };
         let server = server.clone();
-        match text_document_sync_kind_for_buffer(local, buffer, adapter, &server, cx) {
-            Some(lsp::TextDocumentSyncKind::FULL | lsp::TextDocumentSyncKind::INCREMENTAL) => {}
-            _ => return None,
-        }
+        let takes_parts =
+            match text_document_sync_kind_for_buffer(local, buffer, adapter, &server, cx) {
+                Some(lsp::TextDocumentSyncKind::INCREMENTAL) => true,
+                Some(lsp::TextDocumentSyncKind::FULL) => false,
+                _ => return None,
+            };
         let sent = local
             .buffer_snapshots
             .get_mut(&buffer_id)?
             .get_mut(&server_id)?;
+        let snapshot = sent.last()?.snapshot.clone();
         let text = snapshot.text_with_line_endings();
+        let line_break = snapshot.line_ending().as_str();
+        let start = lsp::Position::new(0, 0);
+        let end = point_to_lsp(snapshot.max_point_utf16());
+        let end_with_break = lsp::Position::new(end.line + 1, 0);
         let has_rebuild = adapter.name == CLANGD_SERVER_NAME;
-        let texts = if has_rebuild {
-            vec![text]
-        } else {
-            vec![format!("{text}\n"), text]
+        let changes = match (has_rebuild, takes_parts) {
+            (true, true) => vec![(Some((start, end)), text)],
+            (true, false) => vec![(None, text)],
+            (false, true) => vec![
+                (Some((end, end)), line_break.to_string()),
+                (Some((end, end_with_break)), String::new()),
+            ],
+            (false, false) => vec![(None, format!("{text}{line_break}")), (None, text)],
         };
-        for text in texts {
+        for (range, text) in changes {
             let version = sent.last()?.version + 1;
             sent.push(LspBufferSnapshot {
                 version,
@@ -503,7 +516,7 @@ impl LspStore {
             let change = lsp::DidChangeTextDocumentParams {
                 text_document: lsp::VersionedTextDocumentIdentifier::new(uri.clone(), version),
                 content_changes: vec![lsp::TextDocumentContentChangeEvent {
-                    range: None,
+                    range: range.map(|(start, end)| lsp::Range::new(start, end)),
                     range_length: None,
                     text,
                 }],
