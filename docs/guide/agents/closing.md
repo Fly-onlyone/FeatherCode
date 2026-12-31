@@ -49,7 +49,8 @@ Claude Code in a terminal can also keep its own session, with the [code tools](c
 * when you press **Stop**,
 * after `/clear` or another conversation in that terminal,
 * when Claude Code ends or the terminal closes,
-* when Feather restarts, because it is not saved.
+* when Feather restarts, because it is not saved,
+* when you turn off the [code tools](code-tools.md#turn-them-off).
 
 Your switch and Claude's request are separate. Neither changes the other.
 
