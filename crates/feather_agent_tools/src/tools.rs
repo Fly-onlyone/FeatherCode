@@ -41,12 +41,14 @@ pub(crate) fn add_tools(server: &mut McpServer, session: &ToolSession) {
 ///
 /// Each file has a `status`. `checked` means that every language server of the file has confirmed
 /// this text, for Rust also with `cargo check`. Only then does an empty `problems` list mean that
-/// the file is fine. `incomplete`: some server did not confirm in time; `problems` holds what is
-/// known, and `note` says what is missing. `not_ready`: the server starts, loads the project or
-/// failed; try again later. `no_language_server`: nothing in the editor checks this language; use
-/// the tools of the project. `failed`: see `note`.
+/// the file is fine. `incomplete`: something is missing, and `note` says what: a server did not
+/// confirm in time, cargo stopped at errors in other files (repair those first, then check
+/// again), or no module includes the file. `problems` holds what is known. `not_ready`: the server
+/// starts, loads the project or failed; try again later. `no_language_server`: nothing in the
+/// editor checks this language; use the tools of the project. `failed`: see `note`.
 ///
-/// Edits from outside the editor are seen. Lines and columns start at 1.
+/// Always read `note`, also of a file that is `checked`. Edits from outside the editor are seen.
+/// Lines and columns start at 1.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct GetFileProblemsInput {
     /// Absolute paths of the files. Give all files of a task at once, because they share the wait.
@@ -70,7 +72,7 @@ fn default_wait_seconds() -> u64 {
 /// project, and saves them. Use it on files that you wrote, before you commit.
 ///
 /// Each file has a `status`: `formatted`, `unchanged`, `no_formatter`, `unsaved_changes` (the user
-/// has edits in the editor, so nothing was done) or `failed` with the reason in `note`.
+/// has edits in the editor, so nothing was saved) or `failed` with the reason in `note`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct ReformatFileInput {
     /// Absolute paths of the files.
@@ -82,8 +84,9 @@ pub(crate) struct ReformatFileInput {
 /// changed files. Use it instead of find and replace, which also hits other things with the same
 /// name.
 ///
-/// The answer names each changed file. Read them again before you edit them. Comments, text and
-/// other languages can still hold the old name.
+/// The answer names each changed file, and says which ones are not saved because the user has edits
+/// in them. Read the files again before you edit them. Comments, text and other languages can still
+/// hold the old name.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct RenameRefactoringInput {
     /// Absolute path of a file that holds the symbol: its definition or a use.

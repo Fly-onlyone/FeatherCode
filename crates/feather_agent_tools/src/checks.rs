@@ -10,22 +10,23 @@ mod tests;
 use crate::{
     ToolSession, hosted_projects,
     open_files::{
-        OpenFile, POLL_INTERVAL, is_language_loading, is_request_of_the_editor, is_unsaved,
-        open_text, pending_work, position,
+        OpenFile, POLL_INTERVAL, bring_up_to_date, is_language_loading, is_request_of_the_editor,
+        is_unsaved, open_text, pending_work, position,
     },
     routing,
 };
 use anyhow::Result;
 use collections::{HashMap, HashSet};
 use futures::{FutureExt as _, future::join_all, pin_mut, select_biased};
-use gpui::{App, AsyncApp, Entity, Subscription, Task};
-use language::{DiagnosticSeverity, LanguageServerId, LocalFile as _, Point, ServerHealth};
+use gpui::{App, AppContext as _, AsyncApp, Entity, Subscription, Task};
+use language::{Buffer, DiagnosticSeverity, LanguageServerId, LocalFile as _, Point, ServerHealth};
 use project::{
     File, LspStore, LspStoreEvent, ProgressToken,
     lsp_store::{FileServerState, Publish},
     project_settings::ProjectSettings,
 };
 use serde::Serialize;
+use serde_json::{Value, json};
 use settings::Settings as _;
 use std::{
     cell::RefCell,
@@ -37,18 +38,26 @@ use std::{
 /// How long a server has to be idle before it is asked. rust-analyzer begins to load a project
 /// only after it says that it runs, and until then it knows no problems.
 const QUIET_BEFORE_QUESTION: Duration = Duration::from_secs(1);
-/// How long after a confirmation nothing more may come. TypeScript's server sends the problems of
-/// a file in several steps, and `cargo check` ends at once when a newer one replaces it.
+/// How long after a confirmation nothing more may come. `cargo check` ends at once when a newer one
+/// replaces it.
 const QUIET_AFTER_ANSWER: Duration = Duration::from_secs(1);
-/// The same for a server that does not say which text it means.
-const QUIET_AFTER_VAGUE_ANSWER: Duration = Duration::from_secs(2);
+/// The same for a server that does not say which text it means. It may send the problems of a file
+/// in several steps, and does not say which one is the last.
+const QUIET_AFTER_VAGUE_ANSWER: Duration = Duration::from_secs(5);
 /// A server that forgets a file, because the last call has ended, may send an empty list of
 /// problems for it. This is how long that can take.
 const QUIET_AFTER_CLOSE: Duration = Duration::from_millis(500);
 const PAUSE_BEFORE_NEXT_QUESTION: Duration = Duration::from_millis(500);
-/// How often a server is asked again because it began to work after the question. Some work
-/// because of the question.
-const MAX_QUESTIONS: usize = 3;
+/// Some servers show the answer to a question as work. That work ends with the answer.
+const WORK_FOR_ANSWER: Duration = Duration::from_millis(500);
+
+/// These pass a question on to the server of TypeScript itself.
+const TYPESCRIPT_SERVERS: [&str; 2] = ["vtsls", "typescript-language-server"];
+/// It answers before it has read the projects, and then knows only the syntax.
+const CSHARP_SERVER: &str = "roslyn";
+/// rust-analyzer marks a file with this that no module includes, and says nothing else about it.
+const UNLINKED_FILE: &str = "unlinked-file";
+const MAX_NAMED_FILES: usize = 3;
 
 pub(crate) struct CheckOptions {
     pub errors_only: bool,
@@ -168,7 +177,11 @@ async fn check_file(
             check.finish(file, progress, now >= deadline, options, cx)
         });
         if let Some(checked) = finished {
-            return Ok(checked);
+            if checked.status != CheckStatus::Checked || check.is_about_the_present_text(cx).await?
+            {
+                return Ok(checked);
+            }
+            continue;
         }
         let time_left = deadline.saturating_duration_since(now);
         cx.background_executor()
@@ -208,42 +221,54 @@ struct Question {
 struct Asked {
     /// The moment in the log.
     moment: usize,
-    pull: Option<Pull>,
+    /// `None` for a server that only speaks on its own.
+    answer: Option<PendingAnswer>,
     publishes_before: usize,
-    /// The last publish that was seen, and since when.
-    last_publish: Option<(usize, Instant)>,
 }
 
-struct Pull {
-    answer: Rc<RefCell<PullAnswer>>,
+struct PendingAnswer {
+    answer: Rc<RefCell<Answer>>,
     _task: Task<()>,
 }
 
-enum PullAnswer {
+enum Answer {
     Pending,
-    Confirmed,
-    Nothing { at: Instant, reason: String },
+    Confirmed {
+        at: Instant,
+        /// What the editor must have got, when the problems come another way than the answer.
+        expected: Option<HashSet<ProblemKey>>,
+    },
+    Nothing {
+        at: Instant,
+        reason: String,
+    },
 }
+
+/// The line, which starts at 1, and the code.
+type ProblemKey = (u32, String);
 
 /// What a server says about the text by itself, without a check of the saved file.
 enum OwnProblems {
-    Confirmed,
+    /// Whether the server says which text it means.
+    Confirmed {
+        is_vague: bool,
+    },
     Missing(String),
-    /// It answered, but began to load something after the question.
+    /// It answered, but worked on something else at the same time or afterwards.
     Outdated,
-    PullAgain(String),
+    AskAgain(String),
 }
 
 enum Confirmation {
-    /// With what the server says is wrong with itself.
-    Confirmed(Option<String>),
+    /// With what the agent should know nevertheless.
+    Confirmed(Vec<String>),
     Missing {
         reason: String,
         is_final: bool,
     },
     NotReady(String),
     Ask,
-    PullAgain(String),
+    AskAgain(String),
 }
 
 impl Confirmation {
@@ -361,7 +386,7 @@ impl Check {
             warnings: Vec::new(),
         };
         let mut to_ask = Vec::new();
-        let mut to_pull_again = Vec::new();
+        let mut to_ask_again = Vec::new();
         for server in servers {
             let name = server.name.to_string();
             let not_ready = |reason: String, is_final: bool| Missing {
@@ -380,11 +405,9 @@ impl Check {
                 FileServerState::Stopped => Some(not_ready("was stopped".to_string(), true)),
                 FileServerState::Failed(error) => Some(not_ready(format!("failed: {error}"), true)),
                 FileServerState::Starting(activity) => Some(not_ready(activity.to_string(), false)),
-                FileServerState::Running(id) => match self.confirm(id, now, cx) {
-                    Confirmation::Confirmed(warning) => {
-                        progress
-                            .warnings
-                            .extend(warning.map(|warning| format!("{name} warns: {warning}")));
+                FileServerState::Running(id) => match self.confirm(id, &name, now, cx) {
+                    Confirmation::Confirmed(warnings) => {
+                        progress.warnings.extend(warnings);
                         None
                     }
                     Confirmation::Missing { reason, is_final } => {
@@ -392,11 +415,11 @@ impl Check {
                     }
                     Confirmation::NotReady(reason) => Some(not_ready(reason, false)),
                     Confirmation::Ask => {
-                        to_ask.push(id);
+                        to_ask.push((id, name.clone()));
                         Some(not_confirmed("has not answered yet".to_string(), false))
                     }
-                    Confirmation::PullAgain(reason) => {
-                        to_pull_again.push(id);
+                    Confirmation::AskAgain(reason) => {
+                        to_ask_again.push((id, name.clone()));
                         Some(not_confirmed(reason, false))
                     }
                 },
@@ -409,13 +432,28 @@ impl Check {
         if !to_ask.is_empty() {
             self.ask(to_ask, cx);
         }
-        for id in to_pull_again {
-            self.pull(id, cx);
+        for (id, name) in to_ask_again {
+            self.ask_for_answer(id, &name, cx);
         }
         progress
     }
 
-    fn confirm(&mut self, id: LanguageServerId, now: Instant, cx: &App) -> Confirmation {
+    /// Takes in what was changed on the disk during the check. `false` when that is another text.
+    async fn is_about_the_present_text(&self, cx: &mut AsyncApp) -> Result<bool> {
+        bring_up_to_date(&self.file.place.project, &self.file.buffer, cx).await?;
+        Ok(self
+            .file
+            .buffer
+            .read_with(cx, |buffer, _| buffer.version() == self.text))
+    }
+
+    fn confirm(
+        &mut self,
+        id: LanguageServerId,
+        name: &str,
+        now: Instant,
+        cx: &App,
+    ) -> Confirmation {
         let lsp_store = self.lsp_store.read(cx);
         let buffer = self.file.buffer.read(cx);
         let buffer_id = buffer.remote_id();
@@ -446,31 +484,38 @@ impl Check {
                 Confirmation::missing(reason)
             };
         }
+        if name == CSHARP_SERVER && !lsp_store.has_loaded_project(id) {
+            return Confirmation::NotReady("has not loaded the projects yet".to_string());
+        }
         let quiet_since = *question.quiet_since.get_or_insert(now);
         let events = self.log.events_of(id);
-        let may_ask_again = question.count < MAX_QUESTIONS;
-        let Some(asked) = &mut question.asked else {
+        let Some(asked) = &question.asked else {
             return if now - quiet_since >= QUIET_BEFORE_QUESTION {
                 Confirmation::Ask
             } else if question.count == 0 {
                 Confirmation::NotReady("is starting".to_string())
             } else {
-                Confirmation::missing("has begun to work again")
+                Confirmation::missing(KEEPS_WORKING)
             };
         };
 
         let asked_at = asked.moment;
-        let own_problems = match &asked.pull {
-            Some(pull) => match &*pull.answer.borrow() {
-                PullAnswer::Pending => OwnProblems::Missing("has not answered yet".to_string()),
+        let own_problems = match &asked.answer {
+            Some(answer) => match &*answer.answer.borrow() {
+                Answer::Pending => OwnProblems::Missing("has not answered yet".to_string()),
                 // What it says before it has loaded the project is nothing.
-                PullAnswer::Confirmed if may_ask_again && events.work_started > asked_at => {
+                Answer::Confirmed { at, .. } if events.worked_since(*at, question.count) => {
                     OwnProblems::Outdated
                 }
-                PullAnswer::Confirmed => OwnProblems::Confirmed,
-                PullAnswer::Nothing { at, reason } => {
+                Answer::Confirmed { expected, .. } => match expected {
+                    Some(expected) if *expected != sent_problems(buffer, id) => {
+                        OwnProblems::Missing("has not sent all problems that it found".to_string())
+                    }
+                    _ => OwnProblems::Confirmed { is_vague: false },
+                },
+                Answer::Nothing { at, reason } => {
                     if now - *at >= PAUSE_BEFORE_NEXT_QUESTION {
-                        OwnProblems::PullAgain(reason.clone())
+                        OwnProblems::AskAgain(reason.clone())
                     } else {
                         OwnProblems::Missing(reason.clone())
                     }
@@ -482,43 +527,48 @@ impl Check {
                 let is_for_this_text = publish.version.is_none_or(|version| {
                     lsp_store.text_version_at_server(buffer_id, id) == Some(version)
                 });
-                let quiet_time = if publish.version.is_some() {
-                    QUIET_AFTER_ANSWER
-                } else {
-                    QUIET_AFTER_VAGUE_ANSWER
-                };
-                if publish.count > asked.publishes_before && is_for_this_text {
-                    let since = match asked.last_publish {
-                        Some((count, since)) if count == publish.count => since,
-                        _ => now,
-                    };
-                    asked.last_publish = Some((publish.count, since));
-                    if may_ask_again
-                        && events.work_started > asked_at
-                        && events
-                            .work_started_at
-                            .is_some_and(|started| started > since)
-                    {
-                        OwnProblems::Outdated
-                    } else if now - since < quiet_time {
-                        OwnProblems::Missing("may still send more problems".to_string())
-                    } else {
-                        OwnProblems::Confirmed
+                match publish.at {
+                    Some(at) if publish.count > asked.publishes_before && is_for_this_text => {
+                        let is_vague = publish.version.is_none();
+                        let quiet_time = if is_vague {
+                            QUIET_AFTER_VAGUE_ANSWER
+                        } else {
+                            QUIET_AFTER_ANSWER
+                        };
+                        if events.worked_since(at, question.count) {
+                            OwnProblems::Outdated
+                        } else if now - at < quiet_time {
+                            OwnProblems::Missing("may still send more problems".to_string())
+                        } else {
+                            OwnProblems::Confirmed { is_vague }
+                        }
                     }
-                } else {
-                    OwnProblems::Missing("has said nothing about this text".to_string())
+                    _ => OwnProblems::Missing("has said nothing about this text".to_string()),
                 }
             }
         };
-        match own_problems {
-            OwnProblems::Confirmed => {}
+        let is_vague = match own_problems {
+            OwnProblems::Confirmed { is_vague } => is_vague,
             OwnProblems::Missing(reason) => return Confirmation::missing(reason),
-            OwnProblems::PullAgain(reason) => return Confirmation::PullAgain(reason),
+            OwnProblems::AskAgain(reason) => return Confirmation::AskAgain(reason),
             OwnProblems::Outdated => {
                 question.asked = None;
                 question.quiet_since = None;
-                return Confirmation::missing("has begun to work again");
+                return Confirmation::missing(KEEPS_WORKING);
             }
+        };
+        let is_unlinked = buffer.buffer_diagnostics(Some(id)).iter().any(|entry| {
+            matches!(
+                &entry.diagnostic.code,
+                Some(lsp::NumberOrString::String(code)) if code == UNLINKED_FILE
+            )
+        });
+        if is_unlinked {
+            return Confirmation::Missing {
+                reason: "does not analyse this file, because no module or crate includes it"
+                    .to_string(),
+                is_final: true,
+            };
         }
 
         if lsp_store.has_disk_based_check(id) {
@@ -543,6 +593,19 @@ impl Check {
             if let Err(reason) = events.saved_file_was_checked(asked_at, now) {
                 return Confirmation::missing(reason);
             }
+            // The compiler does not get to a crate that needs a broken one, and may not get to the
+            // end of a broken crate.
+            let failed = lsp_store.failed_checks_elsewhere(id, &self.abs_path);
+            if !failed.is_empty() {
+                return Confirmation::Missing {
+                    reason: format!(
+                        "stopped its check of the project at errors in {}, so this file can have \
+                         more problems",
+                        name_some(&failed)
+                    ),
+                    is_final: true,
+                };
+            }
         }
         match lsp_store.server_complaint(id) {
             Some((health, message))
@@ -553,44 +616,64 @@ impl Check {
                     is_final: true,
                 }
             }
-            complaint => Confirmation::Confirmed(complaint.map(|(_, message)| message.to_string())),
+            complaint => {
+                let mut notes = Vec::new();
+                if is_vague {
+                    notes.push(format!(
+                        "{name} does not say when it is done, so more problems can follow."
+                    ));
+                }
+                if let Some((_, message)) = complaint {
+                    notes.push(format!("{name} warns: {message}"));
+                }
+                Confirmation::Confirmed(notes)
+            }
         }
     }
 
-    fn ask(&mut self, servers: Vec<LanguageServerId>, cx: &mut App) {
+    fn ask(&mut self, servers: Vec<(LanguageServerId, String)>, cx: &mut App) {
         let moment = self.log.next_moment();
         let is_unsaved = is_unsaved(self.file.buffer.read(cx));
-        let mut pulls = Vec::new();
-        for id in servers {
+        let buffer_id = self.file.buffer.read(cx).remote_id();
+        let mut to_answer = Vec::new();
+        for (id, name) in servers {
             let buffer = self.file.buffer.clone();
-            let answers = self.lsp_store.update(cx, |lsp_store, cx| {
-                lsp_store.answers_for_diagnostics(&buffer, id, cx)
-            });
-            let published = self.lsp_store.read(cx).last_publish(id, &self.abs_path);
+            let is_typescript = TYPESCRIPT_SERVERS.contains(&name.as_str());
+            let answers = is_typescript
+                || self.lsp_store.update(cx, |lsp_store, cx| {
+                    lsp_store.answers_for_diagnostics(&buffer, id, cx)
+                });
+            let lsp_store = self.lsp_store.read(cx);
+            let published = lsp_store.last_publish(id, &self.abs_path);
+            let text_version = lsp_store.text_version_at_server(buffer_id, id);
             let question = self.questions.entry(id).or_default();
             question.count += 1;
             let mut publishes_before = published.count;
-            if answers {
-                pulls.push(id);
-            } else {
-                let before_this_text = self.publishes_before.get(&id).copied().unwrap_or_default();
-                let has_spoken_on_its_own = question.count == 1
-                    && !self.had_file_open.contains(&id)
-                    && published.count > before_this_text.count;
-                if has_spoken_on_its_own {
-                    publishes_before = before_this_text.count;
-                } else {
-                    self.lsp_store.update(cx, |lsp_store, cx| {
-                        lsp_store.send_text_again(&buffer, id, cx);
-                    });
-                }
+            let before_this_text = self.publishes_before.get(&id).copied().unwrap_or_default();
+            // It has spoken about this version since it opened the file, with the project loaded.
+            let has_spoken_on_its_own = question.count == 1
+                && !self.had_file_open.contains(&id)
+                && published.count > before_this_text.count
+                && published.version.is_some()
+                && published.version == text_version
+                && published
+                    .at
+                    .is_some_and(|at| !self.log.events_of(id).worked_since(at, question.count));
+            if !answers && has_spoken_on_its_own {
+                publishes_before = before_this_text.count;
+            } else if !answers || is_typescript {
+                self.lsp_store.update(cx, |lsp_store, cx| {
+                    lsp_store.send_text_again(&buffer, id, cx);
+                });
             }
             question.asked = Some(Asked {
                 moment,
-                pull: None,
+                answer: None,
                 publishes_before,
-                last_publish: None,
             });
+            if answers {
+                to_answer.push((id, name));
+            }
         }
         // Without this, `cargo check` does not run after an edit from outside. A text that is not
         // saved must not look as if it were.
@@ -599,29 +682,44 @@ impl Check {
                 lsp_store.on_buffer_saved(self.file.buffer.clone(), cx);
             });
         }
-        for id in pulls {
-            self.pull(id, cx);
+        for (id, name) in to_answer {
+            self.ask_for_answer(id, &name, cx);
         }
     }
 
-    fn pull(&mut self, id: LanguageServerId, cx: &mut App) {
-        let answer = Rc::new(RefCell::new(PullAnswer::Pending));
-        let pull = self.lsp_store.update(cx, |lsp_store, cx| {
-            lsp_store.pull_diagnostics_for_buffer_from(self.file.buffer.clone(), Some(id), cx)
-        });
+    fn ask_for_answer(&mut self, id: LanguageServerId, name: &str, cx: &mut App) {
+        let answer = Rc::new(RefCell::new(Answer::Pending));
+        let request = if TYPESCRIPT_SERVERS.contains(&name) {
+            self.ask_typescript(id, cx)
+        } else {
+            let pull = self.lsp_store.update(cx, |lsp_store, cx| {
+                lsp_store.pull_diagnostics_for_buffer_from(self.file.buffer.clone(), Some(id), cx)
+            });
+            cx.background_spawn(async move {
+                Ok(if pull.await?.contains(&id) {
+                    Answered::WithProblems
+                } else {
+                    Answered::Nothing
+                })
+            })
+        };
         let task = cx.spawn({
             let answer = answer.clone();
             async move |cx| {
-                let result = pull.await;
-                let now = cx.background_executor().now();
+                let result = request.await;
+                let at = cx.background_executor().now();
                 *answer.borrow_mut() = match result {
-                    Ok(servers) if servers.contains(&id) => PullAnswer::Confirmed,
-                    Ok(_) => PullAnswer::Nothing {
-                        at: now,
+                    Ok(Answered::WithProblems) => Answer::Confirmed { at, expected: None },
+                    Ok(Answered::ProblemsFollow(expected)) => Answer::Confirmed {
+                        at,
+                        expected: Some(expected),
+                    },
+                    Ok(Answered::Nothing) => Answer::Nothing {
+                        at,
                         reason: "has not answered yet".to_string(),
                     },
-                    Err(error) => PullAnswer::Nothing {
-                        at: now,
+                    Err(error) => Answer::Nothing {
+                        at,
                         reason: format!("answered with an error: {error:#}"),
                     },
                 };
@@ -632,11 +730,44 @@ impl Check {
             .get_mut(&id)
             .and_then(|question| question.asked.as_mut())
         {
-            asked.pull = Some(Pull {
+            asked.answer = Some(PendingAnswer {
                 answer,
                 _task: task,
             });
         }
+    }
+
+    /// Asks the server of TypeScript itself, which answers after it has checked the types. The
+    /// language server around it says nothing about a file that has no problems and had none.
+    fn ask_typescript(&self, id: LanguageServerId, cx: &mut App) -> Task<Result<Answered>> {
+        let Some(server) = self.lsp_store.read(cx).language_server_for_id(id) else {
+            return Task::ready(Ok(Answered::Nothing));
+        };
+        let timeout = ProjectSettings::get_global(cx)
+            .global_lsp_settings
+            .get_request_timeout();
+        let file = self.abs_path.display().to_string();
+        let requests = ["syntacticDiagnosticsSync", "semanticDiagnosticsSync"].map(|command| {
+            server.request::<lsp::request::ExecuteCommand>(
+                lsp::ExecuteCommandParams {
+                    command: "typescript.tsserverRequest".to_string(),
+                    arguments: vec![json!(command), json!({ "file": file })],
+                    ..Default::default()
+                },
+                timeout,
+            )
+        });
+        cx.spawn(async move |_| {
+            let mut problems = HashSet::default();
+            for response in join_all(requests).await {
+                let response = response.into_response()?;
+                let Some(found) = response.as_ref().and_then(problems_of_typescript) else {
+                    return Ok(Answered::Nothing);
+                };
+                problems.extend(found);
+            }
+            Ok(Answered::ProblemsFollow(problems))
+        })
     }
 
     /// `None` as long as waiting can still help.
@@ -743,10 +874,7 @@ impl Check {
                 end_column,
                 message: diagnostic.message.as_str().to_string(),
                 source: diagnostic.source.clone(),
-                code: diagnostic.code.as_ref().map(|code| match code {
-                    lsp::NumberOrString::Number(number) => number.to_string(),
-                    lsp::NumberOrString::String(text) => text.clone(),
-                }),
+                code: diagnostic.code.as_ref().map(code_text),
             };
             if !problems.contains(&problem) {
                 problems.push(problem);
@@ -756,9 +884,84 @@ impl Check {
     }
 }
 
+/// Without its build scripts a project does not compile either.
 fn is_about_a_failed_check(message: &str) -> bool {
     let message = message.to_lowercase();
-    message.contains("check failed") || message.contains("flycheck")
+    ["check failed", "flycheck", "build scripts"]
+        .iter()
+        .any(|failure| message.contains(failure))
+}
+
+const KEEPS_WORKING: &str = "keeps working, and what it said before does not count";
+
+enum Answered {
+    /// The editor has the problems of the answer.
+    WithProblems,
+    /// The server sends the problems on its own. These must be among them.
+    ProblemsFollow(HashSet<ProblemKey>),
+    Nothing,
+}
+
+/// The errors and warnings of an answer of TypeScript's server. `None` when it is no answer, as
+/// after a request that was cancelled.
+fn problems_of_typescript(response: &Value) -> Option<Vec<ProblemKey>> {
+    if response.get("type")? != "response" {
+        return None;
+    }
+    let mut problems = Vec::new();
+    for problem in response.get("body")?.as_array()? {
+        if problem
+            .get("category")
+            .is_some_and(|category| category == "suggestion")
+        {
+            continue;
+        }
+        let line = problem.get("start")?.get("line")?.as_u64()?;
+        let code = problem.get("code")?.as_u64()?;
+        problems.push((u32::try_from(line).ok()?, code.to_string()));
+    }
+    Some(problems)
+}
+
+/// The errors and warnings that the editor has got from a server.
+fn sent_problems(buffer: &Buffer, id: LanguageServerId) -> HashSet<ProblemKey> {
+    let snapshot = buffer.text_snapshot();
+    buffer
+        .buffer_diagnostics(Some(id))
+        .into_iter()
+        .filter(|entry| {
+            entry.diagnostic.is_primary
+                && matches!(
+                    entry.diagnostic.severity,
+                    DiagnosticSeverity::ERROR | DiagnosticSeverity::WARNING
+                )
+        })
+        .filter_map(|entry| {
+            let start: Point = snapshot.summary_for_anchor(&entry.range.start);
+            let code = code_text(entry.diagnostic.code.as_ref()?);
+            Some((start.row + 1, code))
+        })
+        .collect()
+}
+
+fn code_text(code: &lsp::NumberOrString) -> String {
+    match code {
+        lsp::NumberOrString::Number(number) => number.to_string(),
+        lsp::NumberOrString::String(text) => text.clone(),
+    }
+}
+
+fn name_some(paths: &[PathBuf]) -> String {
+    let mut names = paths
+        .iter()
+        .take(MAX_NAMED_FILES)
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if paths.len() > MAX_NAMED_FILES {
+        names.push_str(&format!(" and {} more", paths.len() - MAX_NAMED_FILES));
+    }
+    names
 }
 
 /// What the servers of a project do from the moment that a call begins.
@@ -778,14 +981,29 @@ struct LogState {
 
 #[derive(Clone, Copy, Default)]
 struct ServerEvents {
-    work_started: usize,
     work_started_at: Option<Instant>,
+    work_ended_at: Option<Instant>,
     check_started: usize,
     check_ended: usize,
     check_ended_at: Option<Instant>,
 }
 
 impl ServerEvents {
+    /// Whether an answer came while the server worked on something, or before it did. Then it may
+    /// not have known the project yet. Work that ends with the answer to each question is the work
+    /// for that answer.
+    fn worked_since(&self, answer: Instant, questions: usize) -> bool {
+        let has_worked = self
+            .work_started_at
+            .is_some_and(|started| started >= answer)
+            || self.work_ended_at.is_some_and(|ended| ended > answer);
+        let was_for_the_answer = questions > 1
+            && self
+                .work_ended_at
+                .is_some_and(|ended| ended >= answer && ended - answer <= WORK_FOR_ANSWER);
+        has_worked && !was_for_the_answer
+    }
+
     /// Fails with what is missing.
     fn saved_file_was_checked(&self, asked: usize, now: Instant) -> Result<(), &'static str> {
         if self.check_started <= asked {
@@ -848,17 +1066,14 @@ impl ServerLog {
                 let state = state.clone();
                 move |lsp_store, cx| {
                     let work = work_of_servers(lsp_store.read(cx));
+                    let now = cx.background_executor().now();
                     let mut state = state.borrow_mut();
-                    let started = work
-                        .difference(&state.work)
-                        .map(|(id, _)| *id)
-                        .collect::<HashSet<_>>();
-                    state.work = work;
-                    for id in started {
-                        let moment = state.next_moment();
-                        let events = state.servers.entry(id).or_default();
-                        events.work_started = moment;
-                        events.work_started_at = Some(cx.background_executor().now());
+                    let before = std::mem::replace(&mut state.work, work.clone());
+                    for (id, _) in work.difference(&before) {
+                        state.servers.entry(*id).or_default().work_started_at = Some(now);
+                    }
+                    for (id, _) in before.difference(&work) {
+                        state.servers.entry(*id).or_default().work_ended_at = Some(now);
                     }
                 }
             });

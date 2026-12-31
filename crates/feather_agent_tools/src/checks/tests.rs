@@ -331,8 +331,8 @@ async fn a_server_that_knows_the_file_must_speak_about_the_present_text(cx: &mut
 
     let task = check(&session, &[MAIN], 60, cx);
     wait(Duration::from_secs(3), cx);
-    // Each call has sent the text once more.
-    publish(&server, MAIN, Some(2), Vec::new());
+    // Each call has changed the text and taken the change back.
+    publish(&server, MAIN, Some(4), Vec::new());
     let checked = finish(task, cx).await.remove(0);
     assert_eq!(checked.status, CheckStatus::Checked);
     assert_eq!(checked.problems, Some(Vec::new()));
@@ -460,7 +460,7 @@ async fn an_edit_during_the_check_starts_it_again(cx: &mut TestAppContext) {
     let server = servers.next().await.unwrap();
     let task = check(&session, &[MAIN], 20, cx);
     wait(Duration::from_secs(3), cx);
-    publish(&server, MAIN, Some(1), Vec::new());
+    publish(&server, MAIN, Some(2), Vec::new());
     wait(Duration::from_millis(300), cx);
     buffer.update(cx, |buffer, cx| {
         buffer.edit([(0..0, "// mine\n")], None, cx)
@@ -575,4 +575,356 @@ async fn servers_that_the_user_stopped_stay_stopped(cx: &mut TestAppContext) {
         assert_eq!(checked.problems, None);
         assert!(note(&checked).contains("The user stopped"), "{checked:?}");
     }
+}
+
+#[gpui::test]
+async fn errors_of_the_check_in_other_files_leave_a_doubt(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = answering_server(&fixture, Some(CHECK_TOKEN), Vec::new());
+    let (_project, session) = fixture.rust_project(cx).await;
+    let task = check(&session, &[MAIN, OTHER], 60, cx);
+    let mut server = servers.next().await.unwrap();
+    wait(Duration::from_secs(2), cx);
+    server.receive_notification::<DidSaveTextDocument>().await;
+    server.start_progress(CHECK_TOKEN).await;
+    // The crate of this file is broken, so the compiler does not get to those that need it.
+    let error = || {
+        vec![problem(
+            0,
+            3..8,
+            lsp::DiagnosticSeverity::ERROR,
+            "it does not compile",
+        )]
+    };
+    publish(&server, OTHER, None, error());
+    server.end_progress(CHECK_TOKEN);
+    let checked = finish(task, cx).await;
+    assert_eq!(checked[0].status, CheckStatus::Incomplete);
+    assert!(
+        note(&checked[0]).contains(&format!("at errors in {OTHER}, so this file can")),
+        "{:?}",
+        checked[0]
+    );
+    // The errors of the file itself leave no doubt about it.
+    assert_eq!(checked[1].status, CheckStatus::Checked);
+    assert_eq!(checked[1].problems.as_ref().unwrap().len(), 1);
+
+    for name in ["a", "b", "c"] {
+        let path = format!("{}{name}.rs", path!("/elsewhere/"));
+        publish(&server, &path, None, error());
+    }
+    cx.run_until_parked();
+    let task = check(&session, &[MAIN], 60, cx);
+    wait(Duration::from_secs(2), cx);
+    server.start_progress(CHECK_TOKEN).await;
+    server.end_progress(CHECK_TOKEN);
+    let checked = finish(task, cx).await.remove(0);
+    assert_eq!(checked.status, CheckStatus::Incomplete);
+    assert!(note(&checked).contains("and 1 more"), "{checked:?}");
+}
+
+#[gpui::test]
+async fn problems_sent_before_the_project_was_loaded_do_not_count(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = publishing_server(&fixture);
+    let (_project, session) = fixture.rust_project(cx).await;
+    let task = check(&session, &[MAIN], 60, cx);
+    let server = servers.next().await.unwrap();
+    wait(Duration::from_millis(300), cx);
+    publish(&server, MAIN, Some(0), Vec::new());
+    cx.run_until_parked();
+    server.start_progress("loading").await;
+    wait(Duration::from_secs(10), cx);
+    server.end_progress("loading");
+    wait(Duration::from_secs(10), cx);
+    assert!(!task.is_ready());
+
+    // It gets the text again, and now it knows the project.
+    publish(
+        &server,
+        MAIN,
+        Some(2),
+        vec![problem(
+            0,
+            3..7,
+            lsp::DiagnosticSeverity::ERROR,
+            "found later",
+        )],
+    );
+    let checked = finish(task, cx).await.remove(0);
+    assert_eq!(checked.status, CheckStatus::Checked);
+    assert_eq!(checked.problems.unwrap()[0].message, "found later");
+}
+
+#[gpui::test]
+async fn a_server_without_versions_gets_more_time_and_a_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = publishing_server(&fixture);
+    let (_project, session) = fixture.rust_project(cx).await;
+    let task = check(&session, &[MAIN], 60, cx);
+    let server = servers.next().await.unwrap();
+    wait(Duration::from_secs(2), cx);
+    publish(&server, MAIN, None, Vec::new());
+    wait(Duration::from_secs(4), cx);
+    assert!(!task.is_ready());
+    publish(
+        &server,
+        MAIN,
+        None,
+        vec![problem(
+            0,
+            3..7,
+            lsp::DiagnosticSeverity::ERROR,
+            "the second step",
+        )],
+    );
+    wait(Duration::from_secs(4), cx);
+    assert!(!task.is_ready());
+    let checked = finish(task, cx).await.remove(0);
+    assert_eq!(checked.status, CheckStatus::Checked);
+    assert_eq!(checked.problems.as_ref().unwrap().len(), 1);
+    assert!(
+        note(&checked).contains("publisher does not say when it is done"),
+        "{checked:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_change_on_the_disk_during_the_check_is_checked_as_well(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = answering_server(&fixture, None, Vec::new());
+    let (project, session) = fixture.rust_project(cx).await;
+    let (buffer, _editor) = open_in_editor(&project, MAIN, cx).await;
+    let _server = servers.next().await.unwrap();
+    let task = check(&session, &[MAIN], 60, cx);
+    wait(Duration::from_millis(500), cx);
+    fixture.fs.pause_events();
+    fixture
+        .fs
+        .insert_file(MAIN, b"fn changed() {}\n".to_vec())
+        .await;
+    let checked = finish(task, cx).await.remove(0);
+    assert_eq!(checked.status, CheckStatus::Checked);
+    assert_eq!(
+        buffer.read_with(cx, |buffer, _| buffer.text()),
+        "fn changed() {}\n"
+    );
+}
+
+#[gpui::test]
+async fn a_file_that_no_module_includes_was_not_checked(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut unlinked = problem(
+        0,
+        0..2,
+        lsp::DiagnosticSeverity::HINT,
+        "This file is not included anywhere in the module tree",
+    );
+    unlinked.code = Some(lsp::NumberOrString::String(UNLINKED_FILE.to_string()));
+    let _servers = answering_server(&fixture, None, vec![unlinked]);
+    let (_project, session) = fixture.rust_project(cx).await;
+    let task = call(
+        async move |cx| {
+            let options = CheckOptions {
+                errors_only: true,
+                wait: Duration::from_secs(60),
+            };
+            check_files(&session, &[MAIN.to_string()], &options, cx).await
+        },
+        cx,
+    );
+    let checked = finish(task, cx).await.remove(0);
+    assert_eq!(checked.status, CheckStatus::Incomplete);
+    assert!(
+        note(&checked).contains("no module or crate includes it"),
+        "{checked:?}"
+    );
+}
+
+/// Shows work with every answer, which ends some time after it.
+fn working_server(fixture: &Fixture, work: Duration) -> UnboundedReceiver<FakeLanguageServer> {
+    fixture.rust_server(FakeLspAdapter {
+        name: "answerer",
+        capabilities: lsp::ServerCapabilities {
+            diagnostic_provider: Some(lsp::DiagnosticServerCapabilities::Options(
+                lsp::DiagnosticOptions::default(),
+            )),
+            ..capabilities()
+        },
+        initializer: Some(Box::new(move |server| {
+            let progress = server.clone();
+            server.set_request_handler::<lsp::request::DocumentDiagnosticRequest, _, _>(
+                move |_, cx| {
+                    let progress = progress.clone();
+                    async move {
+                        progress.start_progress("analyzing").await;
+                        cx.spawn(async move |cx| {
+                            cx.background_executor().timer(work).await;
+                            progress.end_progress("analyzing");
+                        })
+                        .detach();
+                        Ok(answer(Vec::new()))
+                    }
+                },
+            );
+        })),
+        ..Default::default()
+    })
+}
+
+#[gpui::test]
+async fn a_server_that_keeps_working_confirms_nothing(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = working_server(&fixture, Duration::from_secs(2));
+    let (_project, session) = fixture.rust_project(cx).await;
+    let checked = check_one(&session, MAIN, 30, cx).await;
+    assert_eq!(checked.status, CheckStatus::Incomplete, "{checked:?}");
+}
+
+#[gpui::test]
+async fn work_for_the_answer_itself_does_no_harm(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = working_server(&fixture, Duration::from_millis(100));
+    let (_project, session) = fixture.rust_project(cx).await;
+    let checked = check_one(&session, MAIN, 30, cx).await;
+    assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
+}
+
+/// Passes questions on to TypeScript, which finds these problems. Sends nothing on its own.
+fn typescript_server(
+    fixture: &Fixture,
+    semantic: serde_json::Value,
+) -> UnboundedReceiver<FakeLanguageServer> {
+    fixture.rust_server(FakeLspAdapter {
+        name: "vtsls",
+        capabilities: capabilities(),
+        initializer: Some(Box::new(move |server| {
+            let semantic = semantic.clone();
+            server.set_request_handler::<lsp::request::ExecuteCommand, _, _>(move |params, _| {
+                assert_eq!(params.command, "typescript.tsserverRequest");
+                assert_eq!(params.arguments[1], json!({ "file": MAIN }));
+                let is_semantic = params.arguments[0] == "semanticDiagnosticsSync";
+                future::ready(Ok(Some(if is_semantic {
+                    semantic.clone()
+                } else {
+                    json!({ "type": "response", "success": true, "body": [] })
+                })))
+            });
+        })),
+        ..Default::default()
+    })
+}
+
+#[gpui::test]
+async fn a_clean_typescript_file_is_confirmed_by_an_answer(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = typescript_server(&fixture, json!({ "type": "response", "body": [] }));
+    let (_project, session) = fixture.rust_project(cx).await;
+    for _ in 0..2 {
+        let checked = check_one(&session, MAIN, 30, cx).await;
+        assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
+        assert_eq!(checked.problems, Some(Vec::new()));
+        assert_eq!(checked.note, None);
+    }
+}
+
+#[gpui::test]
+async fn the_problems_of_typescript_must_have_arrived(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = typescript_server(
+        &fixture,
+        json!({ "type": "response", "body": [
+            { "start": { "line": 2, "offset": 9 }, "code": 2322, "category": "error" },
+            { "start": { "line": 1, "offset": 1 }, "code": 80001, "category": "suggestion" },
+        ] }),
+    );
+    let (_project, session) = fixture.rust_project(cx).await;
+    let task = check(&session, &[MAIN], 60, cx);
+    let server = servers.next().await.unwrap();
+    wait(Duration::from_secs(3), cx);
+    // The syntax is fine, and the types come later.
+    publish(&server, MAIN, None, Vec::new());
+    wait(Duration::from_secs(15), cx);
+    assert!(!task.is_ready());
+    let mut wrong_type = problem(1, 8..11, lsp::DiagnosticSeverity::ERROR, "a wrong type");
+    wrong_type.code = Some(lsp::NumberOrString::Number(2322));
+    publish(&server, MAIN, None, vec![wrong_type]);
+    let checked = finish(task, cx).await.remove(0);
+    assert_eq!(checked.status, CheckStatus::Checked);
+    assert_eq!(checked.problems.unwrap()[0].message, "a wrong type");
+}
+
+#[gpui::test]
+async fn a_cancelled_answer_of_typescript_is_no_answer(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _servers = typescript_server(&fixture, json!({ "type": "cancelled" }));
+    let (_project, session) = fixture.rust_project(cx).await;
+    let checked = check_one(&session, MAIN, 10, cx).await;
+    assert_eq!(checked.status, CheckStatus::Incomplete);
+}
+
+#[gpui::test]
+async fn the_csharp_server_must_have_loaded_the_projects(cx: &mut TestAppContext) {
+    enum ProjectsLoaded {}
+    impl lsp::notification::Notification for ProjectsLoaded {
+        type Params = Option<serde_json::Value>;
+        const METHOD: &'static str = "workspace/projectInitializationComplete";
+    }
+
+    let fixture = Fixture::new(cx);
+    let mut servers = fixture.rust_server(FakeLspAdapter {
+        name: "roslyn",
+        capabilities: lsp::ServerCapabilities {
+            diagnostic_provider: Some(lsp::DiagnosticServerCapabilities::Options(
+                lsp::DiagnosticOptions::default(),
+            )),
+            ..capabilities()
+        },
+        initializer: Some(Box::new(|server| {
+            server.set_request_handler::<lsp::request::DocumentDiagnosticRequest, _, _>(|_, _| {
+                future::ready(Ok(answer(Vec::new())))
+            });
+        })),
+        ..Default::default()
+    });
+    let (_project, session) = fixture.rust_project(cx).await;
+    let checked = check_one(&session, MAIN, 10, cx).await;
+    assert_eq!(checked.status, CheckStatus::NotReady);
+    assert!(
+        note(&checked).contains("has not loaded the projects"),
+        "{checked:?}"
+    );
+
+    let server = servers.next().await.unwrap();
+    server.notify::<ProjectsLoaded>(None);
+    let checked = check_one(&session, MAIN, 10, cx).await;
+    assert_eq!(checked.status, CheckStatus::Checked);
+}
+
+#[gpui::test]
+async fn the_server_of_c_is_asked_for_a_new_look(cx: &mut TestAppContext) {
+    enum Change {}
+    impl lsp::notification::Notification for Change {
+        type Params = serde_json::Value;
+        const METHOD: &'static str = "textDocument/didChange";
+    }
+
+    let fixture = Fixture::new(cx);
+    let mut servers = fixture.rust_server(FakeLspAdapter {
+        name: "clangd",
+        capabilities: capabilities(),
+        ..Default::default()
+    });
+    let (project, session) = fixture.rust_project(cx).await;
+    let _editor = open_in_editor(&project, MAIN, cx).await;
+    let mut server = servers.next().await.unwrap();
+    let task = check(&session, &[MAIN], 30, cx);
+    wait(Duration::from_secs(2), cx);
+    let change = server.receive_notification::<Change>().await;
+    assert_eq!(change["textDocument"]["version"], 1);
+    assert_eq!(change["wantDiagnostics"], true);
+    assert_eq!(change["forceRebuild"], true);
+    publish(&server, MAIN, Some(1), Vec::new());
+    let checked = finish(task, cx).await.remove(0);
+    assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
 }
