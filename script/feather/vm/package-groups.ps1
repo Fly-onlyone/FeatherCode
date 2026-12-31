@@ -9277,23 +9277,38 @@ foreach ($window in $automation::RootElement.FindAll([System.Windows.Automation.
     $areas | Sort-Object Left | Select-Object -First 1
 }
 
-# One picture of each visible part of keeping a session and of the code tools, in the given mode of
-# Feather and of Windows, beside its neighbours. The window is open before and after.
-function Add-LookPictures {
-    param([string]$Mode, [string]$Project)
+# The given mode in Feather and in Windows, with the list of sessions shown.
+function Set-LookMode {
+    param([string]$Mode)
     Set-GuestSettings @{ theme = @{ mode = $Mode; light = "Material Lighter Contrast"; dark = "Material Oceanic Contrast" } }
     Set-GuestLightMode $(if ($Mode -eq "light") { 1 } else { 0 })
     Show-GuestWindow -ProcessName $app.Process | Out-Null
     Show-SessionList
     Wait-Settled "the $Mode theme" 3
-    # 1: both icons in one list, and the tooltip of the one of a kept session.
+}
+
+# Picture 1: both icons in one list, and the tooltip of the one of a kept session. Both modes
+# are taken before the other pictures: after those of the first mode, no tooltip came.
+function Add-TooltipPicture {
+    param([string]$Mode)
+    Set-LookMode $Mode
     $row = Get-ControlArea "s56 look kept*Kept running by you*"
+    $middle = [int](($row.Top + $row.Bottom) / 2)
     # A pointer that is there already starts no tooltip.
     Move-Pointer -X ($row.Right + 300) -Y ($row.Bottom + 200)
     Start-Sleep -Milliseconds 500
-    Move-Pointer -X ($row.Right - 52) -Y ([int](($row.Top + $row.Bottom) / 2))
+    Move-Pointer -X ($row.Left + 40) -Y $middle
+    Start-Sleep -Milliseconds 500
+    Move-Pointer -X ($row.Right - 52) -Y $middle
     Hold-For 2 -Reason "the tooltip of the icon opens"
     Add-GuidePicture "look-1-$Mode"
+}
+
+# One picture of each other visible part of keeping a session and of the code tools, in the given
+# mode of Feather and of Windows, beside its neighbours. The window is open before and after.
+function Add-LookPictures {
+    param([string]$Mode, [string]$Project)
+    Set-LookMode $Mode
     # 2: the menu of the row, with the check mark.
     Select-SessionRow "s56 look kept*" -Button right
     Add-GuidePicture "look-2-$Mode"
@@ -9716,6 +9731,8 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
         Select-SessionRow "s56 look kept*" -Button right
         Select-Named "Keep Running When Closed"
         Wait-Settled "the switch" 2
+        Add-TooltipPicture "dark"
+        Add-TooltipPicture "light"
         $checks = @(Add-LookPictures -Mode "dark" -Project $own)
         $checks += Add-LookPictures -Mode "light" -Project $own
         # The guest's Windows is in dark mode.
