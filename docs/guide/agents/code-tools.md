@@ -75,7 +75,7 @@ Your unsaved edits are never overwritten or saved. The problems are then those o
 * **Only this computer.** There is no network port.
 * **Only your Windows account.** The connection lies in a folder inside your profile, which other accounts cannot open.
 * **Only the terminals that Feather started for Claude Code.** Each has its own key. Closing the terminal ends it.
-* **Only trusted projects.** In a project that you have not trusted, every tool refuses. Once you trust it, the tools work without a restart.
+* **Only trusted projects.** In a project that you have not trusted, every tool refuses. Once you trust it, the tools work without a restart. A worktree of the same repository inherits the trust of the project, also one that Claude Code made during the session.
 
 The limit: another program that runs under your account could read a key. Such a program could also change your files directly.
 
