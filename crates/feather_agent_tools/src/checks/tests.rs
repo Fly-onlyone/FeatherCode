@@ -15,7 +15,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 use util::path;
@@ -1183,6 +1183,7 @@ async fn tailwind_is_needed_where_the_project_uses_it(cx: &mut TestAppContext) {
     let checked = check_one(&session, file, 20, cx).await;
     assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
 
+    let mut has_waited_for_the_start = false;
     for (sign, text) in [
         (path!("/project/package.json"), package),
         (
@@ -1195,9 +1196,23 @@ async fn tailwind_is_needed_where_the_project_uses_it(cx: &mut TestAppContext) {
     ] {
         fixture.fs.insert_file(sign, text.as_bytes().to_vec()).await;
         cx.run_until_parked();
-        let checked = check_one(&session, file, 20, cx).await;
-        assert_eq!(checked.status, CheckStatus::Incomplete, "{sign}: {text}");
+        let task = check(&session, &[file], 120, cx);
+        wait(Duration::from_secs(9), cx);
+        assert!(!task.is_ready(), "{sign}: {text}");
+        // It never says that it has loaded a project, so it gets time for its start as well.
+        wait(
+            Duration::from_secs(if has_waited_for_the_start { 4 } else { 25 }),
+            cx,
+        );
+        has_waited_for_the_start = true;
+        assert!(task.is_ready(), "{sign}: {text}");
+        let checked = finish(task, cx).await.remove(0);
+        assert_eq!(checked.status, CheckStatus::Checked, "{sign}: {text}");
         assert_eq!(checked.checked_by, ["answerer"]);
+        assert!(
+            note(&checked).contains("tailwindcss-language-server said nothing about this text"),
+            "{checked:?}"
+        );
         if sign == file {
             fixture
                 .fs
@@ -1214,6 +1229,166 @@ async fn tailwind_is_needed_where_the_project_uses_it(cx: &mut TestAppContext) {
     }
     let checked = check_one(&session, file, 20, cx).await;
     assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
+}
+
+/// Answers as the server of Tailwind: half a second after the last file was opened or changed, for
+/// that file only, and not at all as long as `is_broken` is set. It looks at that again only when a
+/// file is opened.
+fn tailwind_server(
+    fixture: &Fixture,
+    is_broken: Arc<AtomicBool>,
+) -> UnboundedReceiver<FakeLanguageServer> {
+    enum ProjectInitialized {}
+    impl lsp::notification::Notification for ProjectInitialized {
+        type Params = Option<serde_json::Value>;
+        const METHOD: &'static str = "@/tailwindCSS/projectInitialized";
+    }
+
+    fixture.rust_server(FakeLspAdapter {
+        name: "tailwindcss-language-server",
+        capabilities: lsp::ServerCapabilities {
+            text_document_sync: Some(lsp::TextDocumentSyncCapability::Kind(
+                lsp::TextDocumentSyncKind::FULL,
+            )),
+            ..Default::default()
+        },
+        initializer: Some(Box::new(move |server| {
+            let is_loaded = Arc::new(AtomicBool::new(false));
+            let last = Arc::new(AtomicUsize::new(0));
+            let answer = {
+                let server = server.clone();
+                let is_loaded = is_loaded.clone();
+                move |uri: lsp::Uri, cx: AsyncApp| {
+                    let number = last.fetch_add(1, Ordering::SeqCst) + 1;
+                    let (server, last, is_loaded) =
+                        (server.clone(), last.clone(), is_loaded.clone());
+                    cx.spawn(async move |cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(500))
+                            .await;
+                        if last.load(Ordering::SeqCst) == number && is_loaded.load(Ordering::SeqCst)
+                        {
+                            server.notify::<lsp::notification::PublishDiagnostics>(
+                                lsp::PublishDiagnosticsParams {
+                                    uri,
+                                    diagnostics: Vec::new(),
+                                    version: None,
+                                },
+                            );
+                        }
+                    })
+                    .detach();
+                }
+            };
+            server.handle_notification::<lsp::notification::DidOpenTextDocument, _>({
+                let answer = answer.clone();
+                let server = server.clone();
+                let is_broken = is_broken.clone();
+                move |params, cx| {
+                    if !is_loaded.load(Ordering::SeqCst) {
+                        is_loaded.store(!is_broken.load(Ordering::SeqCst), Ordering::SeqCst);
+                        server.notify::<ProjectInitialized>(None);
+                    }
+                    answer(params.text_document.uri, cx);
+                }
+            });
+            server.handle_notification::<lsp::notification::DidChangeTextDocument, _>(
+                move |params, cx| answer(params.text_document.uri, cx),
+            );
+        })),
+        ..Default::default()
+    })
+}
+
+async fn use_tailwind(fixture: &Fixture, cx: &mut TestAppContext) {
+    fixture
+        .fs
+        .insert_file(path!("/project/tailwind.config.js"), b"{}".to_vec())
+        .await;
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn tailwind_is_asked_for_one_file_after_the_other(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _answering = answering_server(&fixture, None, Vec::new());
+    let _tailwind = tailwind_server(&fixture, Arc::default());
+    let (_project, session) = fixture.rust_project(cx).await;
+    use_tailwind(&fixture, cx).await;
+    // The second time the files are open already.
+    for _ in 0..2 {
+        let task = check(&session, &[MAIN, OTHER], 120, cx);
+        wait(Duration::from_secs(9), cx);
+        assert!(task.is_ready());
+        for mut checked in finish(task, cx).await {
+            checked.checked_by.sort();
+            assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
+            assert_eq!(
+                checked.checked_by,
+                ["answerer", "tailwindcss-language-server"]
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn a_tailwind_that_gave_up_does_not_cost_the_wait(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let is_broken = Arc::new(AtomicBool::new(true));
+    let _answering = answering_server(&fixture, None, Vec::new());
+    let _tailwind = tailwind_server(&fixture, is_broken.clone());
+    let (project, session) = fixture.rust_project(cx).await;
+    use_tailwind(&fixture, cx).await;
+    let (_, _editor) = open_in_editor(&project, MAIN, cx).await;
+    let task = check(&session, &[MAIN], 120, cx);
+    wait(Duration::from_secs(9), cx);
+    assert!(!task.is_ready());
+    wait(Duration::from_secs(4), cx);
+    assert!(task.is_ready());
+    let checked = finish(task, cx).await.remove(0);
+    assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
+    assert_eq!(checked.checked_by, ["answerer"]);
+    assert!(note(&checked).contains("can be missing"), "{checked:?}");
+
+    // Someone mends the CSS file. The next question makes the server try again.
+    is_broken.store(false, Ordering::SeqCst);
+    let mut checked = check_one(&session, MAIN, 120, cx).await;
+    checked.checked_by.sort();
+    assert_eq!(
+        checked.checked_by,
+        ["answerer", "tailwindcss-language-server"]
+    );
+}
+
+#[gpui::test]
+async fn a_saved_file_wakes_a_tailwind_that_gave_up(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let is_broken = Arc::new(AtomicBool::new(true));
+    let _tailwind = tailwind_server(&fixture, is_broken.clone());
+    let (project, _session) = fixture.rust_project(cx).await;
+    let (buffer, _editor) = open_in_editor(&project, MAIN, cx).await;
+    wait(Duration::from_secs(1), cx);
+    let has_spoken = |cx: &mut TestAppContext| {
+        project.read_with(cx, |project, cx| {
+            let lsp_store = project.lsp_store().read(cx);
+            lsp_store
+                .language_server_statuses()
+                .any(|(id, _)| lsp_store.last_publish(id, Path::new(MAIN)).count > 0)
+        })
+    };
+    assert!(!has_spoken(cx));
+    is_broken.store(false, Ordering::SeqCst);
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "// mended\n")], None, cx)
+    });
+    wait(Duration::from_secs(1), cx);
+    assert!(!has_spoken(cx));
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .unwrap();
+    wait(Duration::from_secs(1), cx);
+    assert!(has_spoken(cx));
 }
 
 #[gpui::test]
@@ -1246,7 +1421,11 @@ async fn a_tailwind_that_cannot_start_is_missed_where_it_is_used(cx: &mut TestAp
 async fn a_companion_that_has_spoken_once_is_needed(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
     let _answering = answering_server(&fixture, None, Vec::new());
-    let mut companions = companion(&fixture);
+    let mut companions = fixture.rust_server(FakeLspAdapter {
+        name: "package-version-server",
+        capabilities: capabilities(),
+        ..Default::default()
+    });
     let (project, session) = fixture.rust_project(cx).await;
     let _editor = open_in_editor(&project, MAIN, cx).await;
     let server = companions.next().await.unwrap();
@@ -1257,7 +1436,7 @@ async fn a_companion_that_has_spoken_once_is_needed(cx: &mut TestAppContext) {
     assert_eq!(checked.status, CheckStatus::Incomplete);
     assert_eq!(checked.checked_by, ["answerer"]);
     assert!(
-        note(&checked).contains("tailwindcss-language-server has said nothing about this text"),
+        note(&checked).contains("package-version-server has said nothing about this text"),
         "{checked:?}"
     );
 
@@ -1267,10 +1446,7 @@ async fn a_companion_that_has_spoken_once_is_needed(cx: &mut TestAppContext) {
     let mut checked = finish(task, cx).await.remove(0);
     checked.checked_by.sort();
     assert_eq!(checked.status, CheckStatus::Checked);
-    assert_eq!(
-        checked.checked_by,
-        ["answerer", "tailwindcss-language-server"]
-    );
+    assert_eq!(checked.checked_by, ["answerer", "package-version-server"]);
 }
 
 #[gpui::test]

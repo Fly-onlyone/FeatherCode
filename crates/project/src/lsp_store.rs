@@ -158,7 +158,7 @@ pub use document_links::{
     ResolvedDocumentLink,
 };
 use feather_checks::AppliedWorkspaceEdit;
-pub use feather_checks::{FileServer, FileServerState, FormatReport, Publish};
+pub use feather_checks::{FileServer, FileServerState, FormatReport, Publish, TAILWIND_SERVER};
 pub use folding_ranges::LspFoldingRange;
 pub use fs::*;
 pub use language::Location;
@@ -5746,11 +5746,13 @@ impl LspStore {
             }
 
             language::BufferEvent::Saved => {
-                self.on_buffer_saved(buffer, cx);
+                self.on_buffer_saved(buffer.clone(), cx);
+                self.wake_silent_tailwind(&buffer, cx);
             }
 
             language::BufferEvent::Reloaded => {
-                self.on_buffer_reloaded(buffer, cx);
+                self.on_buffer_reloaded(buffer.clone(), cx);
+                self.wake_silent_tailwind(&buffer, cx);
             }
 
             language::BufferEvent::SettingsChanged => {

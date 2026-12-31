@@ -39,6 +39,8 @@ The answers come from the language servers of Feather, so they are as good as [t
 
 Some servers only accompany others, such as that of Tailwind CSS. A project without Tailwind does not need it: when it says nothing or does not run, the file is `checked` all the same, and the answer names the server. A project uses Tailwind when a `package.json` or a `tailwind.config` file says so, or the file itself does.
 
+In a project with Tailwind, its server says nothing about any file as long as a CSS file that it loads has an error, such as `@apply` with an unknown class. After 10 seconds of silence the file is `checked` by the other servers, and the answer says that problems of Tailwind can be missing. The first check after a start can wait 30 seconds.
+
 When a server ended by itself, the next call starts it again, once. If it ends again before it has confirmed a file, the answer says so. Then choose **Restart All Servers** in the language server menu of the status bar. A worktree without a window has no such menu. There, the server starts again with the first call after a pause of 10 minutes.
 
 For Rust, `cargo check` stops at a crate that does not compile. As long as one file of the project has such an error, the other Rust files are `incomplete`, and the answer names the file to repair first. A new Rust file that no `mod` line names is `incomplete` too.

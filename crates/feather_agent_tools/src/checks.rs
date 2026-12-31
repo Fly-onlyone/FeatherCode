@@ -23,7 +23,7 @@ use gpui::{App, AppContext as _, AsyncApp, Entity, Subscription, Task};
 use language::{Buffer, DiagnosticSeverity, LanguageServerId, LocalFile as _, Point, ServerHealth};
 use project::{
     File, LspStore, LspStoreEvent, ProgressToken,
-    lsp_store::{FileServerState, Publish},
+    lsp_store::{FileServerState, Publish, TAILWIND_SERVER},
     project_settings::ProjectSettings,
 };
 use serde::Serialize;
@@ -59,12 +59,19 @@ const TYPESCRIPT_SERVERS: [&str; 2] = ["vtsls", "typescript-language-server"];
 /// project has nothing for them. These two never do: one shows the versions of npm packages, and
 /// one completes abbreviations.
 const SILENT_COMPANIONS: [&str; 2] = ["package-version-server", "emmet-language-server"];
-/// Is such a companion only in a project without a sign of Tailwind.
-const TAILWIND_SERVER: &str = "tailwindcss-language-server";
 /// How long the silence of a companion has to last after its start, when it looks for its
 /// configuration, and after a question. Tailwind waits half a second before it answers.
 const COMPANION_START: Duration = Duration::from_secs(5);
 const COMPANION_SILENCE: Duration = Duration::from_secs(2);
+/// The server of Tailwind is such a companion only in a project without a sign of Tailwind. In the
+/// others it says nothing about any file as long as a CSS file has an error, nor about a file that
+/// belongs to none of its projects. This is how long it gets after the question, and after it has
+/// loaded the project.
+const TAILWIND_SILENCE: Duration = Duration::from_secs(10);
+/// It does not say that it has found no project. Then this is how long it gets after its start.
+const TAILWIND_START: Duration = Duration::from_secs(30);
+/// It waits half a second before it answers, and then answers only the last question.
+const TAILWIND_PAUSE: Duration = Duration::from_millis(700);
 /// It answers before it has read the projects, and then knows only the syntax.
 const CSHARP_SERVER: &str = "roslyn";
 /// rust-analyzer marks a file with this that no module includes, and says nothing else about it.
@@ -326,7 +333,7 @@ enum OwnProblems {
         is_vague: bool,
     },
     Missing(String),
-    /// It only accompanies another server, and has never said anything.
+    /// It says nothing, and more time does not help.
     Silent,
     /// It answered, but worked on something else at the same time or afterwards.
     Outdated,
@@ -514,15 +521,33 @@ impl Check {
                             None
                         }
                         Confirmation::Silent => {
-                            progress.companions.push(format!(
-                                "{name} had nothing to say, as in a project that does not use it."
-                            ));
+                            progress.companions.push(if is_companion {
+                                format!(
+                                    "{name} had nothing to say, as in a project that does not use \
+                                     it."
+                                )
+                            } else {
+                                format!(
+                                    "{name} said nothing about this text, so problems that only it \
+                                     finds can be missing. It is silent about all files as long as \
+                                     a CSS file that it loads has an error, such as `@apply` with \
+                                     an unknown class."
+                                )
+                            });
                             continue;
                         }
                         Confirmation::Missing { reason, is_final } => {
                             Some(not_confirmed(reason, is_final))
                         }
                         Confirmation::NotReady(reason) => Some(not_ready(reason, false)),
+                        Confirmation::Ask
+                            if name == TAILWIND_SERVER
+                                && !self.lsp_store.update(cx, |lsp_store, cx| {
+                                    lsp_store.take_turn(id, TAILWIND_PAUSE, cx)
+                                }) =>
+                        {
+                            Some(not_confirmed("has not answered yet".to_string(), false))
+                        }
                         Confirmation::Ask => {
                             to_ask.push((id, name.clone()));
                             Some(not_confirmed("has not answered yet".to_string(), false))
@@ -618,7 +643,7 @@ impl Check {
                 Confirmation::missing(reason)
             };
         }
-        if name == CSHARP_SERVER && !lsp_store.has_loaded_project(id) {
+        if name == CSHARP_SERVER && lsp_store.loaded_project_at(id).is_none() {
             return Confirmation::NotReady("has not loaded the projects yet".to_string());
         }
         let quiet_since = *question.quiet_since.get_or_insert(now);
@@ -681,6 +706,16 @@ impl Check {
                         && !lsp_store.has_published(id)
                         && now - asked.at >= COMPANION_SILENCE
                         && now - known_since >= COMPANION_START =>
+                    {
+                        OwnProblems::Silent
+                    }
+                    _ if name == TAILWIND_SERVER
+                        && now - asked.at >= TAILWIND_SILENCE
+                        && lsp_store
+                            .loaded_project_at(id)
+                            .map_or(now - known_since >= TAILWIND_START, |loaded_at| {
+                                now - loaded_at >= TAILWIND_SILENCE
+                            }) =>
                     {
                         OwnProblems::Silent
                     }
@@ -778,6 +813,8 @@ impl Check {
         let now = cx.background_executor().now();
         let is_unsaved = is_unsaved(self.file.buffer.read(cx));
         let buffer_id = self.file.buffer.read(cx).remote_id();
+        // Tailwind has its turn at another time, when the others have had the news of the save.
+        let has_to_tell_of_save = servers.iter().any(|(_, name)| name != TAILWIND_SERVER);
         let mut to_answer = Vec::new();
         for (id, name) in servers {
             let buffer = self.file.buffer.clone();
@@ -821,7 +858,7 @@ impl Check {
         }
         // Without this, `cargo check` does not run after an edit from outside. A text that is not
         // saved must not look as if it were.
-        if !is_unsaved {
+        if !is_unsaved && has_to_tell_of_save {
             self.lsp_store.update(cx, |lsp_store, cx| {
                 lsp_store.on_buffer_saved(self.file.buffer.clone(), cx);
             });

@@ -5,7 +5,7 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::Result;
@@ -35,8 +35,10 @@ pub(super) struct ServerReports {
     publishes: HashMap<LanguageServerId, HashMap<PathBuf, Publish>>,
     /// The files in which the check of saved files found errors, by server.
     failed_checks: HashMap<LanguageServerId, BTreeSet<PathBuf>>,
-    /// The servers that said that they have loaded the project.
-    has_loaded_project: HashSet<LanguageServerId>,
+    /// When the servers said for the first time that they have loaded the project.
+    loaded_project_at: HashMap<LanguageServerId, Instant>,
+    /// When the servers that answer only one question at a time were asked last.
+    asked_at: HashMap<LanguageServerId, Instant>,
     known_since: HashMap<LanguageServerId, Instant>,
     /// The servers that replace one that had ended, and have not confirmed a file yet.
     started_again: HashSet<LanguageServerId>,
@@ -116,23 +118,42 @@ impl lsp::notification::Notification for DidChangeWithRebuild {
         <lsp::notification::DidChangeTextDocument as lsp::notification::Notification>::METHOD;
 }
 
+/// The server of Tailwind sends this once it has read the configuration, also when that failed.
+enum TailwindProjectInitialized {}
+
+impl lsp::notification::Notification for TailwindProjectInitialized {
+    type Params = Option<serde_json::Value>;
+    const METHOD: &'static str = "@/tailwindCSS/projectInitialized";
+}
+
+pub const TAILWIND_SERVER: &str = "tailwindcss-language-server";
+
 pub(super) fn register_notifications(
     lsp_store: WeakEntity<LspStore>,
     language_server: &LanguageServer,
 ) {
     let server_id = language_server.server_id();
+    let remember = move |cx: &mut AsyncApp| {
+        lsp_store
+            .update(cx, |lsp_store, cx| {
+                let now = cx.background_executor().now();
+                lsp_store
+                    .feather_reports
+                    .loaded_project_at
+                    .entry(server_id)
+                    .or_insert(now);
+                cx.notify();
+            })
+            .log_err();
+    };
     language_server
-        .on_notification::<ProjectInitializationComplete, _>(move |_, cx| {
-            lsp_store
-                .update(cx, |lsp_store, cx| {
-                    lsp_store
-                        .feather_reports
-                        .has_loaded_project
-                        .insert(server_id);
-                    cx.notify();
-                })
-                .log_err();
+        .on_notification::<ProjectInitializationComplete, _>({
+            let remember = remember.clone();
+            move |_, cx| remember(cx)
         })
+        .detach();
+    language_server
+        .on_notification::<TailwindProjectInitialized, _>(move |_, cx| remember(cx))
         .detach();
 }
 
@@ -197,7 +218,8 @@ impl ServerReports {
         self.complaints.remove(&server_id);
         self.publishes.remove(&server_id);
         self.failed_checks.remove(&server_id);
-        self.has_loaded_project.remove(&server_id);
+        self.loaded_project_at.remove(&server_id);
+        self.asked_at.remove(&server_id);
         self.known_since.remove(&server_id);
         self.started_again.remove(&server_id);
     }
@@ -316,9 +338,28 @@ impl LspStore {
             .collect()
     }
 
-    /// Whether the server said that it has loaded the project. Only that of C# does.
-    pub fn has_loaded_project(&self, server_id: LanguageServerId) -> bool {
-        self.feather_reports.has_loaded_project.contains(&server_id)
+    /// When the server said for the first time that it has loaded the project. Only those of C# and
+    /// Tailwind do.
+    pub fn loaded_project_at(&self, server_id: LanguageServerId) -> Option<Instant> {
+        self.feather_reports
+            .loaded_project_at
+            .get(&server_id)
+            .copied()
+    }
+
+    /// Whether the server may be asked now, because the last question is at least `pause` ago. When
+    /// it may, this counts as the next question.
+    pub fn take_turn(&mut self, server_id: LanguageServerId, pause: Duration, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        let asked_at = &mut self.feather_reports.asked_at;
+        if asked_at
+            .get(&server_id)
+            .is_some_and(|asked_at| now - *asked_at < pause)
+        {
+            return false;
+        }
+        asked_at.insert(server_id, now);
+        true
     }
 
     /// The last problems that the server sent for a file on its own, not as an answer.
@@ -599,6 +640,30 @@ impl LspStore {
             .map(|snapshot| snapshot.version)
     }
 
+    /// After an error in a CSS file is mended, the server of Tailwind stays silent until a file is
+    /// opened. A new text on the disk is the moment to try, as long as it has never said anything
+    /// about the file.
+    pub(super) fn wake_silent_tailwind(&mut self, buffer: &Entity<Buffer>, cx: &mut Context<Self>) {
+        let Some(abs_path) = File::from_dyn(buffer.read(cx).file()).map(|file| file.abs_path(cx))
+        else {
+            return;
+        };
+        let silent = self
+            .language_server_ids_for_opened_buffer(buffer.read(cx).remote_id())
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|id| {
+                self.language_server_adapter_for_id(*id)
+                    .is_some_and(|adapter| adapter.name == *TAILWIND_SERVER)
+                    && self.last_publish(*id, &abs_path).count == 0
+            })
+            .collect::<Vec<_>>();
+        for id in silent {
+            self.send_text_again(buffer, id, cx);
+        }
+    }
+
     /// Sends the server the text again. A server that does not answer questions about problems says
     /// something about a text only after a change, and some do nothing when the new text is the
     /// same. So this makes a change and takes it back. That of C does not look at a change that
@@ -606,6 +671,9 @@ impl LspStore {
     ///
     /// The changes have a range when the server takes parts of a text, as those of the editor.
     /// vtsls computes the range that is missing from the wrong text, and ends itself.
+    ///
+    /// That of Tailwind gives up the whole project when a CSS file of it has an error, without a
+    /// word. It tries again only when a file is opened, so this closes the file and opens it.
     pub fn send_text_again(
         &mut self,
         buffer_handle: &Entity<Buffer>,
@@ -636,6 +704,14 @@ impl LspStore {
             .get_mut(&server_id)?;
         let snapshot = sent.last()?.snapshot.clone();
         let text = snapshot.text_with_line_endings();
+        if adapter.name == *TAILWIND_SERVER {
+            let language_id = adapter.language_id(&buffer.language()?.name());
+            let version = sent.last()?.version + 1;
+            sent.push(LspBufferSnapshot { version, snapshot });
+            server.unregister_buffer(uri.clone());
+            server.register_buffer(uri, language_id, version, text);
+            return Some(());
+        }
         let line_break = snapshot.line_ending().as_str();
         let start = lsp::Position::new(0, 0);
         let end = point_to_lsp(snapshot.max_point_utf16());
