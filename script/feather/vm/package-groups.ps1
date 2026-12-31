@@ -8688,7 +8688,7 @@ $global:LASTEXITCODE = 0
         Set-Checks @(
             (New-Check "exit code 0" ($run.Exit -eq 0) "$($run.Exit) after $($run.Seconds) s: $($run.Output) $($run.Problem)"),
             (New-Check "the JSON names the session" ($session.name -eq 'Vm task' -and $session.agent -eq 'claude' -and $session.prompt -eq 'sent' -and $session.folder -eq $other -and $null -eq $session.branch -and $session.session_id) $run.Output),
-            (New-Check "the options at the program" ($start -like "*--model opus --permission-mode plan --name Vm task --add-dir $tasks --settings *") $start),
+            (New-Check "the options at the program" ($start -like "*--model opus --permission-mode plan --name Vm task --add-dir $tasks --mcp-config *.json --settings *") $start),
             (New-Check "the prompt was sent" ($prompt -match ' read work 3\s*$') $prompt),
             (New-Check "it works in its project" ($folder -like "*folder=$other") $folder),
             (New-Check "the director kept the focus" ($draft -match ' read draft kept\s*$') $draft),
@@ -8772,7 +8772,7 @@ $global:LASTEXITCODE = 0
         Set-Checks @(
             (New-Check "exit code 0 and the prompt sent" ($run.Exit -eq 0 -and $run.Session.prompt -eq 'sent') "$($run.Exit): $($run.Output) $($run.Problem)"),
             (New-Check "the name in the JSON" ($run.Session.name -ceq $name) "$($run.Session.name)"),
-            (New-Check "the name at the program, with the settings after it" ($start -clike "*--name $name --settings *") $start),
+            (New-Check "the name at the program, with the tools and settings after it" ($start -clike "*--name $name --mcp-config *.json --settings *") $start),
             (New-Check "nothing of it runs" (-not $ran) "notepad runs: $ran"))
     }
 
