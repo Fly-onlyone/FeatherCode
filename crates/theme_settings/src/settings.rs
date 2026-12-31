@@ -402,6 +402,16 @@ impl ThemeSettings {
         self.ide_zoom_percent
     }
 
+    /// Feather: keeps the zoom of the IDE out of a program that only shares its settings. A later
+    /// change of the settings brings it back.
+    pub fn ignore_ide_zoom(cx: &mut App) {
+        let settings = Self {
+            ide_zoom_percent: DEFAULT_IDE_ZOOM,
+            ..Self::get_global(cx).clone()
+        };
+        Self::override_global(settings, cx);
+    }
+
     /// Returns the buffer font size.
     pub fn buffer_font_size(&self, cx: &App) -> Pixels {
         self.unzoomed_buffer_font_size(cx) * self.ide_zoom()

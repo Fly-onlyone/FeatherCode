@@ -83,6 +83,8 @@
 #   T54  limit 26: a script starts sessions of the made-up claude with
 #        "feathercode --new-session": behind the tab in use, in new worktrees, in a
 #        folder that nobody trusted, and each error with its exit code.
+#   T55  the toolbox without the worktrees of sessions and at every zoom, and Ctrl
+#        with =, - and 0 in the editor, terminal, tool windows, a session, Settings.
 #   T56  limit 34, not measured: the code tools of agents through the installed
 #        program and the made-up claude, a second Windows account, and sessions
 #        that are kept when the window closes. The real Claude Code is checked by
