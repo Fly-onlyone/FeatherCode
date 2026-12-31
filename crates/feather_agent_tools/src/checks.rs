@@ -13,11 +13,12 @@ use crate::{
         OpenFile, POLL_INTERVAL, bring_up_to_date, how_it_ended, is_language_loading,
         is_request_of_the_editor, is_unsaved, open_text, pending_work, position,
     },
-    routing,
+    routing::{self, Place},
 };
 use anyhow::Result;
 use collections::{HashMap, HashSet};
-use futures::{FutureExt as _, future::join_all, pin_mut, select_biased};
+use fs::Fs;
+use futures::{FutureExt as _, StreamExt as _, future::join_all, pin_mut, select_biased};
 use gpui::{App, AppContext as _, AsyncApp, Entity, Subscription, Task};
 use language::{Buffer, DiagnosticSeverity, LanguageServerId, LocalFile as _, Point, ServerHealth};
 use project::{
@@ -34,6 +35,7 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+use util::ResultExt as _;
 
 /// How long a server has to be idle before it is asked. rust-analyzer begins to load a project
 /// only after it says that it runs, and until then it knows no problems.
@@ -54,13 +56,11 @@ const WORK_FOR_ANSWER: Duration = Duration::from_millis(500);
 /// These pass a question on to the server of TypeScript itself.
 const TYPESCRIPT_SERVERS: [&str; 2] = ["vtsls", "typescript-language-server"];
 /// Feather attaches these beside the main server of a language. They say nothing at all when the
-/// project has nothing for them: Tailwind without its configuration, and the other two never, one
-/// shows the versions of npm packages and one completes abbreviations.
-const SILENT_COMPANIONS: [&str; 3] = [
-    "tailwindcss-language-server",
-    "package-version-server",
-    "emmet-language-server",
-];
+/// project has nothing for them. These two never do: one shows the versions of npm packages, and
+/// one completes abbreviations.
+const SILENT_COMPANIONS: [&str; 2] = ["package-version-server", "emmet-language-server"];
+/// Is such a companion only in a project without a sign of Tailwind.
+const TAILWIND_SERVER: &str = "tailwindcss-language-server";
 /// How long the silence of a companion has to last after its start, when it looks for its
 /// configuration, and after a question. Tailwind waits half a second before it answers.
 const COMPANION_START: Duration = Duration::from_secs(5);
@@ -187,8 +187,15 @@ async fn check_file(
         let now = cx.background_executor().now();
         let finished = cx.update(|cx| {
             let progress = check.look(now, cx);
+            if check.has_to_look_for_tailwind {
+                return None;
+            }
             check.finish(file, progress, now >= deadline, options, cx)
         });
+        if check.has_to_look_for_tailwind {
+            check.look_for_tailwind(cx).await;
+            continue;
+        }
         if let Some(checked) = finished {
             if checked.status != CheckStatus::Checked || check.is_about_the_present_text(cx).await?
             {
@@ -201,6 +208,54 @@ async fn check_file(
             .timer(POLL_INTERVAL.min(time_left))
             .await;
     }
+}
+
+/// Whether the project has a sign of Tailwind: in the file, or in a folder above it up to the root
+/// of the working copy.
+async fn uses_tailwind(fs: &dyn Fs, place: &Place, text: &str) -> bool {
+    if ["@tailwind", "\"tailwindcss", "'tailwindcss"]
+        .iter()
+        .any(|sign| text.contains(sign))
+    {
+        return true;
+    }
+    let root = match routing::root_of_working_copy(fs, &place.abs_path).await {
+        Some(root) => root,
+        None => {
+            let depth = place.path.path.components().count();
+            match place.abs_path.ancestors().nth(depth) {
+                Some(root) => root.to_path_buf(),
+                None => return false,
+            }
+        }
+    };
+    let folders = place
+        .abs_path
+        .ancestors()
+        .skip(1)
+        .take_while(|folder| folder.starts_with(&root));
+    for folder in folders {
+        // A folder without this file has no sign in it.
+        if let Ok(package) = fs.load(&folder.join("package.json")).await
+            && package.contains("tailwindcss")
+        {
+            return true;
+        }
+        let Some(mut entries) = fs.read_dir(folder).await.log_err() else {
+            continue;
+        };
+        while let Some(entry) = entries.next().await {
+            let is_configuration = entry.log_err().is_some_and(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("tailwind.config."))
+            });
+            if is_configuration {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 enum Started {
@@ -220,6 +275,9 @@ struct Check {
     had_file_open: HashSet<LanguageServerId>,
     text: clock::Global,
     questions: HashMap<LanguageServerId, Question>,
+    /// `None` until someone has looked, which only a file with a server for Tailwind needs.
+    uses_tailwind: Option<bool>,
+    has_to_look_for_tailwind: bool,
 }
 
 /// What a server was asked about the current text.
@@ -371,6 +429,8 @@ impl Check {
             had_file_open,
             text,
             questions: HashMap::default(),
+            uses_tailwind: None,
+            has_to_look_for_tailwind: false,
         }))
     }
 
@@ -381,6 +441,7 @@ impl Check {
             // All answers so far were about another text.
             self.text = version;
             self.questions.clear();
+            self.uses_tailwind = None;
             self.had_file_open = self
                 .lsp_store
                 .read(cx)
@@ -421,7 +482,7 @@ impl Check {
                 is_not_ready: false,
                 is_final,
             };
-            let is_companion = SILENT_COMPANIONS.contains(&name.as_str());
+            let is_companion = self.is_companion(&name);
             let missing = match server.state {
                 FileServerState::Stopped => Some(not_ready("was stopped".to_string(), true)),
                 FileServerState::Failed(error) if is_companion => {
@@ -485,6 +546,25 @@ impl Check {
             self.ask_for_answer(id, &name, cx);
         }
         progress
+    }
+
+    /// Whether the server only accompanies others here, so that they do not need it.
+    fn is_companion(&mut self, name: &str) -> bool {
+        if name != TAILWIND_SERVER {
+            return SILENT_COMPANIONS.contains(&name);
+        }
+        self.has_to_look_for_tailwind |= self.uses_tailwind.is_none();
+        self.uses_tailwind == Some(false)
+    }
+
+    async fn look_for_tailwind(&mut self, cx: &mut AsyncApp) {
+        let place = &self.file.place;
+        let fs = place
+            .project
+            .read_with(cx, |project, _| project.fs().clone());
+        let text = self.file.buffer.read_with(cx, |buffer, _| buffer.text());
+        self.uses_tailwind = Some(uses_tailwind(fs.as_ref(), place, &text).await);
+        self.has_to_look_for_tailwind = false;
     }
 
     /// Takes in what was changed on the disk during the check. `false` when that is another text.

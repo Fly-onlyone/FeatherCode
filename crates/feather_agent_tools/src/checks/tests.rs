@@ -6,14 +6,17 @@ use crate::{
         publish, repository, wait,
     },
 };
-use futures::{StreamExt as _, channel::mpsc::UnboundedReceiver, future};
+use futures::{channel::mpsc::UnboundedReceiver, future};
 use gpui::{Global, TestAppContext, UpdateGlobal as _};
 use language::{FakeLspAdapter, Language, LanguageConfig, LanguageMatcher};
 use lsp::{FakeLanguageServer, notification::DidSaveTextDocument};
 use settings::SettingsStore;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use util::path;
 
@@ -1155,6 +1158,88 @@ async fn a_companion_that_dies_is_not_needed(cx: &mut TestAppContext) {
         note(&checked).contains("tailwindcss-language-server has ended"),
         "{checked:?}"
     );
+}
+
+#[gpui::test]
+async fn tailwind_is_needed_where_the_project_uses_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _answering = answering_server(&fixture, None, Vec::new());
+    let _companion = companion(&fixture);
+    let (_project, session) = fixture.rust_project(cx).await;
+    let package = r#"{ "devDependencies": { "tailwindcss": "4.1.0" } }"#;
+    // Outside of the working copy.
+    let outside = path!("/package.json");
+    fixture
+        .fs
+        .insert_file(outside, package.as_bytes().to_vec())
+        .await;
+    let folder = path!("/project/src");
+    fixture
+        .fs
+        .insert_tree(folder, json!({ "deep": { "style.rs": "fn style() {}\n" } }))
+        .await;
+    cx.run_until_parked();
+    let file = path!("/project/src/deep/style.rs");
+    let checked = check_one(&session, file, 20, cx).await;
+    assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
+
+    for (sign, text) in [
+        (path!("/project/package.json"), package),
+        (
+            path!("/project/src/tailwind.config.ts"),
+            "export default {}",
+        ),
+        (file, "@tailwind base;"),
+        (file, "@import \"tailwindcss\";"),
+        (file, "@import 'tailwindcss/theme';"),
+    ] {
+        fixture.fs.insert_file(sign, text.as_bytes().to_vec()).await;
+        cx.run_until_parked();
+        let checked = check_one(&session, file, 20, cx).await;
+        assert_eq!(checked.status, CheckStatus::Incomplete, "{sign}: {text}");
+        assert_eq!(checked.checked_by, ["answerer"]);
+        if sign == file {
+            fixture
+                .fs
+                .insert_file(file, b"fn style() {}\n".to_vec())
+                .await;
+        } else {
+            fixture
+                .fs
+                .remove_file(Path::new(sign), fs::RemoveOptions::default())
+                .await
+                .unwrap();
+        }
+        cx.run_until_parked();
+    }
+    let checked = check_one(&session, file, 20, cx).await;
+    assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
+}
+
+#[gpui::test]
+async fn a_tailwind_that_cannot_start_is_missed_where_it_is_used(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _answering = answering_server(&fixture, None, Vec::new());
+    let _companion = fixture.rust_server(FakeLspAdapter {
+        name: "tailwindcss-language-server",
+        capabilities: capabilities(),
+        initializer: Some(Box::new(|server| {
+            server.set_request_handler::<lsp::request::Initialize, _, _>(|_, _| {
+                future::ready(Err(anyhow::anyhow!("no memory")))
+            });
+        })),
+        ..Default::default()
+    });
+    let (_project, session) = fixture.rust_project(cx).await;
+    let checked = check_one(&session, MAIN, 30, cx).await;
+    assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
+    fixture
+        .fs
+        .insert_file(path!("/project/tailwind.config.js"), b"{}".to_vec())
+        .await;
+    let checked = check_one(&session, MAIN, 30, cx).await;
+    assert_eq!(checked.status, CheckStatus::Incomplete);
+    assert!(note(&checked).contains("no memory"), "{checked:?}");
 }
 
 #[gpui::test]

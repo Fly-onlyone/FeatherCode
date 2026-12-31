@@ -240,6 +240,11 @@ async fn canonical(fs: &dyn Fs, path: &Path) -> Result<PathBuf> {
     Ok(SanitizedPath::new(&path).as_path().to_path_buf())
 }
 
+/// The folder of the working copy that a file belongs to.
+pub(crate) async fn root_of_working_copy(fs: &dyn Fs, abs_path: &Path) -> Option<PathBuf> {
+    Some(working_copy_of(fs, abs_path).await?.root)
+}
+
 async fn working_copy_of(fs: &dyn Fs, abs_path: &Path) -> Option<WorkingCopy> {
     for folder in abs_path.ancestors() {
         let dot_git = folder.join(".git");
