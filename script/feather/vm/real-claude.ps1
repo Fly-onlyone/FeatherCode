@@ -11,8 +11,9 @@
 # -Prepare restores the checkpoint, installs Feather, MinGit, rustup with
 # rust-analyzer and rustfmt, and Claude Code by its native installer
 # (https://code.claude.com/docs/en/setup). It starts Claude Code's sign-in in the
-# guest, which it leaves running, and puts the sign-in address on this computer's
-# clipboard, so that the user only signs in. -LoginLink copies the address again.
+# guest, which it leaves running. -LoginLink puts the sign-in address on this
+# computer's clipboard. Run it only when the user is ready, because it replaces
+# what they have there.
 # -Check uses the user's subscription, with the small model and short prompts.
 # -Finish signs out, shuts the guest down and restores the checkpoint.
 #
@@ -366,9 +367,11 @@ function Set-SignInFocus {
     Wait-ScreenSettled -TimeoutSec 3 -What "the terminal has the keyboard"
 }
 
-# Presses c at Claude Code's sign-in, which copies the address, and puts it on this computer's
-# clipboard without printing it. $false when the guest's clipboard got no address.
+# Presses c at Claude Code's sign-in, which copies the address in the guest. $false when the guest's
+# clipboard got no address. The address is never printed, and only -ToUser puts it on this
+# computer's clipboard.
 function Copy-SignInAddress {
+    param([switch]$ToUser)
     Set-SignInFocus
     [void](Invoke-GuestCode -Code "Set-Clipboard -Value 'nothing'")
     Send-Text "c"
@@ -377,7 +380,7 @@ function Copy-SignInAddress {
         Start-Sleep -Seconds 2
         $address = ConvertFrom-GuestData (Invoke-GuestCode -Code $code -TimeoutSec 90)
         if ($address -match '^https://(claude\.ai|claude\.com|platform\.claude\.com|console\.anthropic\.com)/\S+$') {
-            Set-Clipboard -Value $address
+            if ($ToUser) { Set-Clipboard -Value $address }
             return $true
         }
     }
@@ -387,6 +390,7 @@ function Copy-SignInAddress {
 # /login and the first way to sign in, which is the subscription. A second try covers a question
 # about the folder, which takes the first Enter.
 function Start-SignIn {
+    param([switch]$ToUser)
     foreach ($attempt in 1..2) {
         Set-SignInFocus
         Send-Keys (@("backspace") * 12)
@@ -395,7 +399,7 @@ function Start-SignIn {
         Wait-ScreenSettled -TimeoutSec 8 -MinSec 4 -What "the ways to sign in"
         Send-Keys "enter"
         Wait-ScreenSettled -TimeoutSec 20 -MinSec 8 -What "the sign-in"
-        if (Copy-SignInAddress) { return $true }
+        if (Copy-SignInAddress -ToUser:$ToUser) { return $true }
     }
     $false
 }
@@ -621,14 +625,15 @@ $data | Add-Member -NotePropertyName projects -NotePropertyValue $projects -Forc
     Start-GuestExe -Exe $script:guestPowershell -Arguments "-NoLogo", "-NoExit", "-WindowStyle", "Maximized", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
         ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($open)))
     Wait-ScreenSettled -TimeoutSec 40 -MinSec 15 -What "Claude Code has started"
-    $copied = Start-SignIn
+    $hasAddress = Start-SignIn
     Shot "sign-in-waits" | Out-Null
 
-    if ($copied) {
+    if ($hasAddress) {
         @"
 
-The sign-in waits in the guest, and its address is on this computer's clipboard. The user only does this:
-1. Open the address in a browser here, sign in, and copy the code that the page shows.
+The sign-in waits in the guest. When the user is ready, run -LoginLink: it puts a fresh address on their
+clipboard. Then the user only does this:
+1. Paste the address into a browser here, sign in, and copy the code that the page shows.
 2. Open the guest's window (vmconnect.exe localhost "$VmName"; the basic session is enough),
    choose Clipboard > Type clipboard text, and press Enter.
 3. Tell the director: signed in.
@@ -637,9 +642,7 @@ Then run -Check. The sign-in stays in the running guest until -Finish. Take no c
     } else {
         @"
 
-The guest runs, and the sign-in gave no address. Read the screenshot 'sign-in-waits', run -LoginLink,
-and see the picture again. When an address is on the clipboard, the user does: sign in with it,
-type the code into the guest's window (Clipboard > Type clipboard text, Enter), and say: signed in.
+The guest runs, and the sign-in gave no address. Read the screenshot 'sign-in-waits' and repair that first.
 "@
     }
 }
@@ -649,7 +652,7 @@ function Invoke-LoginLink {
     [void](Read-State)
     Assert-Running
     # The sign-in can be gone from the screen, as after a wrong code.
-    if (-not (Copy-SignInAddress) -and -not (Start-SignIn)) {
+    if (-not (Copy-SignInAddress -ToUser) -and -not (Start-SignIn -ToUser)) {
         Shot "sign-in-missing" | Out-Null
         throw "the guest gave no sign-in address; read the screenshot 'sign-in-missing'"
     }
