@@ -149,6 +149,8 @@ pub struct FormatReport {
 pub struct FileServer {
     pub name: LanguageServerName,
     pub state: FileServerState,
+    /// Of a server that starts or runs.
+    pub live_id: Option<LanguageServerId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -425,7 +427,17 @@ impl LspStore {
                         _ => "is starting",
                     }),
                 };
-                Some(FileServer { name, state })
+                let live_id = server_id.filter(|_| {
+                    matches!(
+                        state,
+                        FileServerState::Starting(_) | FileServerState::Running(_)
+                    )
+                });
+                Some(FileServer {
+                    name,
+                    state,
+                    live_id,
+                })
             })
             .collect()
     }

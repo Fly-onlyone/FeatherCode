@@ -8,6 +8,7 @@
 mod changes;
 mod checks;
 mod hosted_projects;
+mod kept_files;
 mod lookups;
 mod open_files;
 mod relay;

@@ -6,9 +6,10 @@ use crate::{
     },
 };
 use futures::{StreamExt as _, channel::mpsc::UnboundedReceiver, future};
-use gpui::{Global, TestAppContext};
-use language::FakeLspAdapter;
+use gpui::{Global, TestAppContext, UpdateGlobal as _};
+use language::{FakeLspAdapter, Language, LanguageConfig, LanguageMatcher};
 use lsp::{FakeLanguageServer, notification::DidSaveTextDocument};
+use settings::SettingsStore;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -1083,5 +1084,65 @@ async fn a_companion_that_cannot_start_is_not_needed(cx: &mut TestAppContext) {
         "no runtime library",
     ] {
         assert!(note(&checked).contains(part), "{checked:?}");
+    }
+}
+
+/// Feather does this when it loads a language for the first time.
+fn change_settings(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store
+                .set_extension_settings(
+                    settings::ExtensionsSettingsContent {
+                        all_languages: Default::default(),
+                    },
+                    cx,
+                )
+                .unwrap();
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_file_of_another_language_does_not_stop_the_servers(cx: &mut TestAppContext) {
+    let data = path!("/project/data.json");
+    let fixture = Fixture::new(cx);
+    let mut servers = answering_server(&fixture, None, Vec::new());
+    let languages = &fixture.app_state.languages;
+    languages.add(Arc::new(Language::new(
+        LanguageConfig {
+            name: "JSON".into(),
+            matcher: Arc::new(LanguageMatcher {
+                path_suffixes: vec!["json".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        None,
+    )));
+    let mut data_servers = languages.register_fake_lsp(
+        "JSON",
+        FakeLspAdapter {
+            name: "data",
+            capabilities: capabilities(),
+            ..Default::default()
+        },
+    );
+    let (_project, session) = fixture.rust_project(cx).await;
+    fixture.fs.insert_file(data, b"{}".to_vec()).await;
+    cx.run_until_parked();
+
+    for _ in 0..2 {
+        let checked = check_one(&session, MAIN, 30, cx).await;
+        assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
+        change_settings(cx);
+        check_one(&session, data, 5, cx).await;
+        change_settings(cx);
+    }
+    for servers in [&mut servers, &mut data_servers] {
+        assert!(servers.next().await.is_some());
+        let another = servers.next().now_or_never().flatten();
+        assert!(another.is_none(), "the server was started again");
     }
 }

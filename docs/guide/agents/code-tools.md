@@ -54,6 +54,8 @@ The file decides, not the window in front.
 * A worktree that is not open, such as one that Claude Code made during the session, is loaded without showing it. It closes 10 minutes after the last call. At most two are loaded at a time.
 * Any other file is refused.
 
+After a call, the language servers keep running for 10 minutes, also when no tab needs them. So the next check does not wait for them to load the project again.
+
 {% hint style="info" %}
 A worktree that Feather loads this way needs its own language server, and for Rust its own `cargo check` and `target` folder. In a big repository that takes much memory and disk space, and the first check is slow.
 

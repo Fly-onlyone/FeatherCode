@@ -12,6 +12,7 @@ mod tests;
 
 use crate::{
     AgentToolsSettings, SERVER_NAME, ToolSession,
+    kept_files::SessionFiles,
     relay::{RELAY_ARGUMENT, SOCKET_VARIABLE, TOKEN_VARIABLE},
     tools,
 };
@@ -107,6 +108,7 @@ struct Access {
     config_path: PathBuf,
     next_connection: Cell<u64>,
     connections: RefCell<HashMap<u64, Task<()>>>,
+    _files: SessionFiles,
 }
 
 impl Drop for Access {
@@ -189,6 +191,7 @@ pub fn register(session: ToolSession, file_id: Uuid, cx: &mut App) -> Task<Resul
         .context("could not write the file for the code tools of an agent")?;
 
         let token = hash_of(token.as_bytes());
+        let files = cx.update(|cx| SessionFiles::new(&session, cx));
         let access = Rc::new(Access {
             session,
             token,
@@ -196,6 +199,7 @@ pub fn register(session: ToolSession, file_id: Uuid, cx: &mut App) -> Task<Resul
             config_path,
             next_connection: Cell::new(0),
             connections: RefCell::default(),
+            _files: files,
         });
         accesses.borrow_mut().insert(token, Rc::downgrade(&access));
         Ok(Registration { access })

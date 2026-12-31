@@ -1,11 +1,12 @@
 use super::*;
 use crate::{
     hosted_projects::IDLE_TIME,
-    open_files::open_text,
-    test_support::{Fixture, wait},
+    open_files::{OpenFile, open_text},
+    test_support::{Fixture, capabilities, wait},
 };
 use collections::HashSet;
 use gpui::TestAppContext;
+use language::FakeLspAdapter;
 use project::trusted_worktrees::{self, PathTrust};
 use serde_json::json;
 use std::{cell::RefCell, time::Duration};
@@ -300,14 +301,21 @@ async fn a_loaded_project_ends_when_its_worktree_is_deleted(cx: &mut TestAppCont
     add_worktree(&fixture, path!("/repo"), "feature", path!("/feature")).await;
     let project = fixture.open(&[path!("/repo")], cx).await;
     let session = fixture.session(&project);
-    let loaded = {
+    let _servers = fixture.rust_server(FakeLspAdapter {
+        capabilities: capabilities(),
+        ..Default::default()
+    });
+    let (loaded, buffer) = {
         let place = place(&session, path!("/feature/main.rs"), cx)
             .await
             .unwrap();
-        place.project.downgrade()
+        let file = OpenFile::open(place, &mut cx.to_async()).await.unwrap();
+        cx.run_until_parked();
+        (file.place.project.downgrade(), file.buffer.downgrade())
     };
     wait(Duration::from_secs(30), cx);
     assert!(loaded.upgrade().is_some());
+    assert!(buffer.upgrade().is_some(), "the file is kept open");
     fixture
         .fs
         .remove_file(
@@ -318,6 +326,8 @@ async fn a_loaded_project_ends_when_its_worktree_is_deleted(cx: &mut TestAppCont
         .unwrap();
     wait(Duration::from_secs(2), cx);
     assert!(loaded.upgrade().is_none());
+    // A file would hold the worktree, which watches its folder.
+    assert!(buffer.upgrade().is_none());
 }
 
 #[gpui::test]

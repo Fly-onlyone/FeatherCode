@@ -1,7 +1,7 @@
 //! Working copies of a session that no window shows: Feather loads them for the tools, and lets go
 //! of them again. The language servers of a closed window are handled the same way.
 
-use crate::ClosedWindowServers;
+use crate::{ClosedWindowServers, kept_files};
 use anyhow::{Result, anyhow, bail};
 use collections::{HashMap, HashSet};
 use futures::{
@@ -265,11 +265,13 @@ fn end(keeping: Keeping, cx: &mut App) {
     match keeping.kept {
         Kept::Project { loading, .. } => {
             if let Some(Ok(project)) = loading.peek() {
+                kept_files::let_go(project.entity_id(), cx);
                 let lsp_store = project.read(cx).lsp_store();
                 lsp_store.update(cx, |lsp_store, cx| lsp_store.stop_all_language_servers(cx));
             }
         }
         Kept::Servers(project) => {
+            kept_files::let_go(project.entity_id(), cx);
             if let Some(project) = project.upgrade()
                 && let Some(servers) = cx.try_global::<ClosedWindowServers>().copied()
             {

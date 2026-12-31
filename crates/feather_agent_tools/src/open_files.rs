@@ -3,6 +3,7 @@
 
 use crate::{
     hosted_projects::{self, InUse},
+    kept_files::{self, UsedFile},
     routing::Place,
 };
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
@@ -29,12 +30,29 @@ pub(crate) const SERVER_ENDED: &str = "has ended unexpectedly. The user can star
 /// How often the text is read again when the file changes at the same time.
 const READ_ATTEMPTS: usize = 5;
 
-/// A file whose servers have it open as long as this lives.
+/// A file whose servers have it open as long as this lives, and for a while after it.
 pub(crate) struct OpenFile {
     pub place: Place,
     pub buffer: Entity<Buffer>,
     _servers: Option<InUse>,
-    _handle: OpenLspBufferHandle,
+    handle: OpenLspBufferHandle,
+    cx: AsyncApp,
+}
+
+impl Drop for OpenFile {
+    fn drop(&mut self) {
+        let file = UsedFile {
+            project: self.place.project.downgrade(),
+            session_project: self.place.session_project,
+            worktree_id: self.place.path.worktree_id,
+            buffer: self.buffer.clone(),
+            _handle: self.handle.clone(),
+        };
+        // The app can be borrowed where this is dropped.
+        self.cx
+            .spawn(async move |cx| cx.update(|cx| kept_files::keep(file, cx)))
+            .detach();
+    }
 }
 
 impl OpenFile {
@@ -57,7 +75,8 @@ impl OpenFile {
             place,
             buffer,
             _servers: servers,
-            _handle: handle,
+            handle,
+            cx: cx.clone(),
         }
     }
 

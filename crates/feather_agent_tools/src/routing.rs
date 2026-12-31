@@ -13,7 +13,7 @@ use crate::{
 };
 use anyhow::{Context as _, Result, anyhow, ensure};
 use fs::Fs;
-use gpui::{App, AsyncApp, Entity};
+use gpui::{App, AsyncApp, Entity, EntityId};
 use project::{
     Project, ProjectPath, WorktreeId, is_submodule_git_dir, trusted_worktrees::TrustedWorktrees,
 };
@@ -37,6 +37,8 @@ pub(crate) struct Place {
     pub path: ProjectPath,
     /// As it is on the disk, without links.
     pub abs_path: PathBuf,
+    /// The project of the session that asks.
+    pub session_project: EntityId,
     /// A project that no window shows stays as long as this lives.
     _in_use: Option<Rc<InUse>>,
 }
@@ -99,7 +101,7 @@ pub(crate) async fn place_of(
             None => false,
         };
         if !is_another_working_copy {
-            return place_in(project, root, abs_path, None);
+            return place_in(session, project, root, abs_path, None);
         }
     }
 
@@ -122,7 +124,7 @@ pub(crate) async fn place_of(
             .filter(|root| root.abs_path.starts_with(&working_copy.root));
         if let Some(root) = root {
             cx.update(|cx| ensure_usable(&other, cx))?;
-            return place_in(other, root, abs_path, None);
+            return place_in(session, other, root, abs_path, None);
         }
     }
     if !matches!(working_copy.git, GitFolder::LinkedWorktree(_)) {
@@ -132,10 +134,11 @@ pub(crate) async fn place_of(
     cx.update(|cx| ensure_usable(&loaded, cx))?;
     let roots = roots_of(&loaded, fs, cx).await;
     let root = nearest_root(&roots, &abs_path).ok_or_else(outside)?;
-    place_in(loaded, root, abs_path, Some(Rc::new(in_use)))
+    place_in(session, loaded, root, abs_path, Some(Rc::new(in_use)))
 }
 
 fn place_in(
+    session: &ToolSession,
     project: Entity<Project>,
     root: &Root,
     abs_path: PathBuf,
@@ -150,6 +153,7 @@ fn place_in(
         project,
         path,
         abs_path,
+        session_project: session.project.entity_id(),
         _in_use: in_use,
     })
 }
