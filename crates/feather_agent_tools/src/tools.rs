@@ -40,9 +40,10 @@ pub(crate) fn add_tools(server: &mut McpServer, session: &ToolSession) {
 /// on every file that you changed, before you report a task as done.
 ///
 /// Each file has a `status`. `checked` means that every language server of the file has confirmed
-/// this text, for Rust also with `cargo check`. `note` names a server that only accompanies another
-/// one and had nothing to say, as that of Tailwind in a project without it. Only then does an empty `problems` list mean that
-/// the file is fine. `incomplete`: something is missing, and `note` says what: a server did not
+/// this text, for Rust also with `cargo check`. Only then does an empty `problems` list mean that
+/// the file is fine. `note` can name a server that only accompanies another one and had nothing to
+/// say, as that of Tailwind in a project without it.
+/// `incomplete`: something is missing, and `note` says what: a server did not
 /// confirm in time, cargo stopped at errors in other files (repair those first, then check
 /// again), or no module includes the file. `problems` holds what is known. `not_ready`: the server
 /// starts, loads the project or failed; try again later. When `note` says that a server has ended,
