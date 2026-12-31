@@ -9248,6 +9248,87 @@ function Get-ToolFolders {
     @([regex]::Matches($said, '(?m)^folder=(\S+)') | ForEach-Object { $_.Groups[1].Value })
 }
 
+# Where a control with this name lies, for a pointer that rests on a part of it.
+function Get-ControlArea {
+    param([Parameter(Mandatory)][string]$Pattern)
+    $code = $script:GuestTypes + "`n" + @'
+[void][VmTest.Windows]::SetProcessDPIAware()
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$automation = [System.Windows.Automation.AutomationElement]
+$everything = [System.Windows.Automation.Condition]::TrueCondition
+$ids = @(Get-Process feathercode -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+foreach ($window in $automation::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $everything)) {
+    if ($ids -notcontains $window.Current.ProcessId) { continue }
+    foreach ($element in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $everything)) {
+        $area = $element.Current.BoundingRectangle
+        if ($element.Current.Name -like '__PATTERN__' -and -not $area.IsEmpty) { "area=$([int]$area.Left),$([int]$area.Top),$([int]$area.Right),$([int]$area.Bottom)" }
+    }
+}
+'done'
+'@.Replace('__PATTERN__', $Pattern)
+    $said = Invoke-GuestCode -Code $code -TimeoutSec 90
+    if ($said -notmatch 'area=(-?\d+),(-?\d+),(-?\d+),(-?\d+)') { throw "no control '$Pattern'" }
+    [pscustomobject]@{ Left = [int]$Matches[1]; Top = [int]$Matches[2]; Right = [int]$Matches[3]; Bottom = [int]$Matches[4] }
+}
+
+# One picture of each visible part of keeping a session and of the code tools, in the given mode of
+# Feather and of Windows, beside its neighbours. The window is open before and after.
+function Add-LookPictures {
+    param([string]$Mode, [string]$Project)
+    Set-GuestSettings @{ theme = @{ mode = $Mode; light = "Material Lighter Contrast"; dark = "Material Oceanic Contrast" } }
+    Set-GuestLightMode $(if ($Mode -eq "light") { 1 } else { 0 })
+    Show-GuestWindow -ProcessName $app.Process | Out-Null
+    Show-SessionList
+    Wait-Settled "the $Mode theme" 3
+    # 1: both icons in one list, and the tooltip of the one of a kept session.
+    $row = Get-ControlArea "s56 look kept*Kept running by you*"
+    Move-Pointer -X ($row.Right - 52) -Y ([int](($row.Top + $row.Bottom) / 2))
+    Hold-For 2 -Reason "the tooltip of the icon opens"
+    Add-GuidePicture "look-1-$Mode"
+    # 2: the menu of the row, with the check mark.
+    Select-SessionRow "s56 look kept*" -Button right
+    Add-GuidePicture "look-2-$Mode"
+    Send-Keys "esc"
+    # 3: the menu of the header of the session.
+    Select-SessionRow "s56 look kept*"
+    Send-Keys "ctrl+alt+shift+i"
+    Wait-Settled "the menu of the header" 2
+    Add-GuidePicture "look-3-$Mode"
+    $entry = Invoke-NamedControl "Keep Running When Closed" -NoClick -TimeoutSec 4
+    Send-Keys "esc"
+    # 4: the row of the setting among its neighbours.
+    $before = @(Get-AppWindows).Count
+    Send-Keys "ctrl+alt+shift+k"
+    [void](Wait-Step "the settings window" 20 { @(Get-AppWindows).Count -gt $before })
+    Wait-Settled "the settings" 4
+    Add-GuidePicture "look-4-$Mode"
+    $setting = Invoke-NamedControl "Code Tools for Claude Code in a Terminal*" -NoClick -TimeoutSec 6
+    # Only the settings window has a button Cancel.
+    if (@(Get-AppWindows).Count -gt $before -and -not (Invoke-NamedControl "Cancel" -TimeoutSec 5)) { Send-Keys "esc" }
+    [void](Wait-Step "the settings are closed" 10 { @(Get-AppWindows).Count -le $before })
+    # 5: the question of Exit.
+    Show-GuestWindow -ProcessName $app.Process | Out-Null
+    Invoke-Palette "feather: quit"
+    $question = Wait-Question "kept running" 12
+    Add-GuidePicture "look-5-$Mode"
+    if ($question.Asked) { Send-Answer "Cancel" }
+    # 6: the tray, which lists the sessions of a closed window.
+    $closed = Close-AgentWindow
+    Hold-For 8 -Reason "the notifications of the closed window are gone from the middle of the picture"
+    $names = Get-TrayWindowNames "look-tray-$Mode" "Stop s56 look kept*"
+    Add-GuidePicture "look-6-$Mode"
+    Close-TrayWindow
+    [void](Invoke-GuestCode -Code "`$env:ZED_EXPERIMENTAL_A11Y = '1'; Start-Process -FilePath '$($app.Target)\feathercode.exe' -ArgumentList '`"$Project`"'")
+    [void](Wait-Step "the window is back" 40 { @(Get-AppWindows).Count -ge 1 })
+    Wait-Settled "the window again" 4
+    @(
+        (New-Check "${Mode}: the entry is in the menu of the header" $entry "not found"),
+        (New-Check "${Mode}: the setting is shown" $setting "not found"),
+        (New-Check "${Mode}: Exit asks about the kept session" $question.Asked $question.Text),
+        (New-Check "${Mode}: the tray names the kept session" (@($names | Where-Object { $_ -like "*Kept running by you*" }).Count -ge 1) ($names -join " | "))
+    )
+}
+
 # The kept case: the window closed, past the quiet minute, the tray, a message, then Stop.
 function Test-KeptSession {
     param([object]$Session, [string]$Project, [string]$TrayText, [string]$Prefix)
@@ -9611,6 +9692,28 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
             (New-Check "all processes of Feather ended" ($gone.Left.Count -eq 0) ($gone.Left -join " ; ")),
             (New-Check "no relay process" ($after -eq "relays=0") $after),
             (New-Check "no folder left in agent_tools" ($folders.Count -eq 0) ($folders -join ", "))) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T56.11" -Title "Pictures for the finish check, dark and light" -Expect "the list with both icons, both menus, the setting, the question of Exit and the tray" -LimitSec 900 {
+        $own = Start-ToolProject "look"
+        $script:stepProject = ""
+        Set-GuestFile $keymap '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus","ctrl-alt-shift-i":"agent::ToggleOptionsMenu","ctrl-alt-shift-k":["zed::OpenSettingsAt",{"path":"agent.terminal_code_tools"}]}}]'
+        $job = Start-ToolSession $own "s56 look job"
+        Send-ClaudeMessage $job.Agent "plan"
+        [void](Wait-ClaudeLine " pid=$($job.Agent) read plan" 30 "the job of the made-up claude")
+        [void](Start-ToolSession $own "s56 look kept")
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Show-SessionList
+        Select-SessionRow "s56 look kept*" -Button right
+        Select-Named "Keep Running When Closed"
+        Wait-Settled "the switch" 2
+        $checks = @(Add-LookPictures -Mode "dark" -Project $own)
+        $checks += Add-LookPictures -Mode "light" -Project $own
+        Set-GuestLightMode 1
+        Set-GuestSettings
+        Set-GuestFile $keymap $keys
+        $script:openProject = ""
+        Set-Checks $checks -Look "every 'look-<number>-<mode>' against the look standards" -Output (($checks | ForEach-Object { "$($_.Ok) $($_.Expected)" }) -join "`n")
     }
 
     Stop-App
