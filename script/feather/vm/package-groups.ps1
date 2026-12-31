@@ -9930,6 +9930,80 @@ function Get-WorkspaceFiles {
     }
 }
 
+# The processes of a language server: those of -Filter whose command line is like -Like.
+function Get-ServerIds {
+    param([string]$Filter, [string]$Like = "*")
+    $code = @'
+"ids=$(@(Get-CimInstance Win32_Process -Filter "__FILTER__" | Where-Object { "$($_.CommandLine)" -like '__LIKE__' } | ForEach-Object { $_.ProcessId }) -join ',')"
+'@.Replace('__FILTER__', $Filter).Replace('__LIKE__', $Like)
+    $said = Invoke-GuestCode -Code $code -InProcess
+    if ($said -notmatch 'ids=([\d,]*)') { throw "the guest did not list the server: $said" }
+    @($Matches[1] -split ',' | Where-Object { $_ })
+}
+
+function Stop-ServerProcesses {
+    param([string[]]$Ids)
+    if (-not $Ids) { throw "there is no process of the server to end" }
+    [void](Invoke-GuestCode -Code "Stop-Process -Id $($Ids -join ',') -Force -ErrorAction SilentlyContinue" -InProcess)
+}
+
+# Ends in the guest each process of the server that starts from now on, -After milliseconds old.
+function Start-ServerKiller {
+    param([string]$Filter, [string]$Like = "*", [Parameter(Mandatory)][int]$After)
+    $code = @'
+$old = @(__OLD__)
+$end = (Get-Date).AddSeconds(300)
+function Get-New { @(Get-CimInstance Win32_Process -Filter "__FILTER__" | Where-Object { "$($_.CommandLine)" -like '__LIKE__' -and $old -notcontains $_.ProcessId }) }
+Set-Content C:\vmtest\killer-ready.txt 'ready'
+while ((Get-Date) -lt $end -and -not (Test-Path C:\vmtest\killer-stop.txt)) {
+    if (Get-New) {
+        Start-Sleep -Milliseconds __AFTER__
+        foreach ($process in (Get-New)) {
+            Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+            Add-Content C:\vmtest\killed.txt "$($process.ProcessId) at $((Get-Date).ToString('HH:mm:ss.f'))"
+        }
+    }
+    Start-Sleep -Milliseconds 100
+}
+'@.Replace('__OLD__', ((Get-ServerIds $Filter $Like) -join ',')).Replace('__FILTER__', $Filter).Replace('__LIKE__', $Like).Replace('__AFTER__', "$After")
+    Set-GuestFile "C:\vmtest\killer.ps1" $code
+    [void](Invoke-GuestCode -Code "Remove-Item C:\vmtest\killed.txt, C:\vmtest\killer-ready.txt, C:\vmtest\killer-stop.txt -Force -ErrorAction SilentlyContinue; Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\vmtest\killer.ps1'" -InProcess)
+    [void](Wait-GuestFile "C:\vmtest\killer-ready.txt" 'ready' 30)
+}
+
+# What it has ended.
+function Stop-ServerKiller {
+    [void](Invoke-GuestCode -Code "Set-Content C:\vmtest\killer-stop.txt 'stop'" -InProcess)
+    "$(Get-GuestText 'C:\vmtest\killed.txt')".Trim() -replace '\s*\r?\n', '; '
+}
+
+# The server ends between two calls, and again before the new one has confirmed.
+function Test-ServerCrash {
+    param([int]$Agent, [string]$File, [string]$Name, [string]$Filter, [string]$Like = "*", [int]$After)
+    $note = { param($Which, $Answer) Add-CodeToolEvidence "$Name, $Which : $($Answer.Status) after $($Answer.Seconds) s; checked_by: $($Answer.CheckedBy); note: $($Answer.Note) $(if (-not $Answer.Status) { $Answer.Text })" }
+    $open = Get-Problems -Agent $Agent -File $File -Wait 900
+    & $note "before" $open
+    $old = @(Get-ServerIds $Filter $Like)
+    Stop-ServerProcesses $old
+    $second = Get-Problems -Agent $Agent -File $File -Wait 900 -Attempts 1
+    & $note "after it was ended" $second
+    $new = @(Get-ServerIds $Filter $Like)
+    Start-ServerKiller -Filter $Filter -Like $Like -After $After
+    Stop-ServerProcesses $new
+    $third = Get-Problems -Agent $Agent -File $File -Wait 600 -Attempts 1
+    $killed = Stop-ServerKiller
+    & $note "ended again before it confirmed (killed: $killed)" $third
+    $fourth = Get-Problems -Agent $Agent -File $File -Wait 60 -Attempts 1
+    & $note "the call after that" $fourth
+    $left = @(Get-ServerIds $Filter $Like)
+    Add-CodeToolEvidence "$Name processes: $($old -join ',') then $($new -join ',') then $($left -join ',')"
+    @(
+        (New-ProblemCheck "$Name ended between two calls: the next is checked again" ($open.Status -eq "checked" -and $second.Status -eq "checked") $second),
+        (New-Check "by a new process" ($new.Count -and -not @($new | Where-Object { $old -contains $_ }).Count) "$($old -join ',') then $($new -join ',')"),
+        (New-ProblemCheck "ended before it confirmed: the note says so and what to do" ($killed -and $third.Status -ne "checked" -and $third.Note -match 'has ended again' -and $third.Note -match 'Restart All Servers') $third),
+        (New-ProblemCheck "the call after that says the same, and starts none" ($fourth.Note -match 'has ended again' -and -not $left.Count) $fourth))
+}
+
 function Invoke-ServerToolsGroup {
     $rust = "$guestHome\Documents\Feather t57 rs"
     $typeScript = "$guestHome\Documents\Feather t57 ts"
@@ -9947,8 +10021,9 @@ function Invoke-ServerToolsGroup {
     $script:toolCalls = "t57-calls.log"
     $expected = $app.ExpectedErrors
     # A server that is not there yet is logged as an error before it is downloaded, and the editor
-    # logs a worktree that appears inside a project before its scan has listed it.
-    $app.ExpectedErrors += 'missing executable in directory', 'no cached binary', 'working directory `\.claude\\worktrees\\other` not indexed'
+    # logs a worktree that appears inside a project before its scan has listed it. The guest lacks the
+    # Visual C++ Redistributable, without which the server of npm versions does not start.
+    $app.ExpectedErrors += 'missing executable in directory', 'no cached binary', 'working directory `\.claude\\worktrees\\other` not indexed', 'package\.json shows no versions'
     Start-PackageGroup -Minutes 100
 
     Invoke-Step -Id "T57.0" -Title "rustup with rust-analyzer and rustfmt, the made-up claude and the tray" -Expect "the components are installed" -LimitSec 900 -Setup {
@@ -10081,7 +10156,13 @@ $global:LASTEXITCODE = 0
             -Look "no project for the worktree in 'worktree-not-listed'" -Output ($script:toolEvidence -join "`n")
     }
 
-    Invoke-Step -Id "T57.8" -Title "TypeScript (vtsls): clean and wrong files, edits from outside, two files, JSON and CSS, rename" -Expect "each checked without the whole wait, by the same vtsls; renamed in both" -LimitSec 2400 {
+    Invoke-Step -Id "T57.12" -Title "Rust: the language server ends between two calls, then before it has confirmed" -Expect "started again by itself; then the note says that it ended and what to do" -LimitSec 2400 {
+        $script:toolEvidence.Clear()
+        $checks = Test-ServerCrash -Agent $script:t57.Agent -File $report -Name "rust-analyzer" -Filter "Name like 'rust-analyzer%'" -After 3000
+        Set-Checks $checks -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.8" -Title "TypeScript (vtsls): the servers stay over files of other languages; edits from outside, two files, rename" -Expect "each checked without the whole wait, by the same vtsls; no server stopped; renamed in both" -LimitSec 2400 {
         $script:toolEvidence.Clear()
         $main = "$typeScript\src\main.ts"
         $shapes = "$typeScript\src\shapes.ts"
@@ -10093,10 +10174,10 @@ $global:LASTEXITCODE = 0
                 "src/shapes.ts" = "export function totalArea(sides: number[]): number {`n  return sides.reduce((sum, side) => sum + side * side, 0);`n}`n"
                 "src/main.ts"   = $good
                 "src/wrong.ts"  = "export const label: string = 3;`n"
-                "src/data.json" = "{`n  `"sides`": [1, 2]`n}`n"
                 "src/style.css" = "body {`n  margin: 0;`n}`n"
             })
         $agent = (Start-ToolSession $typeScript "s57 ts").Agent
+        $script:t57TypeScript = $agent
         $vtsls = @'
 "ids=$(@(Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like '*language-server*bin*vtsls.js*' } | ForEach-Object { $_.ProcessId }) -join ',')"
 '@
@@ -10106,6 +10187,17 @@ $global:LASTEXITCODE = 0
         $first = Get-Problems -Agent $agent -File $main -Wait 240
         & $note "main.ts, clean" $first
         $serversBefore = (Invoke-GuestCode -Code $vtsls -InProcess).Trim()
+        $appLog = "$guestHome\AppData\Local\FeatherCode\logs\FeatherCode.log"
+        $stopsBefore = [regex]::Matches("$(Get-GuestText $appLog)", 'stopping language server [\w-]+').Count
+        $package = Get-Problems -Agent $agent -File "$typeScript\package.json" -Wait 120
+        & $note "package.json" $package
+        $style = Get-Problems -Agent $agent -File "$typeScript\src\style.css" -Wait 120
+        & $note "style.css" $style
+        $back = Get-Problems -Agent $agent -File $main -Wait 90
+        & $note "main.ts again" $back
+        $stopped = @([regex]::Matches("$(Get-GuestText $appLog)", 'stopping language server [\w-]+') | Select-Object -Skip $stopsBefore | ForEach-Object { $_.Value })
+        $serversBetween = (Invoke-GuestCode -Code $vtsls -InProcess).Trim()
+        Add-CodeToolEvidence "stopped between the two checks of main.ts: $($stopped.Count) $($stopped -join ', '); vtsls $serversBefore then $serversBetween"
         $second = Get-Problems -Agent $agent -File $wrongFile -Wait 90
         & $note "wrong.ts, with a type error" $second
         Set-OutsideFile $main "$($good)const wrong: number = `"text`";`nconsole.log(wrong);`n"
@@ -10117,10 +10209,6 @@ $global:LASTEXITCODE = 0
         $both = Invoke-CodeTool -Agent $agent -Tool "get_file_problems" -Arguments @{ files = @($main, $wrongFile); wait_seconds = 90 } -Within 270
         Add-CodeToolEvidence "both in one call: $($both.Seconds) s: $($both.Text)"
         $entries = @((Get-ToolJson $both).files)
-        $data = Get-Problems -Agent $agent -File "$typeScript\src\data.json" -Wait 120
-        & $note "data.json" $data
-        $style = Get-Problems -Agent $agent -File "$typeScript\src\style.css" -Wait 120
-        & $note "style.css" $style
         $renamed = Invoke-CodeTool -Agent $agent -Tool "rename_refactoring" -Arguments @{ file = $shapes; line = 1; symbol = "totalArea"; new_name = "sumOfAreas" } -Within 300
         $text = (Get-GuestText $shapes) + (Get-GuestText $main)
         $last = Get-Problems -Agent $agent -File $main -Wait 90
@@ -10133,11 +10221,55 @@ $global:LASTEXITCODE = 0
             (New-ProblemCheck "the type error of an edit from outside" ($broken.Status -eq "checked" -and $broken.Errors -match 'not assignable' -and $broken.Last -lt 80) $broken),
             (New-ProblemCheck "clean again after the next edit" ($again.Status -eq "checked" -and -not $again.Problems.Count -and $again.Last -lt 80) $again),
             (New-Check "both files in one call, each with its own answer" ($entries.Count -eq 2 -and @($entries | Where-Object { $_.status -eq "checked" }).Count -eq 2 -and -not @($entries[0].problems | Where-Object { $_ }).Count -and @($entries[1].problems | Where-Object { $_.message -match 'not assignable' }).Count) "$($both.Seconds) s: $($both.Text)"),
-            (New-ProblemCheck "data.json checked, within 100 s" ($data.Status -eq "checked" -and -not $data.Errors -and $data.Last -lt 100) $data),
-            (New-ProblemCheck "style.css checked, within 100 s" ($style.Status -eq "checked" -and -not $style.Errors -and $style.Last -lt 100) $style),
+            (New-ProblemCheck "package.json checked, and the note names package-version-server with its reason" ($package.Status -eq "checked" -and -not $package.Errors -and $package.Note -match 'package-version-server could not start' -and $package.Note -match 'Visual C\+\+') $package),
+            (New-ProblemCheck "style.css checked, the note names Tailwind" ($style.Status -eq "checked" -and -not $style.Errors -and $style.Note -match '(?i)tailwind') $style),
+            (New-ProblemCheck "main.ts again within seconds" ($back.Status -eq "checked" -and -not $back.Problems.Count -and $back.Last -lt 10) $back),
+            (New-Check "no server stopped in between, and the same vtsls" (-not $stopped.Count -and $serversBetween -eq $serversBefore) "$($stopped -join ', ') ; $serversBefore then $serversBetween"),
             (New-Check "renamed in both files" ($text -notmatch 'totalArea' -and [regex]::Matches($text, 'sumOfAreas').Count -ge 3) "$($renamed.Seconds) s: $($renamed.Text) $text"),
             (New-ProblemCheck "clean after the rename" ($last.Status -eq "checked" -and -not $last.Problems.Count) $last),
             (New-Check "the same one vtsls at the end" ($serversBefore -match '^ids=\d+$' -and $serversBefore -eq $serversAfter) "$serversBefore, then $serversAfter")) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.13" -Title "TypeScript: vtsls ends between two calls, then before it has confirmed" -Expect "started again by itself; then the note says that it ended and what to do" -LimitSec 1500 {
+        $script:toolEvidence.Clear()
+        $checks = Test-ServerCrash -Agent $script:t57TypeScript -File "$typeScript\src\main.ts" -Name "vtsls" -Filter "Name = 'node.exe'" -Like '*language-server*bin*vtsls.js*' -After 1200
+        Set-Checks $checks -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.14" -Title "A project that uses Tailwind: a wrong @apply and a clean .ts" -Expect "what each answers, and after how long" -LimitSec 1500 {
+        $script:toolEvidence.Clear()
+        $tailwind = "$guestHome\Documents\Feather t57 tw"
+        New-ServerProject $tailwind ([ordered]@{
+                "package.json"  = "{`n  `"name`": `"cards`",`n  `"version`": `"1.0.0`",`n  `"private`": true,`n  `"devDependencies`": { `"tailwindcss`": `"^4`" }`n}`n"
+                "tsconfig.json" = "{`n  `"compilerOptions`": { `"strict`": true, `"target`": `"es2022`", `"module`": `"es2022`", `"moduleResolution`": `"bundler`" },`n  `"include`": [`"src`"]`n}`n"
+                ".gitignore"    = "node_modules/`n"
+                "src/clean.ts"  = "export const answer: number = 42;`n"
+                "src/style.css" = "@import `"tailwindcss`";`n`n.card {`n  @apply flex no-such-utility;`n}`n"
+            })
+        $code = @'
+$node = (Get-ChildItem '__HOME__\AppData\Local\FeatherCode\node' -Directory -Filter 'node-v*' | Select-Object -First 1).FullName
+Set-Location -LiteralPath '__PROJECT__'
+$env:Path = "$node;" + $env:Path
+$said = & "$node\node.exe" "$node\node_modules\npm\bin\npm-cli.js" install --no-audit --no-fund 2>&1 | Out-String
+"npm=$LASTEXITCODE"
+"installed=$((Get-Content -Raw 'node_modules\tailwindcss\package.json' -ErrorAction SilentlyContinue | ConvertFrom-Json).version)"
+"said=$($said -replace '\s+', ' ')"
+$global:LASTEXITCODE = 0
+'@.Replace('__HOME__', $guestHome).Replace('__PROJECT__', $tailwind)
+        $installed = (Invoke-GuestCode -Code $code -TimeoutSec 400).Trim()
+        Add-CodeToolEvidence "npm install: $installed"
+        $agent = (Start-ToolSession $tailwind "s57 tw").Agent
+        $answers = [ordered]@{}
+        foreach ($call in @("style.css", "clean.ts", "style.css again", "clean.ts again")) {
+            $file = "$tailwind\src\$($call -replace ' again', '')"
+            $answer = Invoke-CodeTool -Agent $agent -Tool "get_file_problems" -Arguments @{ files = @($file); wait_seconds = 120 } -Within 320
+            $answers[$call] = $answer
+            Add-CodeToolEvidence "$call after $($answer.Seconds) s: $($answer.Text)"
+        }
+        Set-Checks @(
+            (New-Check "tailwindcss is installed by the guest's npm" ($installed -match 'installed=4') $installed),
+            (New-Check "the wrong @apply is reported" ($answers["style.css"].Text -match 'no-such-utility') "$($answers['style.css'].Seconds) s: $($answers['style.css'].Text)"),
+            (New-Check "the clean .ts is checked with an empty list" ($answers["clean.ts"].Text -match '"status"\s*:\s*"checked"' -and $answers["clean.ts"].Text -match '"problems"\s*:\s*\[\]') "$($answers['clean.ts'].Seconds) s: $($answers['clean.ts'].Text)")) -Output ($script:toolEvidence -join "`n")
     }
 
     Invoke-Step -Id "T57.9" -Title "Python in the guest" -Expect "python.org's installer runs without questions" -LimitSec 600 {
