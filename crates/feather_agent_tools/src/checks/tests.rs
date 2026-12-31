@@ -2,7 +2,8 @@ use super::*;
 use crate::{
     ClosedWindowServers,
     test_support::{
-        CHECK_TOKEN, Fixture, call, capabilities, finish, open_in_editor, problem, publish, wait,
+        CHECK_TOKEN, Fixture, add_worktree, call, capabilities, finish, open_in_editor, problem,
+        publish, repository, wait,
     },
 };
 use futures::{StreamExt as _, channel::mpsc::UnboundedReceiver, future};
@@ -960,38 +961,156 @@ async fn the_text_is_sent_again_as_an_editor_changes_it(cx: &mut TestAppContext)
     assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
 }
 
-#[gpui::test]
-async fn a_server_that_dies_ends_the_wait(cx: &mut TestAppContext) {
-    let fixture = Fixture::new(cx);
-    let mut servers = publishing_server(&fixture);
-    let _silent = fixture.rust_server(FakeLspAdapter {
-        name: "another",
-        capabilities: capabilities(),
-        ..Default::default()
-    });
-    let (_project, session) = fixture.rust_project(cx).await;
-    let task = check(&session, &[MAIN], 900, cx);
+/// Checks a file while its server ends.
+async fn check_until_the_server_dies(
+    session: &ToolSession,
+    file: &str,
+    servers: &mut UnboundedReceiver<FakeLanguageServer>,
+    cx: &mut TestAppContext,
+) -> CheckedFile {
+    let task = check(session, &[file], 900, cx);
     let server = servers.next().await.unwrap();
     wait(Duration::from_secs(5), cx);
     assert!(!task.is_ready());
     server.crash();
     wait(Duration::from_secs(1), cx);
-    assert!(task.is_ready());
-    let checked = finish(task, cx).await.remove(0);
-    assert_eq!(checked.status, CheckStatus::Incomplete);
-    for part in ["publisher has ended unexpectedly", "Restart All Servers"] {
+    assert!(task.is_ready(), "nothing is left to wait for");
+    finish(task, cx).await.remove(0)
+}
+
+fn assert_no_server_starts(servers: &mut UnboundedReceiver<FakeLanguageServer>) {
+    assert!(servers.next().now_or_never().flatten().is_none());
+}
+
+#[gpui::test]
+async fn a_server_that_dies_is_started_again_once(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = publishing_server(&fixture);
+    let (project, session) = fixture.rust_project(cx).await;
+    let checked = check_until_the_server_dies(&session, MAIN, &mut servers, cx).await;
+    assert_eq!(checked.status, CheckStatus::NotReady);
+    for part in [
+        "publisher has ended unexpectedly",
+        "The next call starts it",
+    ] {
         assert!(note(&checked).contains(part), "{checked:?}");
     }
 
-    let task = check(&session, &[OTHER], 900, cx);
-    wait(Duration::from_secs(1), cx);
+    let checked = check_until_the_server_dies(&session, MAIN, &mut servers, cx).await;
+    let parts = ["publisher has ended again", "Restart All Servers"];
+    for part in parts {
+        assert!(note(&checked).contains(part), "{checked:?}");
+    }
+    let checked = check_one(&session, OTHER, 900, cx).await;
+    for part in parts {
+        assert!(note(&checked).contains(part), "{checked:?}");
+    }
+    assert_no_server_starts(&mut servers);
+
+    // What the note says has to help, also when the tools have let go of all files.
+    for pause in [Duration::ZERO, Duration::from_secs(11 * 60)] {
+        wait(pause, cx);
+        project.update(cx, |project, cx| {
+            let lsp_store = project.lsp_store();
+            lsp_store.update(cx, |lsp_store, cx| {
+                lsp_store.restart_all_language_servers(cx)
+            });
+        });
+        cx.run_until_parked();
+        for expected in ["has ended unexpectedly", "has ended again"] {
+            let checked = check_until_the_server_dies(&session, MAIN, &mut servers, cx).await;
+            assert!(note(&checked).contains(expected), "{checked:?}");
+        }
+    }
+}
+
+#[gpui::test]
+async fn a_server_that_works_again_gets_another_chance(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = publishing_server(&fixture);
+    let (_project, session) = fixture.rust_project(cx).await;
+    for _ in 0..4 {
+        let task = check(&session, &[MAIN], 60, cx);
+        let server = servers.next().await.unwrap();
+        wait(Duration::from_secs(3), cx);
+        publish(&server, MAIN, None, Vec::new());
+        let checked = finish(task, cx).await.remove(0);
+        assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
+        server.crash();
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+async fn a_dead_server_that_the_user_stops_stays_stopped(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = publishing_server(&fixture);
+    let (project, session) = fixture.rust_project(cx).await;
+    let (buffer, _editor) = open_in_editor(&project, MAIN, cx).await;
+    check_until_the_server_dies(&session, MAIN, &mut servers, cx).await;
+    project
+        .update(cx, |project, cx| {
+            let lsp_store = project.lsp_store();
+            lsp_store.update(cx, |lsp_store, cx| {
+                lsp_store.stop_language_servers_for_buffers(vec![buffer], HashSet::default(), cx)
+            })
+        })
+        .await
+        .unwrap();
+    let checked = check_one(&session, MAIN, 900, cx).await;
+    assert!(note(&checked).contains("was stopped"), "{checked:?}");
+    assert_no_server_starts(&mut servers);
+}
+
+#[gpui::test]
+async fn a_dead_server_of_a_loaded_worktree_gets_other_advice(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = publishing_server(&fixture);
+    repository(&fixture, path!("/repo")).await;
+    add_worktree(&fixture, path!("/repo"), "feature", path!("/feature")).await;
+    let project = fixture.open(&[path!("/repo")], cx).await;
+    let session = fixture.session(&project);
+    let file = path!("/feature/main.rs");
+    check_until_the_server_dies(&session, file, &mut servers, cx).await;
+    let checked = check_until_the_server_dies(&session, file, &mut servers, cx).await;
+    assert!(note(&checked).contains("has ended again"), "{checked:?}");
+    assert!(!note(&checked).contains("Restart All"), "{checked:?}");
+    assert!(note(&checked).contains("10 minutes"), "{checked:?}");
+
+    // What the note says has to be true.
+    wait(Duration::from_secs(11 * 60), cx);
+    check_until_the_server_dies(&session, file, &mut servers, cx).await;
+}
+
+#[gpui::test]
+async fn the_other_servers_answer_when_one_dies(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = publishing_server(&fixture);
+    let _answering = answering_server(
+        &fixture,
+        None,
+        vec![problem(
+            1,
+            8..11,
+            lsp::DiagnosticSeverity::ERROR,
+            "a wrong type",
+        )],
+    );
+    let (_project, session) = fixture.rust_project(cx).await;
+    let task = check(&session, &[MAIN], 900, cx);
+    let server = servers.next().await.unwrap();
+    wait(Duration::from_millis(300), cx);
+    server.crash();
+    wait(Duration::from_secs(10), cx);
     assert!(task.is_ready());
     let checked = finish(task, cx).await.remove(0);
-    assert_ne!(checked.status, CheckStatus::Checked);
+    assert_eq!(checked.status, CheckStatus::Incomplete);
+    assert_eq!(checked.checked_by, ["answerer"]);
     assert!(
         note(&checked).contains("publisher has ended unexpectedly"),
         "{checked:?}"
     );
+    assert_eq!(checked.problems.unwrap()[0].message, "a wrong type");
 }
 
 fn companion(fixture: &Fixture) -> UnboundedReceiver<FakeLanguageServer> {
@@ -1018,6 +1137,24 @@ async fn a_companion_may_stay_silent(cx: &mut TestAppContext) {
             "{checked:?}"
         );
     }
+}
+
+#[gpui::test]
+async fn a_companion_that_dies_is_not_needed(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _answering = answering_server(&fixture, None, Vec::new());
+    let mut companions = companion(&fixture);
+    let (_project, session) = fixture.rust_project(cx).await;
+    let task = check(&session, &[MAIN], 900, cx);
+    let server = companions.next().await.unwrap();
+    wait(Duration::from_millis(300), cx);
+    server.crash();
+    let checked = finish(task, cx).await.remove(0);
+    assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
+    assert!(
+        note(&checked).contains("tailwindcss-language-server has ended"),
+        "{checked:?}"
+    );
 }
 
 #[gpui::test]
@@ -1142,7 +1279,6 @@ async fn a_file_of_another_language_does_not_stop_the_servers(cx: &mut TestAppCo
     }
     for servers in [&mut servers, &mut data_servers] {
         assert!(servers.next().await.is_some());
-        let another = servers.next().now_or_never().flatten();
-        assert!(another.is_none(), "the server was started again");
+        assert_no_server_starts(servers);
     }
 }

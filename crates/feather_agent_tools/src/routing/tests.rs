@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     hosted_projects::IDLE_TIME,
     open_files::{OpenFile, open_text},
-    test_support::{Fixture, capabilities, wait},
+    test_support::{Fixture, add_worktree, capabilities, repository, wait},
 };
 use collections::HashSet;
 use gpui::TestAppContext;
@@ -12,46 +12,6 @@ use serde_json::json;
 use std::{cell::RefCell, time::Duration};
 use util::path;
 use workspace::Workspace;
-
-/// A repository with a file, which a worktree of it has with another text.
-async fn repository(fixture: &Fixture, folder: &str) {
-    fixture
-        .fs
-        .insert_tree(
-            folder,
-            json!({ ".git": {}, "main.rs": "fn main_checkout() {}\n" }),
-        )
-        .await;
-}
-
-async fn add_worktree(fixture: &Fixture, repository: &str, name: &str, folder: &str) {
-    let git_folder = Path::new(repository)
-        .join(".git")
-        .join("worktrees")
-        .join(name);
-    let dot_git = Path::new(folder).join(".git");
-    fixture
-        .fs
-        .insert_tree(
-            &git_folder,
-            json!({
-                "HEAD": format!("ref: refs/heads/{name}"),
-                "commondir": "../..",
-                "gitdir": dot_git.display().to_string(),
-            }),
-        )
-        .await;
-    fixture
-        .fs
-        .insert_tree(
-            folder,
-            json!({
-                ".git": format!("gitdir: {}", git_folder.display()),
-                "main.rs": "fn worktree() {}\n",
-            }),
-        )
-        .await;
-}
 
 async fn place(session: &ToolSession, path: &str, cx: &mut TestAppContext) -> Result<Place> {
     place_of(session, path, &mut cx.to_async()).await

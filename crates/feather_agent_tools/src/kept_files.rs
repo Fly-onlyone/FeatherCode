@@ -198,7 +198,7 @@ fn servers_of(
         lsp_store
             .servers_of_file(buffer, cx)
             .into_iter()
-            .filter_map(|server| server.live_id)
+            .filter_map(|server| server.id)
             .collect()
     })
 }

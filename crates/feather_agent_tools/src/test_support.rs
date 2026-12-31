@@ -123,6 +123,46 @@ impl Fixture {
     }
 }
 
+/// A repository with a file, which a worktree of it has with another text.
+pub(crate) async fn repository(fixture: &Fixture, folder: &str) {
+    fixture
+        .fs
+        .insert_tree(
+            folder,
+            json!({ ".git": {}, "main.rs": "fn main_checkout() {}\n" }),
+        )
+        .await;
+}
+
+pub(crate) async fn add_worktree(fixture: &Fixture, repository: &str, name: &str, folder: &str) {
+    let git_folder = Path::new(repository)
+        .join(".git")
+        .join("worktrees")
+        .join(name);
+    let dot_git = Path::new(folder).join(".git");
+    fixture
+        .fs
+        .insert_tree(
+            &git_folder,
+            json!({
+                "HEAD": format!("ref: refs/heads/{name}"),
+                "commondir": "../..",
+                "gitdir": dot_git.display().to_string(),
+            }),
+        )
+        .await;
+    fixture
+        .fs
+        .insert_tree(
+            folder,
+            json!({
+                ".git": format!("gitdir: {}", git_folder.display()),
+                "main.rs": "fn worktree() {}\n",
+            }),
+        )
+        .await;
+}
+
 /// Opens a file as an editor of the user does.
 pub(crate) async fn open_in_editor(
     project: &Entity<Project>,

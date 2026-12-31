@@ -13790,6 +13790,8 @@ impl LspStore {
         }
         let buffers = self.buffer_store.read(cx).buffers().collect();
         self.restart_language_servers_for_buffers(buffers, HashSet::default(), cx);
+        // Feather: those without an open file would stay dead.
+        self.take_out_dead_servers(cx);
     }
 
     pub fn restart_language_servers_for_buffers(

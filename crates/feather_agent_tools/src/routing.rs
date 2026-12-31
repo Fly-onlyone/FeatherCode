@@ -40,7 +40,14 @@ pub(crate) struct Place {
     /// The project of the session that asks.
     pub session_project: EntityId,
     /// A project that no window shows stays as long as this lives.
-    _in_use: Option<Rc<InUse>>,
+    in_use: Option<Rc<InUse>>,
+}
+
+impl Place {
+    /// Whether Feather has loaded the project only for the tools, so that no window shows it.
+    pub fn is_loaded_for_tools(&self) -> bool {
+        self.in_use.is_some()
+    }
 }
 
 /// A folder that a project shows, as it is on the disk.
@@ -154,7 +161,7 @@ fn place_in(
         path,
         abs_path,
         session_project: session.project.entity_id(),
-        _in_use: in_use,
+        in_use,
     })
 }
 

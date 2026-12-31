@@ -169,13 +169,15 @@ async fn a_server_that_dies_is_named(cx: &mut TestAppContext) {
     wait(Duration::from_secs(5), cx);
     assert!(!task.is_ready());
     server.crash();
-    // The first call has asked already, the second one has not.
-    for task in [task, search(&session, 50, cx)] {
-        wait(Duration::from_secs(1), cx);
-        assert!(task.is_ready());
-        let error = format!("{:#}", finish(task, cx).await.unwrap_err());
-        assert!(error.contains("mortal has ended unexpectedly"), "{error}");
-    }
+    let error = format!("{:#}", finish(task, cx).await.unwrap_err());
+    assert!(error.contains("mortal has ended unexpectedly"), "{error}");
+
+    let task = search(&session, 50, cx);
+    let server = servers.next().await.unwrap();
+    wait(Duration::from_secs(5), cx);
+    server.crash();
+    let error = format!("{:#}", finish(task, cx).await.unwrap_err());
+    assert!(error.contains("mortal has ended again"), "{error}");
 }
 
 #[gpui::test]

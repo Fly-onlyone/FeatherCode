@@ -24,9 +24,6 @@ const QUIET_TIME: Duration = Duration::from_millis(500);
 pub(crate) const SERVER_WAIT: Duration = Duration::from_secs(120);
 /// The language of a file is known at once, but its grammar has to be loaded.
 const LANGUAGE_WAIT: Duration = Duration::from_secs(10);
-/// Completes the name of a server.
-pub(crate) const SERVER_ENDED: &str = "has ended unexpectedly. The user can start it again with \
-     “Restart All Servers” in the menu of the language servers, in the status bar";
 /// How often the text is read again when the file changes at the same time.
 const READ_ATTEMPTS: usize = 5;
 
@@ -69,7 +66,11 @@ impl OpenFile {
         cx: &mut AsyncApp,
     ) -> Self {
         let handle = place.project.update(cx, |project, cx| {
-            project.register_buffer_with_language_servers(&buffer, cx)
+            let handle = project.register_buffer_with_language_servers(&buffer, cx);
+            project.lsp_store().update(cx, |lsp_store, cx| {
+                lsp_store.start_ended_servers_again(&buffer, cx)
+            });
+            handle
         });
         Self {
             place,
@@ -270,7 +271,10 @@ pub(crate) async fn servers_that_can(
                     FileServerState::Failed(error) => {
                         unable.push(format!("{name} failed: {error}"))
                     }
-                    FileServerState::Ended => unable.push(format!("{name} {SERVER_ENDED}")),
+                    FileServerState::Ended { was_started_again } => unable.push(format!(
+                        "{name} {}",
+                        how_it_ended(was_started_again, &file.place)
+                    )),
                     FileServerState::Starting(activity) => {
                         waits_for.push(format!("{name} {activity}"))
                     }
@@ -319,6 +323,20 @@ pub(crate) async fn servers_that_can(
     }
 }
 
+/// Completes the name of a server whose process has ended, and says what helps.
+pub(crate) fn how_it_ended(was_started_again: bool, place: &Place) -> &'static str {
+    if !was_started_again {
+        "has ended unexpectedly. The next call starts it again"
+    } else if place.is_loaded_for_tools() {
+        "has ended again after Feather had started it again. No window shows this worktree, so \
+         there is no menu to start it. When no call has used the worktree for 10 minutes, the next \
+         one loads it anew and starts the server"
+    } else {
+        "has ended again after Feather had started it again. The user can start it with “Restart \
+         All Servers” in the menu of the language servers, in the status bar"
+    }
+}
+
 /// The error of a request to a server that ends says only that the connection is gone. This adds
 /// which server it is, and what the user can do.
 pub(crate) fn name_ended_servers<T>(
@@ -339,8 +357,14 @@ pub(crate) fn ended_servers(file: &OpenFile, cx: &mut AsyncApp) -> Option<String
             lsp_store.servers_of_file(&file.buffer, cx)
         })
         .into_iter()
-        .filter(|server| server.state == FileServerState::Ended)
-        .map(|server| format!("{} {SERVER_ENDED}.", server.name))
+        .filter_map(|server| match server.state {
+            FileServerState::Ended { was_started_again } => Some(format!(
+                "{} {}.",
+                server.name,
+                how_it_ended(was_started_again, &file.place)
+            )),
+            _ => None,
+        })
         .collect::<Vec<_>>();
     (!ended.is_empty()).then(|| ended.join(" "))
 }
@@ -367,7 +391,7 @@ pub(crate) async fn wait_for_all_servers(file: &OpenFile, cx: &mut AsyncApp) -> 
                         .map(|work| format!("{} is busy: {work}", server.name)),
                     FileServerState::Stopped
                     | FileServerState::Failed(_)
-                    | FileServerState::Ended => None,
+                    | FileServerState::Ended { .. } => None,
                 })
         });
         match reason {

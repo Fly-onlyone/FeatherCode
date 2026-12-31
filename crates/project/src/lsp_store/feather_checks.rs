@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::Result;
 use collections::{HashMap, HashSet};
-use gpui::{App, AsyncApp, Context, Entity, WeakEntity};
+use gpui::{App, AsyncApp, Context, Entity, Task, WeakEntity};
 use language::{BinaryStatus, Buffer, LocalFile as _, ServerHealth, point_to_lsp};
 use lsp::{LanguageServerId, LanguageServerName};
 use serde::{Deserialize, Serialize};
@@ -20,10 +20,10 @@ use worktree::File;
 
 use super::clangd_ext::CLANGD_SERVER_NAME;
 use super::{
-    CachedLspAdapter, LanguageServer, LanguageServerState, LocalLspStore, LspBufferSnapshot,
-    LspStore, LspStoreMode, ManifestDelegate, ManifestQueryDelegate,
-    buffer_supports_lsp_formatting, buffer_supports_lsp_range_formatting, file_path_to_lsp_url,
-    text_document_sync_kind_for_buffer,
+    CachedLspAdapter, LanguageServer, LanguageServerSelector, LanguageServerStartMode,
+    LanguageServerState, LocalLspStore, LspBufferSnapshot, LspStore, LspStoreMode,
+    ManifestDelegate, ManifestQueryDelegate, buffer_supports_lsp_formatting,
+    buffer_supports_lsp_range_formatting, file_path_to_lsp_url, text_document_sync_kind_for_buffer,
 };
 use crate::{ProjectPath, ProjectTransaction};
 
@@ -38,6 +38,8 @@ pub(super) struct ServerReports {
     /// The servers that said that they have loaded the project.
     has_loaded_project: HashSet<LanguageServerId>,
     known_since: HashMap<LanguageServerId, Instant>,
+    /// The servers that replace one that had ended, and have not confirmed a file yet.
+    started_again: HashSet<LanguageServerId>,
     formatting: HashMap<BufferId, FormatReport>,
 }
 
@@ -149,8 +151,8 @@ pub struct FormatReport {
 pub struct FileServer {
     pub name: LanguageServerName,
     pub state: FileServerState,
-    /// Of a server that starts or runs.
-    pub live_id: Option<LanguageServerId>,
+    /// Of a server that starts, runs or has ended.
+    pub id: Option<LanguageServerId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,7 +163,10 @@ pub enum FileServerState {
     Starting(&'static str),
     Failed(String),
     /// It ran, and its process ended by itself.
-    Ended,
+    Ended {
+        /// It had already replaced one that ended, and has not confirmed a file since.
+        was_started_again: bool,
+    },
     Running(LanguageServerId),
 }
 
@@ -194,6 +199,7 @@ impl ServerReports {
         self.failed_checks.remove(&server_id);
         self.has_loaded_project.remove(&server_id);
         self.known_since.remove(&server_id);
+        self.started_again.remove(&server_id);
     }
 
     pub(super) fn forget_buffer(&mut self, buffer_id: BufferId) {
@@ -396,6 +402,7 @@ impl LspStore {
             )
             .collect::<Vec<_>>();
         let binaries = &self.feather_reports.binaries;
+        let started_again = &self.feather_reports.started_again;
         nodes
             .into_iter()
             .filter_map(|node| {
@@ -407,7 +414,9 @@ impl LspStore {
                         if server.is_connected() {
                             FileServerState::Running(id)
                         } else {
-                            FileServerState::Ended
+                            FileServerState::Ended {
+                                was_started_again: started_again.contains(&id),
+                            }
                         }
                     }
                     (_, Some(LanguageServerState::Starting { startup, .. }))
@@ -427,19 +436,119 @@ impl LspStore {
                         _ => "is starting",
                     }),
                 };
-                let live_id = server_id.filter(|_| {
-                    matches!(
-                        state,
-                        FileServerState::Starting(_) | FileServerState::Running(_)
-                    )
+                let id = server_id.filter(|_| {
+                    !matches!(state, FileServerState::Stopped | FileServerState::Failed(_))
                 });
-                Some(FileServer {
-                    name,
-                    state,
-                    live_id,
-                })
+                Some(FileServer { name, state, id })
             })
             .collect()
+    }
+
+    /// Starts the servers of an open file again that have ended, each one once until it has
+    /// confirmed a file. Otherwise one that ends at every start would do so for ever.
+    pub fn start_ended_servers_again(&mut self, buffer: &Entity<Buffer>, cx: &mut Context<Self>) {
+        let ended = self
+            .servers_of_file(buffer, cx)
+            .into_iter()
+            .filter(|server| {
+                server.state
+                    == FileServerState::Ended {
+                        was_started_again: false,
+                    }
+            })
+            .filter_map(|server| server.id)
+            .collect::<HashSet<_>>();
+        let Some(local) = self.as_local() else {
+            return;
+        };
+        let seeds = local
+            .language_server_ids
+            .iter()
+            .filter(|(_, state)| ended.contains(&state.id))
+            .map(|(seed, _)| seed.clone())
+            .collect::<Vec<_>>();
+        if seeds.is_empty() {
+            return;
+        }
+        let stopped = self.take_out_servers(ended, cx);
+        let task = cx.spawn(async move |lsp_store, cx| {
+            // The status of the old one must not come after that of the new one.
+            stopped.await;
+            lsp_store
+                .update(cx, |lsp_store, cx| {
+                    let buffers = lsp_store
+                        .buffer_store
+                        .read(cx)
+                        .buffers()
+                        .collect::<Vec<_>>();
+                    let Some(local) = lsp_store.as_local_mut() else {
+                        return;
+                    };
+                    for buffer in buffers {
+                        if local
+                            .registered_buffers
+                            .contains_key(&buffer.read(cx).remote_id())
+                        {
+                            local.register_buffer_with_language_servers(
+                                &buffer,
+                                HashSet::default(),
+                                LanguageServerStartMode::Automatic,
+                                cx,
+                            );
+                        }
+                    }
+                    let started = seeds
+                        .iter()
+                        .filter_map(|seed| Some(local.language_server_ids.get(seed)?.id))
+                        .collect::<Vec<_>>();
+                    lsp_store.feather_reports.started_again.extend(started);
+                })
+                .log_err();
+        });
+        if let Some(local) = self.as_local_mut() {
+            local
+                .language_server_restart_tasks
+                .retain(|task| !task.is_ready());
+            local.language_server_restart_tasks.push(task);
+        }
+    }
+
+    /// The server has confirmed a file, so it may be started again when it ends the next time.
+    pub fn remember_confirmation(&mut self, server_id: LanguageServerId) {
+        self.feather_reports.started_again.remove(&server_id);
+    }
+
+    /// Takes out the servers that have ended or did not start. The next file that needs one starts
+    /// it. A restart reaches only those that have an open file.
+    pub(super) fn take_out_dead_servers(&mut self, cx: &mut Context<Self>) {
+        let Some(local) = self.as_local() else {
+            return;
+        };
+        let dead = local
+            .language_servers
+            .iter()
+            .filter(|(_, state)| match state {
+                LanguageServerState::Running { server, .. } => !server.is_connected(),
+                LanguageServerState::Starting { startup, .. } => startup.is_ready(),
+            })
+            .map(|(id, _)| *id)
+            .collect::<HashSet<_>>();
+        if !dead.is_empty() {
+            self.take_out_servers(dead, cx).detach();
+        }
+    }
+
+    fn take_out_servers(
+        &mut self,
+        servers: HashSet<LanguageServerId>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let servers = servers
+            .into_iter()
+            .map(LanguageServerSelector::Id)
+            .collect::<HashSet<_>>();
+        let (_, stopped) = self.stop_local_language_servers_for_buffers(&[], servers, cx);
+        stopped
     }
 
     /// The length of the longest line and the limit, when the file is not given to the servers

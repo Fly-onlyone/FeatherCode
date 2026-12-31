@@ -10,7 +10,7 @@ mod tests;
 use crate::{
     ToolSession, hosted_projects,
     open_files::{
-        OpenFile, POLL_INTERVAL, SERVER_ENDED, bring_up_to_date, is_language_loading,
+        OpenFile, POLL_INTERVAL, bring_up_to_date, how_it_ended, is_language_loading,
         is_request_of_the_editor, is_unsaved, open_text, pending_work, position,
     },
     routing,
@@ -310,8 +310,6 @@ struct Missing {
 struct Progress {
     has_servers: bool,
     is_language_loading: bool,
-    /// Without this server there will be no confirmation, however long the call waits.
-    has_ended_server: bool,
     /// What the agent should know about companions that are not needed.
     companions: Vec<String>,
     confirmed: Vec<String>,
@@ -402,7 +400,6 @@ impl Check {
                 now - self.begin,
                 cx,
             ),
-            has_ended_server: false,
             companions: Vec::new(),
             confirmed: Vec::new(),
             missing: Vec::new(),
@@ -424,9 +421,10 @@ impl Check {
                 is_not_ready: false,
                 is_final,
             };
+            let is_companion = SILENT_COMPANIONS.contains(&name.as_str());
             let missing = match server.state {
                 FileServerState::Stopped => Some(not_ready("was stopped".to_string(), true)),
-                FileServerState::Failed(error) if SILENT_COMPANIONS.contains(&name.as_str()) => {
+                FileServerState::Failed(error) if is_companion => {
                     progress.companions.push(format!(
                         "{name} could not start: {}. It only accompanies other servers, which do not \
                          need it.",
@@ -435,35 +433,45 @@ impl Check {
                     continue;
                 }
                 FileServerState::Failed(error) => Some(not_ready(format!("failed: {error}"), true)),
-                FileServerState::Ended => {
-                    progress.has_ended_server = true;
-                    Some(not_ready(SERVER_ENDED.to_string(), true))
-                }
-                FileServerState::Starting(activity) => Some(not_ready(activity.to_string(), false)),
-                FileServerState::Running(id) => match self.confirm(id, &name, now, cx) {
-                    Confirmation::Confirmed(warnings) => {
-                        progress.warnings.extend(warnings);
-                        None
-                    }
-                    Confirmation::Silent => {
+                FileServerState::Ended { was_started_again } => {
+                    let how = how_it_ended(was_started_again, &self.file.place);
+                    if is_companion {
                         progress.companions.push(format!(
-                            "{name} had nothing to say, as in a project that does not use it."
+                            "{name} {how}. It only accompanies other servers, which do not need it."
                         ));
                         continue;
                     }
-                    Confirmation::Missing { reason, is_final } => {
-                        Some(not_confirmed(reason, is_final))
+                    Some(not_ready(how.to_string(), true))
+                }
+                FileServerState::Starting(activity) => Some(not_ready(activity.to_string(), false)),
+                FileServerState::Running(id) => {
+                    match self.confirm(id, &name, is_companion, now, cx) {
+                        Confirmation::Confirmed(warnings) => {
+                            self.lsp_store
+                                .update(cx, |lsp_store, _| lsp_store.remember_confirmation(id));
+                            progress.warnings.extend(warnings);
+                            None
+                        }
+                        Confirmation::Silent => {
+                            progress.companions.push(format!(
+                                "{name} had nothing to say, as in a project that does not use it."
+                            ));
+                            continue;
+                        }
+                        Confirmation::Missing { reason, is_final } => {
+                            Some(not_confirmed(reason, is_final))
+                        }
+                        Confirmation::NotReady(reason) => Some(not_ready(reason, false)),
+                        Confirmation::Ask => {
+                            to_ask.push((id, name.clone()));
+                            Some(not_confirmed("has not answered yet".to_string(), false))
+                        }
+                        Confirmation::AskAgain(reason) => {
+                            to_ask_again.push((id, name.clone()));
+                            Some(not_confirmed(reason, false))
+                        }
                     }
-                    Confirmation::NotReady(reason) => Some(not_ready(reason, false)),
-                    Confirmation::Ask => {
-                        to_ask.push((id, name.clone()));
-                        Some(not_confirmed("has not answered yet".to_string(), false))
-                    }
-                    Confirmation::AskAgain(reason) => {
-                        to_ask_again.push((id, name.clone()));
-                        Some(not_confirmed(reason, false))
-                    }
-                },
+                }
             };
             match missing {
                 Some(missing) => progress.missing.push(missing),
@@ -492,6 +500,7 @@ impl Check {
         &mut self,
         id: LanguageServerId,
         name: &str,
+        is_companion: bool,
         now: Instant,
         cx: &mut App,
     ) -> Confirmation {
@@ -588,7 +597,7 @@ impl Check {
                             OwnProblems::Confirmed { is_vague }
                         }
                     }
-                    _ if SILENT_COMPANIONS.contains(&name)
+                    _ if is_companion
                         && !lsp_store.has_published(id)
                         && now - asked.at >= COMPANION_SILENCE
                         && now - known_since >= COMPANION_START =>
@@ -853,11 +862,7 @@ impl Check {
             ));
         }
         let is_checked = progress.missing.is_empty();
-        if !is_checked
-            && !time_is_up
-            && !progress.has_ended_server
-            && !progress.missing.iter().all(|missing| missing.is_final)
-        {
+        if !is_checked && !time_is_up && !progress.missing.iter().all(|missing| missing.is_final) {
             return None;
         }
         if is_checked && progress.confirmed.is_empty() {
@@ -874,7 +879,7 @@ impl Check {
         let mut notes = Vec::new();
         for missing in &progress.missing {
             let mut note = format!("Not confirmed: {} {}", missing.name, missing.reason);
-            if !missing.is_final && time_is_up {
+            if !missing.is_final {
                 note.push_str(&format!(" (after {} seconds)", options.wait.as_secs()));
             }
             notes.push(note + ".");
