@@ -617,8 +617,18 @@ async fn save(
     let Some(save) = save else {
         return Ok(Saved::UserEdits);
     };
-    save.await
-        .context("The file is changed in the editor, but could not be saved")?;
+    if let Err(error) = save.await {
+        // Otherwise the next call would take the change for edits of the user.
+        let is_undone = buffer.update(cx, |buffer, cx| {
+            is_only_change(buffer, transaction_id, clean_version)
+                && buffer.undo_transaction(transaction_id, cx)
+        });
+        return Err(error.context(if is_undone {
+            "The file could not be saved, so the change is undone"
+        } else {
+            "The file is changed in the editor, but could not be saved"
+        }));
+    }
     Ok(Saved::Yes)
 }
 

@@ -737,3 +737,28 @@ async fn the_files_to_format_share_one_wait(cx: &mut TestAppContext) {
         assert!(formatted.note.unwrap().contains("indexing"));
     }
 }
+
+#[gpui::test]
+async fn a_change_that_cannot_be_saved_is_undone(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    // The encoding of the file does not have this character.
+    let _servers = formatting_server(&fixture, Some(vec![insert("// \u{6f22}\n")]));
+    let (project, session) = fixture.rust_project(cx).await;
+    let on_disk = b"// caf\xe9 d\xe9j\xe0 vu, pr\xe9cis\xe9ment\nfn main() {}\n".to_vec();
+    fixture.fs.insert_file(MAIN, on_disk.clone()).await;
+    cx.run_until_parked();
+    let (buffer, _editor) = open_in_editor(&project, MAIN, cx).await;
+    let before = buffer.read_with(cx, |buffer, _| buffer.text());
+    // The second call must not see edits of the user.
+    for _ in 0..2 {
+        let formatted = format(&session, MAIN, cx).await;
+        assert_eq!(formatted.status, FormatStatus::Failed, "{formatted:?}");
+        let note = formatted.note.unwrap();
+        assert!(note.contains("so the change is undone"), "{note}");
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(buffer.text(), before);
+            assert!(!is_unsaved(buffer));
+        });
+        assert_eq!(fixture.fs.read_file_sync(MAIN).unwrap(), on_disk);
+    }
+}
