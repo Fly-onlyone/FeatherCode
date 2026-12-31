@@ -505,19 +505,20 @@ fn operations(operations: Vec<lsp::DocumentChangeOperation>) -> lsp::WorkspaceEd
 
 /// With a file outside of the project, and another working copy inside of it.
 async fn files_outside(fixture: &Fixture) {
-    for (path, text) in [
-        (OUTSIDE, "fn far() {}\n"),
-        (
-            path!("/project/worktrees/feature/.git"),
-            "gitdir: nowhere\n",
-        ),
-        (
-            path!("/project/worktrees/feature/near.rs"),
-            "fn near() {}\n",
-        ),
-    ] {
-        fixture.fs.insert_file(path, text.as_bytes().to_vec()).await;
-    }
+    fixture
+        .fs
+        .insert_tree(
+            path!("/outside"),
+            serde_json::json!({ "far.rs": "fn far() {}\n" }),
+        )
+        .await;
+    fixture
+        .fs
+        .insert_tree(
+            path!("/project/worktrees/feature"),
+            serde_json::json!({ ".git": "gitdir: nowhere\n", "near.rs": "fn near() {}\n" }),
+        )
+        .await;
 }
 
 #[gpui::test]

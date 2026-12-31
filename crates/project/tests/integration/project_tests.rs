@@ -10130,9 +10130,10 @@ async fn test_a_formatter_that_hangs_is_ended(cx: &mut gpui::TestAppContext) {
     assert!(error.contains("still running after 2 seconds"), "{error}");
     #[cfg(windows)]
     {
-        let output = Command::new("tasklist")
+        let output = util::command::new_command("tasklist")
             .args(["/FI", "IMAGENAME eq ping.exe"])
             .output()
+            .await
             .unwrap();
         let running = String::from_utf8_lossy(&output.stdout).to_lowercase();
         assert!(!running.contains("ping.exe"), "{running}");
