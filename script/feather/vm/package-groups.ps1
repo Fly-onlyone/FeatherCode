@@ -9282,6 +9282,9 @@ function Add-LookPictures {
     Wait-Settled "the $Mode theme" 3
     # 1: both icons in one list, and the tooltip of the one of a kept session.
     $row = Get-ControlArea "s56 look kept*Kept running by you*"
+    # A pointer that is there already starts no tooltip.
+    Move-Pointer -X ($row.Right + 300) -Y ($row.Bottom + 200)
+    Start-Sleep -Milliseconds 500
     Move-Pointer -X ($row.Right - 52) -Y ([int](($row.Top + $row.Bottom) / 2))
     Hold-For 2 -Reason "the tooltip of the icon opens"
     Add-GuidePicture "look-1-$Mode"
