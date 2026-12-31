@@ -57,7 +57,7 @@ Your switch and Claude's request are separate. Neither changes the other.
 | Where | What you see |
 | --- | --- |
 | [Tray application](../tray.md) | **Kept running by you**, or for example **Kept running by Claude Code until 18:40: waits for the director's message** |
-| List of sessions | An icon with the same text |
+| List of sessions | A coffee cup. Hold the pointer over it for the same text |
 | **Exit** | **1 agent is kept running.**, with the reason |
 | **Archive** and **Delete…** | The question also says that the session is kept |
 

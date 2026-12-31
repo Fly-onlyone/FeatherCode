@@ -4,10 +4,10 @@ use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use agent::ThreadStore;
 use agent_ui::{
-    Agent, AgentPanel, AgentSessionTab, KEEP_RUNNING_LABEL, SessionConversation, SessionExtras,
-    SessionGroupId, SessionProject, SessionStore, can_keep_running, draft_prompt_store,
+    Agent, AgentPanel, AgentSessionTab, SessionConversation, SessionExtras, SessionGroupId,
+    SessionProject, SessionStore, can_keep_running, draft_prompt_store,
     feather_outside_sessions::ContinueAs,
-    load_project, open_session,
+    keep_entry, load_project, open_session,
     terminal_thread_metadata_store::TerminalThreadMetadataStore,
     thread_metadata_store::{ThreadMetadata, ThreadMetadataStore},
     thread_worktree_archive::cleanup_thread_archived_worktrees,
@@ -1108,12 +1108,12 @@ impl AgentSessionsPanel {
                     on_targets(|this, targets, _, cx| this.toggle_unread(targets, cx)),
                 )
                 .when(!can_be_kept.is_empty(), |menu| {
-                    menu.toggleable_entry(
-                        KEEP_RUNNING_LABEL,
-                        is_kept,
-                        IconPosition::Start,
-                        Some(Box::new(ToggleKeepRunning)),
-                        on_targets(|this, targets, _, cx| this.toggle_keep_running(targets, cx)),
+                    menu.item(
+                        keep_entry(is_kept)
+                            .action(Box::new(ToggleKeepRunning))
+                            .handler(on_targets(|this, targets, _, cx| {
+                                this.toggle_keep_running(targets, cx)
+                            })),
                     )
                 })
                 .separator()

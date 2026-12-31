@@ -641,18 +641,30 @@ impl TrayPopup {
         }
         let meta = SharedString::from(meta);
         let lines = std::iter::once(origin).chain(window_line);
+        let is_kept = matches!(&agent.state, BackgroundAgentState::CommandsLeft { kept, .. }
+            if !kept.is_empty());
+        let title = h_flex()
+            .gap_1()
+            .min_w_0()
+            .child(div().min_w_0().child(name_label(session.clone())))
+            .when(is_kept, |this| {
+                this.child(
+                    Icon::new(IconName::Coffee)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
+                )
+            });
         row_frame(cx)
             .child(
                 row_button(("background-agent", id), &row.main, label, cx)
-                    .tooltip({
-                        let session = session.clone();
-                        move |_, cx| Tooltip::with_meta(session.clone(), None, meta.clone(), cx)
+                    .tooltip(move |_, cx| {
+                        Tooltip::with_meta(session.clone(), None, meta.clone(), cx)
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.send_to_ide(BackgroundRequest::Open(id), cx);
                     }))
                     .child(
-                        row_text(name_label(session), lines).child(
+                        row_text(title, lines).child(
                             Label::new(state)
                                 .size(LabelSize::Small)
                                 .color(Color::Muted)

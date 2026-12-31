@@ -3,7 +3,7 @@
 use std::{ops::Range, time::Duration};
 
 use agent_settings::AgentSettings;
-use agent_ui::{Agent, AgentSessionTab, SessionConversation, SessionGroupId};
+use agent_ui::{Agent, AgentSessionTab, KEEP_RUNNING_ICON, SessionConversation, SessionGroupId};
 use chrono::Utc;
 use collections::{HashMap, HashSet};
 use editor::{Editor, EditorEvent};
@@ -913,7 +913,7 @@ impl AgentSessionsPanel {
                         .id(("agent-session-kept", index))
                         .debug_selector(move || format!("agent-session-kept-{index}"))
                         .child(
-                            Icon::new(IconName::Power)
+                            Icon::new(KEEP_RUNNING_ICON)
                                 .size(IconSize::XSmall)
                                 .color(Color::Muted),
                         )

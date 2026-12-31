@@ -8,7 +8,9 @@ use ::feather_agent_tools::{Released, SessionKeeper};
 use chrono::Local;
 use feather_terminal_agents::TerminalAgent;
 
-pub const KEEP_RUNNING_LABEL: &str = "Keep Running When Closed";
+const KEEP_RUNNING_LABEL: &str = "Keep Running When Closed";
+/// The cup that keeps one awake. A pin already means a session at the top of the list.
+pub const KEEP_RUNNING_ICON: IconName = IconName::Coffee;
 
 /// Set where a window can close without its agents. Elsewhere no session is kept.
 pub struct ClosedWindowsGoOn;
@@ -87,14 +89,17 @@ pub(super) fn keep_menu(menu: ContextMenu, session: SessionConversation, cx: &Ap
             });
         }
     };
-    menu.toggleable_entry(
-        KEEP_RUNNING_LABEL,
-        is_kept,
-        IconPosition::Start,
-        None,
-        toggle,
-    )
-    .separator()
+    menu.item(keep_entry(is_kept).handler(toggle)).separator()
+}
+
+/// The check mark stands before the name, so the sign of a kept session comes after it.
+pub fn keep_entry(is_kept: bool) -> ContextMenuEntry {
+    ContextMenuEntry::new(KEEP_RUNNING_LABEL)
+        .toggleable(IconPosition::Start, is_kept)
+        .icon(KEEP_RUNNING_ICON)
+        .icon_position(IconPosition::End)
+        .icon_size(IconSize::Small)
+        .icon_color(Color::Muted)
 }
 
 pub(super) fn follow_switch(cx: &mut Context<AgentPanel>) {

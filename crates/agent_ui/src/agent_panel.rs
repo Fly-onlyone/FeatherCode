@@ -50,7 +50,7 @@ pub use feather_background::PanelSession;
 pub(crate) use feather_jobs::{last_use_of_thread, remember_changed_jobs, restore_jobs_of_history};
 pub(crate) use feather_keep::is_kept_by_user;
 pub use feather_keep::{
-    AgentKeep, ClosedWindowsGoOn, KEEP_RUNNING_LABEL, KeptRunning, can_keep_running,
+    AgentKeep, ClosedWindowsGoOn, KEEP_RUNNING_ICON, KeptRunning, can_keep_running, keep_entry,
 };
 pub use feather_session_tab::{
     AgentSessionTab, RunsElsewhere, SessionProject, SessionTabHeader, load_project, open_session,
