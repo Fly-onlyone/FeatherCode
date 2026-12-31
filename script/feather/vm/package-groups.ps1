@@ -9269,8 +9269,12 @@ foreach ($window in $automation::RootElement.FindAll([System.Windows.Automation.
 'done'
 '@.Replace('__PATTERN__', $Pattern)
     $said = Invoke-GuestCode -Code $code -TimeoutSec 90
-    if ($said -notmatch 'area=(-?\d+),(-?\d+),(-?\d+),(-?\d+)') { throw "no control '$Pattern'" }
-    [pscustomobject]@{ Left = [int]$Matches[1]; Top = [int]$Matches[2]; Right = [int]$Matches[3]; Bottom = [int]$Matches[4] }
+    $areas = @([regex]::Matches($said, 'area=(-?\d+),(-?\d+),(-?\d+),(-?\d+)') | ForEach-Object {
+            [pscustomobject]@{ Left = [int]$_.Groups[1].Value; Top = [int]$_.Groups[2].Value; Right = [int]$_.Groups[3].Value; Bottom = [int]$_.Groups[4].Value }
+        })
+    if (-not $areas) { throw "no control '$Pattern'" }
+    # The leftmost: a row of the list, and not a header with the same name.
+    $areas | Sort-Object Left | Select-Object -First 1
 }
 
 # One picture of each visible part of keeping a session and of the code tools, in the given mode of
@@ -9714,7 +9718,8 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
         Wait-Settled "the switch" 2
         $checks = @(Add-LookPictures -Mode "dark" -Project $own)
         $checks += Add-LookPictures -Mode "light" -Project $own
-        Set-GuestLightMode 1
+        # The guest's Windows is in dark mode.
+        Set-GuestLightMode 0
         Set-GuestSettings
         Set-GuestFile $keymap $keys
         $script:openProject = ""
