@@ -1059,3 +1059,29 @@ async fn a_companion_alone_checks_nothing(cx: &mut TestAppContext) {
     assert_eq!(checked.status, CheckStatus::NoLanguageServer);
     assert_eq!(checked.problems, None);
 }
+
+#[gpui::test]
+async fn a_companion_that_cannot_start_is_not_needed(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _answering = answering_server(&fixture, None, Vec::new());
+    let _companion = fixture.rust_server(FakeLspAdapter {
+        name: "package-version-server",
+        capabilities: capabilities(),
+        initializer: Some(Box::new(|server| {
+            server.set_request_handler::<lsp::request::Initialize, _, _>(|_, _| {
+                future::ready(Err(anyhow::anyhow!("no runtime library.")))
+            });
+        })),
+        ..Default::default()
+    });
+    let (_project, session) = fixture.rust_project(cx).await;
+    let checked = check_one(&session, MAIN, 30, cx).await;
+    assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
+    assert_eq!(checked.checked_by, ["answerer"]);
+    for part in [
+        "package-version-server could not start",
+        "no runtime library",
+    ] {
+        assert!(note(&checked).contains(part), "{checked:?}");
+    }
+}

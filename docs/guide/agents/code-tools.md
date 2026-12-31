@@ -37,7 +37,7 @@ The answers come from the language servers of Feather, so they are as good as [t
 | `no_language_server` | Nothing in Feather checks this language. |
 | `failed` | The file could not be read, or it lies outside the project. The answer says why. |
 
-Some servers only accompany another one, such as that of Tailwind CSS. In a project without Tailwind it says nothing. The file is `checked` all the same, and the answer names the server.
+Some servers only accompany another one, such as that of Tailwind CSS. In a project without Tailwind it says nothing, and on some computers such a server cannot start. The file is `checked` all the same, and the answer names the server.
 
 For Rust, `cargo check` stops at a crate that does not compile. As long as one file of the project has such an error, the other Rust files are `incomplete`, and the answer names the file to repair first. A new Rust file that no `mod` line names is `incomplete` too.
 

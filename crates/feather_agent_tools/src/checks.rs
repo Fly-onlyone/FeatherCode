@@ -79,7 +79,8 @@ pub(crate) struct CheckOptions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CheckStatus {
-    /// Every language server of the file has confirmed this text, but for silent companions.
+    /// Every language server of the file has confirmed this text, but for companions that are
+    /// silent or cannot start.
     Checked,
     Incomplete,
     NotReady,
@@ -311,7 +312,8 @@ struct Progress {
     is_language_loading: bool,
     /// Without this server there will be no confirmation, however long the call waits.
     has_ended_server: bool,
-    silent: Vec<String>,
+    /// What the agent should know about companions that are not needed.
+    companions: Vec<String>,
     confirmed: Vec<String>,
     missing: Vec<Missing>,
     warnings: Vec<String>,
@@ -401,7 +403,7 @@ impl Check {
                 cx,
             ),
             has_ended_server: false,
-            silent: Vec::new(),
+            companions: Vec::new(),
             confirmed: Vec::new(),
             missing: Vec::new(),
             warnings: Vec::new(),
@@ -424,6 +426,14 @@ impl Check {
             };
             let missing = match server.state {
                 FileServerState::Stopped => Some(not_ready("was stopped".to_string(), true)),
+                FileServerState::Failed(error) if SILENT_COMPANIONS.contains(&name.as_str()) => {
+                    progress.companions.push(format!(
+                        "{name} could not start: {}. It only accompanies other servers, which do not \
+                         need it.",
+                        error.trim_end_matches('.')
+                    ));
+                    continue;
+                }
                 FileServerState::Failed(error) => Some(not_ready(format!("failed: {error}"), true)),
                 FileServerState::Ended => {
                     progress.has_ended_server = true;
@@ -436,7 +446,9 @@ impl Check {
                         None
                     }
                     Confirmation::Silent => {
-                        progress.silent.push(name);
+                        progress.companions.push(format!(
+                            "{name} had nothing to say, as in a project that does not use it."
+                        ));
                         continue;
                     }
                     Confirmation::Missing { reason, is_final } => {
@@ -853,8 +865,8 @@ impl Check {
                 file,
                 CheckStatus::NoLanguageServer,
                 format!(
-                    "Nothing in Feather checks this file: it has only {}, which had nothing to say.",
-                    progress.silent.join(", ")
+                    "Nothing in Feather checks this file. {}",
+                    progress.companions.join(" ")
                 ),
             ));
         }
@@ -884,12 +896,7 @@ impl Check {
                     .to_string(),
             );
         }
-        if !progress.silent.is_empty() {
-            notes.push(format!(
-                "{} had nothing to say, as in a project that does not use it.",
-                progress.silent.join(", ")
-            ));
-        }
+        notes.extend(progress.companions);
         notes.extend(progress.warnings);
         let hidden = &ProjectSettings::get_global(cx).diagnostics.hidden_sources;
         if !hidden.is_empty() {
