@@ -1633,7 +1633,7 @@ fn closing_toast(
     };
     let body = match (agents, closes_app) {
         _ if works_and_is_kept => {
-            "Feather stays for sessions that are kept running, until you stop them."
+            "Feather stays for sessions that are kept running, as long as they are kept."
         }
         (1, true) => "Feather closes when it finishes.",
         (_, true) => "Feather closes when they finish.",
@@ -1657,11 +1657,11 @@ fn closing_toast_with_kept(agents: usize, kept: usize) -> (String, &'static str)
         ),
         (1, _) => (
             "1 agent is still working or waiting.".to_string(),
-            "Feather also stays for sessions that are kept running, until you stop them.",
+            "Feather also stays for sessions that are kept running, as long as they are kept.",
         ),
         _ => (
             format!("{others} agents are still working or waiting."),
-            "Feather also stays for sessions that are kept running, until you stop them.",
+            "Feather also stays for sessions that are kept running, as long as they are kept.",
         ),
     }
 }
@@ -2063,7 +2063,8 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
                     name.push_str(&format!("\n    {text}"));
                 }
                 names.push(name);
-                has_kept |= observed.is_idle_and_kept();
+                // Also one that works: it goes on after its turn.
+                has_kept |= observed.session.kept.is_kept();
                 kept += usize::from(observed.is_only_kept());
                 has_jobs |= observed.waits_for_job() || is_unknown;
                 waiting += usize::from(
@@ -2115,8 +2116,8 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
     let goes_on = question == AgentQuestion::Exit && can_hide;
     let consequence = match (has_jobs, has_kept) {
         (true, true) if goes_on => {
-            "\nIn the background, Feather goes on until you stop the scheduled jobs and the sessions \
-             that are kept."
+            "\nIn the background, Feather goes on until you stop the scheduled jobs, and as long as \
+             a session is kept."
         }
         (true, true) => {
             "\nScheduled jobs do not run while Feather is closed, and sessions that are kept do not \

@@ -1160,7 +1160,7 @@ async fn test_a_kept_session_that_works_is_not_said_to_end_when_it_finishes(
     assert!(project.is_hidden(cx));
     assert_eq!(
         toast("1 agent is still working.", cx).unwrap().body,
-        "Feather stays for sessions that are kept running, until you stop them."
+        "Feather stays for sessions that are kept running, as long as they are kept."
     );
 }
 
@@ -1472,6 +1472,24 @@ async fn test_a_kept_session_is_not_asked_about_for_unknown_jobs(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn test_an_exit_says_that_a_kept_session_goes_on_after_its_work(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Working), cx);
+    set_kept(SessionConversation::Terminal(terminal_id), true, cx);
+
+    exit(project.window, cx);
+    let (message, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "1 agent is still working.");
+    assert!(
+        detail.contains("goes on for a session as long as it is kept"),
+        "{detail}"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
 async fn test_an_exit_says_once_that_jobs_and_kept_sessions_go_on(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
     let project = fixture.open_new(path!("/shop"), cx).await;
@@ -1485,7 +1503,7 @@ async fn test_an_exit_says_once_that_jobs_and_kept_sessions_go_on(cx: &mut TestA
     assert_eq!(message, "2 agents are kept running or have scheduled jobs.");
     assert_eq!(detail.matches("In the background").count(), 1, "{detail}");
     assert!(
-        detail.contains("until you stop the scheduled jobs and the sessions that are kept."),
+        detail.contains("until you stop the scheduled jobs, and as long as a session is kept."),
         "{detail}"
     );
     cx.simulate_prompt_answer("Cancel");
