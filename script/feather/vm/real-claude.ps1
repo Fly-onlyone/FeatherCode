@@ -651,11 +651,18 @@ The guest runs, and the sign-in gave no address. Read the screenshot 'sign-in-wa
 function Invoke-LoginLink {
     [void](Read-State)
     Assert-Running
-    # The sign-in can be gone from the screen, as after a wrong code.
-    if (-not (Copy-SignInAddress -ToUser) -and -not (Start-SignIn -ToUser)) {
+    # Always a new sign-in: the page refuses the address of one that has waited long, and a code
+    # fits only the sign-in that its address came from. Escape leaves the old one, or its error.
+    Set-SignInFocus
+    foreach ($press in 1..2) {
+        Send-Keys "esc"
+        Start-Sleep -Milliseconds 700
+    }
+    if (-not (Start-SignIn -ToUser)) {
         Shot "sign-in-missing" | Out-Null
         throw "the guest gave no sign-in address; read the screenshot 'sign-in-missing'"
     }
+    Shot "sign-in-new" | Out-Null
     "The sign-in address is on your clipboard."
 }
 
