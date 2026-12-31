@@ -9277,38 +9277,52 @@ foreach ($window in $automation::RootElement.FindAll([System.Windows.Automation.
     $areas | Sort-Object Left | Select-Object -First 1
 }
 
-# The given mode in Feather and in Windows, with the list of sessions shown.
-function Set-LookMode {
-    param([string]$Mode)
+# The middle of the icon before the time of a row. The time is right-aligned and as wide as its
+# text, as "now" or "2m", so the icon stands at no fixed place: it is found in the picture.
+function Get-RowIcon {
+    param([Parameter(Mandatory)]$Row)
+    $middle = [int](($Row.Top + $Row.Bottom) / 2)
+    $file = Join-Path $logs "row-icon.png"
+    Save-Screenshot $file | Out-Null
+    $picture = [System.Drawing.Bitmap]::new($file)
+    try {
+        $back = $picture.GetPixel($Row.Right - 3, $middle)
+        $drawn = @(foreach ($x in ($Row.Right - 80)..($Row.Right - 4)) {
+                foreach ($y in ($middle - 6)..($middle + 6)) {
+                    $pixel = $picture.GetPixel($x, $y)
+                    if ([math]::Abs($pixel.R - $back.R) + [math]::Abs($pixel.G - $back.G) + [math]::Abs($pixel.B - $back.B) -gt 40) { $x; break }
+                }
+            })
+    } finally { $picture.Dispose() }
+    Remove-Item $file -Force
+    if (-not $drawn) { throw "nothing is drawn at the end of the row" }
+    # The first group of drawn columns is the icon; a gap parts it from the time.
+    $last = $drawn[0]
+    foreach ($x in $drawn) {
+        if ($x - $last -gt 4) { break }
+        $last = $x
+    }
+    [pscustomobject]@{ X = [int](($drawn[0] + $last) / 2); Y = $middle }
+}
+
+# One picture of each visible part of keeping a session and of the code tools, in the given mode of
+# Feather and of Windows, beside its neighbours. The window is open before and after.
+function Add-LookPictures {
+    param([string]$Mode, [string]$Project)
     Set-GuestSettings @{ theme = @{ mode = $Mode; light = "Material Lighter Contrast"; dark = "Material Oceanic Contrast" } }
     Set-GuestLightMode $(if ($Mode -eq "light") { 1 } else { 0 })
     Show-GuestWindow -ProcessName $app.Process | Out-Null
     Show-SessionList
     Wait-Settled "the $Mode theme" 3
-}
-
-# Picture 1: both icons in one list, and the tooltip of the one of a kept session. Both modes
-# are taken before the other pictures: after those of the first mode, no tooltip came.
-function Add-TooltipPicture {
-    param([string]$Mode)
-    Set-LookMode $Mode
+    # 1: both icons in one list, and the tooltip of the one of a kept session.
     $row = Get-ControlArea "s56 look kept*Kept running by you*"
-    $middle = [int](($row.Top + $row.Bottom) / 2)
     # A pointer that is there already starts no tooltip.
     Move-Pointer -X ($row.Right + 300) -Y ($row.Bottom + 200)
     Start-Sleep -Milliseconds 500
-    Move-Pointer -X ($row.Left + 40) -Y $middle
-    Start-Sleep -Milliseconds 500
-    Move-Pointer -X ($row.Right - 52) -Y $middle
+    $icon = Get-RowIcon $row
+    Move-Pointer -X $icon.X -Y $icon.Y
     Hold-For 2 -Reason "the tooltip of the icon opens"
     Add-GuidePicture "look-1-$Mode"
-}
-
-# One picture of each other visible part of keeping a session and of the code tools, in the given
-# mode of Feather and of Windows, beside its neighbours. The window is open before and after.
-function Add-LookPictures {
-    param([string]$Mode, [string]$Project)
-    Set-LookMode $Mode
     # 2: the menu of the row, with the check mark.
     Select-SessionRow "s56 look kept*" -Button right
     Add-GuidePicture "look-2-$Mode"
@@ -9351,6 +9365,46 @@ function Add-LookPictures {
         (New-Check "${Mode}: Exit asks about the kept session" $question.Asked $question.Text),
         (New-Check "${Mode}: the tray names the kept session" (@($names | Where-Object { $_ -like "*Kept running by you*" }).Count -ge 1) ($names -join " | "))
     )
+}
+
+# Moves in small steps from where the pointer was left, as a hand does.
+function Move-PointerByHand {
+    param([int]$X, [int]$Y)
+    $from = $script:hand
+    foreach ($step in 1..8) {
+        Move-Pointer -X ([int]($from.X + ($X - $from.X) * $step / 8)) -Y ([int]($from.Y + ($Y - $from.Y) * $step / 8))
+        Start-Sleep -Milliseconds 40
+    }
+    $script:hand = @{ X = $X; Y = $Y }
+}
+
+# The pointer on the icon of the kept session, on the clock of the session with a job and on the
+# settings button of the main toolbar, one picture each.
+function Add-TooltipRound {
+    param([string]$Round)
+    Show-GuestWindow -ProcessName $app.Process | Out-Null
+    Show-SessionList
+    Wait-Settled "the list, $Round" 2
+    $kept = Get-ControlArea "s56 tips kept*Kept running by you*"
+    $job = Get-ControlArea "s56 tips job*scheduled run*"
+    $window = Get-WindowRect
+    $right = [math]::Min($window.Right, (Get-GuestScreenSize).Width)
+    Move-PointerByHand -X 600 -Y 400
+    $keptIcon = Get-RowIcon $kept
+    $clock = Get-RowIcon $job
+    $targets = [ordered]@{
+        "kept"    = @($keptIcon.X, $keptIcon.Y)
+        "clock"   = @($clock.X, $clock.Y)
+        "toolbar" = @(($right - 134), ([math]::Max($window.Top, 0) + 19))
+    }
+    Add-CodeToolEvidence "$Round at $(Get-GuestTime): window $($window.Left),$($window.Top),$($window.Right),$($window.Bottom); kept row $($kept.Left),$($kept.Top),$($kept.Right),$($kept.Bottom)"
+    Add-CodeToolEvidence "$Round : the icons stand at x=$($keptIcon.X) (kept) and x=$($clock.X) (clock)"
+    foreach ($target in $targets.Keys) {
+        Move-PointerByHand -X $targets[$target][0] -Y $targets[$target][1]
+        Hold-For 2 -Reason "the tooltip opens ($Round, $target)"
+        Add-GuidePicture "tip-$Round-$target"
+    }
+    Move-PointerByHand -X 600 -Y 400
 }
 
 # The kept case: the window closed, past the quiet minute, the tray, a message, then Stop.
@@ -9398,7 +9452,7 @@ function Invoke-AgentToolsGroup {
     # The editor logs this when a worktree appears inside a project, as after EnterWorktree, before
     # its scan has listed the folder. The tools answer from that worktree all the same (T56.3).
     $app.ExpectedErrors += 'working directory `\.claude\\worktrees\\entered` not indexed'
-    Start-PackageGroup -Minutes 34
+    Start-PackageGroup -Minutes 45
 
     Invoke-Step -Id "T56.0" -Title "A project, the made-up claude with the server it is given, and the tray" -Expect "Feather gives the terminal a server, and it answers" -LimitSec 240 -Setup {
         $script:toolEvidence.Clear()
@@ -9731,8 +9785,6 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
         Select-SessionRow "s56 look kept*" -Button right
         Select-Named "Keep Running When Closed"
         Wait-Settled "the switch" 2
-        Add-TooltipPicture "dark"
-        Add-TooltipPicture "light"
         $checks = @(Add-LookPictures -Mode "dark" -Project $own)
         $checks += Add-LookPictures -Mode "light" -Project $own
         # The guest's Windows is in dark mode.
@@ -9741,6 +9793,43 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
         Set-GuestFile $keymap $keys
         $script:openProject = ""
         Set-Checks $checks -Look "every 'look-<number>-<mode>' against the look standards" -Output (($checks | ForEach-Object { "$($_.Ok) $($_.Expected)" }) -join "`n")
+    }
+
+    Invoke-Step -Id "T56.12" -Title "Tooltips before the window is closed and after each way back" -Expect "each picture has its tooltip" -LimitSec 900 {
+        $script:toolEvidence.Clear()
+        $script:hand = @{ X = 600; Y = 400 }
+        $own = Start-ToolProject "tips"
+        $script:stepProject = ""
+        Set-GuestFile $keymap $keys
+        $job = Start-ToolSession $own "s56 tips job"
+        Send-ClaudeMessage $job.Agent "plan"
+        [void](Wait-ClaudeLine " pid=$($job.Agent) read plan" 30 "the job of the made-up claude")
+        [void](Start-ToolSession $own "s56 tips kept")
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Show-SessionList
+        Select-SessionRow "s56 tips kept*" -Button right
+        Select-Named "Keep Running When Closed"
+        Wait-Settled "the switch" 2
+        Add-TooltipRound "1-before"
+        $closed = Close-AgentWindow
+        Hold-For 10 -Reason "T56.12: the window is closed for a while"
+        $back = Invoke-TrayReturn "Open *s56 tips kept*" "tips"
+        Add-TooltipRound "2-from-tray"
+        Invoke-Palette "feather: quit"
+        $question = Wait-Question "kept running" 12
+        if ($question.Asked) { Send-Answer "Cancel" }
+        Add-TooltipRound "3-after-exit-question"
+        $again = Close-AgentWindow
+        Hold-For 8 -Reason "T56.12: the window is closed again"
+        [void](Invoke-GuestCode -Code "`$env:ZED_EXPERIMENTAL_A11Y = '1'; Start-Process -FilePath '$($app.Target)\feathercode.exe' -ArgumentList '`"$own`"'")
+        [void](Wait-Step "the window is back" 40 { @(Get-AppWindows).Count -ge 1 })
+        Wait-Settled "the window again" 4
+        Add-TooltipRound "4-from-a-second-start"
+        $script:openProject = ""
+        Set-Checks @(
+            (New-Check "the window closed both times" ($closed -and $again) "$closed, $again"),
+            (New-Check "the row of the tray brought it back" $back.Found $back.Names),
+            (New-Check "Exit asked" $question.Asked $question.Text)) -Look "a tooltip in every 'tip-<round>-<target>'" -Output ($script:toolEvidence -join "`n")
     }
 
     Stop-App
@@ -9992,34 +10081,63 @@ $global:LASTEXITCODE = 0
             -Look "no project for the worktree in 'worktree-not-listed'" -Output ($script:toolEvidence -join "`n")
     }
 
-    Invoke-Step -Id "T57.8" -Title "TypeScript (vtsls): clean, a type error, edits from outside, rename over two files" -Expect "checked without the whole wait; renamed in both" -LimitSec 2400 {
+    Invoke-Step -Id "T57.8" -Title "TypeScript (vtsls): clean and wrong files, edits from outside, two files, JSON and CSS, rename" -Expect "each checked without the whole wait, by the same vtsls; renamed in both" -LimitSec 2400 {
         $script:toolEvidence.Clear()
         $main = "$typeScript\src\main.ts"
         $shapes = "$typeScript\src\shapes.ts"
+        $wrongFile = "$typeScript\src\wrong.ts"
         $good = "import { totalArea } from `"./shapes`";`n`nconsole.log(totalArea([1, 2]));`n"
         New-ServerProject $typeScript ([ordered]@{
                 "package.json"  = "{`n  `"name`": `"shapes`",`n  `"version`": `"1.0.0`",`n  `"private`": true`n}`n"
                 "tsconfig.json" = "{`n  `"compilerOptions`": { `"strict`": true, `"target`": `"es2022`", `"module`": `"es2022`", `"moduleResolution`": `"bundler`" },`n  `"include`": [`"src`"]`n}`n"
                 "src/shapes.ts" = "export function totalArea(sides: number[]): number {`n  return sides.reduce((sum, side) => sum + side * side, 0);`n}`n"
                 "src/main.ts"   = $good
+                "src/wrong.ts"  = "export const label: string = 3;`n"
+                "src/data.json" = "{`n  `"sides`": [1, 2]`n}`n"
+                "src/style.css" = "body {`n  margin: 0;`n}`n"
             })
         $agent = (Start-ToolSession $typeScript "s57 ts").Agent
+        $vtsls = @'
+"ids=$(@(Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like '*language-server*bin*vtsls.js*' } | ForEach-Object { $_.ProcessId }) -join ',')"
+'@
+        $note = { param($Name, $Answer) Add-CodeToolEvidence "$Name : $($Answer.Status) after $($Answer.Seconds) s; checked_by: $($Answer.CheckedBy); errors: $($Answer.Errors); note: $($Answer.Note)" }
         # The first call also downloads Node and the servers, which takes about a minute. A clean file
         # that waits to the end of these limits is what the step looks for.
         $first = Get-Problems -Agent $agent -File $main -Wait 240
-        $second = Get-Problems -Agent $agent -File $shapes -Wait 90
+        & $note "main.ts, clean" $first
+        $serversBefore = (Invoke-GuestCode -Code $vtsls -InProcess).Trim()
+        $second = Get-Problems -Agent $agent -File $wrongFile -Wait 90
+        & $note "wrong.ts, with a type error" $second
         Set-OutsideFile $main "$($good)const wrong: number = `"text`";`nconsole.log(wrong);`n"
         $broken = Get-Problems -Agent $agent -File $main -Wait 90
+        & $note "main.ts, broken from outside" $broken
         Set-OutsideFile $main $good
         $again = Get-Problems -Agent $agent -File $main -Wait 90
+        & $note "main.ts, mended from outside" $again
+        $both = Invoke-CodeTool -Agent $agent -Tool "get_file_problems" -Arguments @{ files = @($main, $wrongFile); wait_seconds = 90 } -Within 270
+        Add-CodeToolEvidence "both in one call: $($both.Seconds) s: $($both.Text)"
+        $entries = @((Get-ToolJson $both).files)
+        $data = Get-Problems -Agent $agent -File "$typeScript\src\data.json" -Wait 120
+        & $note "data.json" $data
+        $style = Get-Problems -Agent $agent -File "$typeScript\src\style.css" -Wait 120
+        & $note "style.css" $style
         $renamed = Invoke-CodeTool -Agent $agent -Tool "rename_refactoring" -Arguments @{ file = $shapes; line = 1; symbol = "totalArea"; new_name = "sumOfAreas" } -Within 300
         $text = (Get-GuestText $shapes) + (Get-GuestText $main)
+        $last = Get-Problems -Agent $agent -File $main -Wait 90
+        & $note "main.ts after the rename" $last
+        $serversAfter = (Invoke-GuestCode -Code $vtsls -InProcess).Trim()
+        Add-CodeToolEvidence "vtsls processes: $serversBefore before, $serversAfter at the end; rename $($renamed.Seconds) s"
         Set-Checks @(
-            (New-ProblemCheck "clean: checked with [], before the wait is used up" ($first.Status -eq "checked" -and $first.HasList -and -not $first.Problems.Count -and $first.Last -lt 230) $first),
-            (New-ProblemCheck "a second clean file within 80 s" ($second.Status -eq "checked" -and $second.HasList -and -not $second.Problems.Count -and $second.Last -lt 80) $second),
-            (New-ProblemCheck "the type error of an edit from outside" ($broken.Status -eq "checked" -and $broken.Errors -match 'not assignable') $broken),
-            (New-ProblemCheck "clean again after the next edit, within 80 s" ($again.Status -eq "checked" -and -not $again.Problems.Count -and $again.Last -lt 80) $again),
-            (New-Check "renamed in both files" ($text -notmatch 'totalArea' -and [regex]::Matches($text, 'sumOfAreas').Count -ge 3) "$($renamed.Seconds) s: $($renamed.Text) $text")) -Output ($script:toolEvidence -join "`n")
+            (New-ProblemCheck "clean: checked with [] by vtsls and eslint, the note names Tailwind" ($first.Status -eq "checked" -and $first.HasList -and -not $first.Problems.Count -and $first.CheckedBy -match 'vtsls' -and $first.CheckedBy -match '(?i)eslint' -and $first.Note -match '(?i)tailwind' -and $first.Last -lt 230) $first),
+            (New-ProblemCheck "the type error of the second file, within 80 s" ($second.Status -eq "checked" -and $second.Errors -match 'not assignable' -and $second.Last -lt 80) $second),
+            (New-ProblemCheck "the type error of an edit from outside" ($broken.Status -eq "checked" -and $broken.Errors -match 'not assignable' -and $broken.Last -lt 80) $broken),
+            (New-ProblemCheck "clean again after the next edit" ($again.Status -eq "checked" -and -not $again.Problems.Count -and $again.Last -lt 80) $again),
+            (New-Check "both files in one call, each with its own answer" ($entries.Count -eq 2 -and @($entries | Where-Object { $_.status -eq "checked" }).Count -eq 2 -and -not @($entries[0].problems | Where-Object { $_ }).Count -and @($entries[1].problems | Where-Object { $_.message -match 'not assignable' }).Count) "$($both.Seconds) s: $($both.Text)"),
+            (New-ProblemCheck "data.json checked, within 100 s" ($data.Status -eq "checked" -and -not $data.Errors -and $data.Last -lt 100) $data),
+            (New-ProblemCheck "style.css checked, within 100 s" ($style.Status -eq "checked" -and -not $style.Errors -and $style.Last -lt 100) $style),
+            (New-Check "renamed in both files" ($text -notmatch 'totalArea' -and [regex]::Matches($text, 'sumOfAreas').Count -ge 3) "$($renamed.Seconds) s: $($renamed.Text) $text"),
+            (New-ProblemCheck "clean after the rename" ($last.Status -eq "checked" -and -not $last.Problems.Count) $last),
+            (New-Check "the same one vtsls at the end" ($serversBefore -match '^ids=\d+$' -and $serversBefore -eq $serversAfter) "$serversBefore, then $serversAfter")) -Output ($script:toolEvidence -join "`n")
     }
 
     Invoke-Step -Id "T57.9" -Title "Python in the guest" -Expect "python.org's installer runs without questions" -LimitSec 600 {
