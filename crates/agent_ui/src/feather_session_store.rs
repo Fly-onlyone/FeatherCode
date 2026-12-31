@@ -14,7 +14,9 @@ use db::{
     sqlez_macros::sql,
 };
 use futures::{FutureExt as _, channel::oneshot, future::Shared};
-use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task};
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Subscription, Task,
+};
 use util::ResultExt as _;
 use workspace::{ItemId, PathList, SerializedPathList, WorkspaceId};
 
@@ -146,6 +148,14 @@ impl StoredSession {
     }
 }
 
+/// The user turned the switch that keeps a session running on or off.
+pub(crate) struct KeepSwitched {
+    pub session: SessionConversation,
+    pub is_on: bool,
+}
+
+impl EventEmitter<KeepSwitched> for SessionStore {}
+
 struct GlobalSessionStore(Entity<SessionStore>);
 
 impl Global for GlobalSessionStore {}
@@ -223,6 +233,14 @@ impl SessionStore {
         cx.set_global(GlobalSessionStore(store));
     }
 
+    /// As at a start of Feather whose saved sessions take this long to read.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn load_again_after(delay: std::time::Duration, cx: &mut App) {
+        let db = Self::global(cx).read(cx).db.clone();
+        let store = cx.new(|cx| Self::new_after(Some(delay), db, cx));
+        cx.set_global(GlobalSessionStore(store));
+    }
+
     pub fn global(cx: &App) -> Entity<Self> {
         cx.global::<GlobalSessionStore>().0.clone()
     }
@@ -233,9 +251,23 @@ impl SessionStore {
     }
 
     fn new(db: SessionStoreDb, cx: &mut Context<Self>) -> Self {
+        Self::new_after(None, db, cx)
+    }
+
+    fn new_after(
+        delay: Option<std::time::Duration>,
+        db: SessionStoreDb,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let delay = delay.map(|delay| cx.background_executor().timer(delay));
         let reading = cx.background_spawn({
             let db = db.clone();
-            async move { db.load() }
+            async move {
+                if let Some(delay) = delay {
+                    delay.await;
+                }
+                db.load()
+            }
         });
         let loading = cx
             .spawn(async move |this, cx| {
@@ -322,6 +354,12 @@ impl SessionStore {
             return;
         }
         let extras = stored.extras.clone();
+        if extras.keeps_running != previous.keeps_running {
+            cx.emit(KeepSwitched {
+                session,
+                is_on: extras.keeps_running,
+            });
+        }
         self.save(move |connection| save_extras(connection, session, &extras));
         cx.notify();
     }

@@ -1754,6 +1754,7 @@ impl AgentPanel {
 
         let _settings_subscription = cx.observe_global::<SettingsStore>(|this, cx| {
             this.cleanup_retained_threads(cx);
+            this.end_keeps_without_tools(cx);
         });
 
         cx.on_release(|this, cx| {
@@ -1761,6 +1762,7 @@ impl AgentPanel {
             this.forget_all_agents(cx);
         })
         .detach();
+        feather_keep::follow_switch(cx);
 
         let panel = Self {
             workspace_id,

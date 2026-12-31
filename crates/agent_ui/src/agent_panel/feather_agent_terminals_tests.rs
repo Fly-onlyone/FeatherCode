@@ -495,6 +495,181 @@ async fn test_what_ends_the_keep_of_an_agent(cx: &mut TestAppContext) {
     assert_eq!(release(&panel, terminal_id, cx), (false, true));
 }
 
+fn set_kept_by_user(session: SessionConversation, is_kept: bool, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        SessionStore::global(cx).update(cx, |store, cx| {
+            store.update_extras(session, |extras| extras.keeps_running = is_kept, cx);
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn test_the_keep_of_an_agent_ends_with_its_tools(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        cx.set_global(ClosedWindowsGoOn);
+        SessionStore::init_global(cx);
+    });
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    set_kept_by_user(SessionConversation::Terminal(terminal_id), true, cx);
+    keep(&panel, terminal_id, "waits", in_an_hour(), cx).unwrap();
+    let set_tools = |are_on: bool, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.agent.get_or_insert_default().terminal_code_tools = Some(are_on);
+                });
+            });
+        });
+        cx.run_until_parked();
+    };
+    set_tools(true, cx);
+    assert!(reason(&panel, terminal_id, cx).is_some());
+    set_tools(false, cx);
+    assert_eq!(reason(&panel, terminal_id, cx), None);
+    set_tools(true, cx);
+    assert_eq!(release(&panel, terminal_id, cx), (false, true));
+}
+
+#[gpui::test]
+async fn test_a_silent_agent_counts_while_the_user_keeps_it_and_it_runs(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        cx.set_global(ClosedWindowsGoOn);
+        SessionStore::init_global(cx);
+    });
+    let terminal_id = insert(&panel, "codex", "Fix it", cx);
+    let conversation = SessionConversation::Terminal(terminal_id);
+    // Its place among the sessions, and among the terminals that end with the window.
+    let counts = |cx: &mut VisualTestContext| {
+        panel.read_with(cx, |panel, cx| {
+            let sessions = panel.agent_sessions(cx);
+            assert!(
+                sessions
+                    .iter()
+                    .all(|session| { session.work == ThreadWork::Idle && session.kept.by_user })
+            );
+            (sessions.len(), panel.terminals_without_reports(cx).len())
+        })
+    };
+    let look = |is_running: bool, cx: &mut VisualTestContext| {
+        panel.update_in(cx, |panel, window, cx| {
+            panel.agent_checked(terminal_id, is_running, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    assert_eq!(counts(cx), (0, 1), "without the switch nothing changes");
+    set_kept_by_user(conversation, true, cx);
+    assert_eq!(counts(cx), (1, 0));
+
+    // One look is too early on a slow computer. After it ran, one look is enough.
+    look(false, cx);
+    assert_eq!(counts(cx), (1, 0));
+    look(true, cx);
+    assert_eq!(counts(cx), (1, 0));
+    look(false, cx);
+    assert_eq!(counts(cx), (0, 1));
+    look(true, cx);
+    assert_eq!(counts(cx), (0, 1), "another program runs there");
+
+    // An agent that never came up, and one that said that it ends.
+    let missing = insert(&panel, "codex", "Fix it", cx);
+    set_kept_by_user(SessionConversation::Terminal(missing), true, cx);
+    assert_eq!(counts(cx), (1, 1));
+    for _ in 0..2 {
+        panel.update_in(cx, |panel, window, cx| {
+            panel.agent_checked(missing, false, window, cx);
+        });
+    }
+    assert_eq!(counts(cx), (0, 2));
+    let ended = insert(&panel, "claude", "Fix it", cx);
+    set_kept_by_user(SessionConversation::Terminal(ended), true, cx);
+    report(&panel, ended, ReportedState::Ready, cx);
+    assert_eq!(counts(cx), (1, 2));
+    report(&panel, ended, ReportedState::Ended, cx);
+    assert_eq!(counts(cx), (0, 3));
+}
+
+#[gpui::test]
+async fn test_an_agent_that_did_not_start_is_not_kept(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        cx.set_global(ClosedWindowsGoOn);
+        SessionStore::init_global(cx);
+    });
+    let start = |cx: &mut VisualTestContext| {
+        let agent = TerminalAgent::by_id("codex").unwrap();
+        panel.update_in(cx, |panel, window, cx| {
+            panel.new_agent_terminal(agent, None, AgentThreadSource::AgentPanel, window, cx);
+        });
+        cx.run_until_parked();
+        let terminal_id = panel.read_with(cx, |panel, _| panel.active_terminal_id());
+        set_kept_by_user(
+            SessionConversation::Terminal(terminal_id.unwrap()),
+            true,
+            cx,
+        );
+        panel.read_with(cx, |panel, cx| panel.agent_sessions(cx).len())
+    };
+    // It is not installed, and its terminal opens without it.
+    assert_eq!(start(cx), 0);
+    install(&panel, &["codex"], cx).await;
+    assert_eq!(start(cx), 1);
+}
+
+#[gpui::test]
+async fn test_the_switch_starts_the_ended_process_of_a_chat_again(cx: &mut TestAppContext) {
+    // Before the panel, which follows the switch from its start on.
+    cx.update(|cx| {
+        cx.set_global(ClosedWindowsGoOn);
+        crate::feather_session_store::init(cx);
+    });
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let agent = agent_servers::FakeIdleAgent::new(true, true);
+    crate::test_support::open_thread_with_server(&panel, Rc::new(agent.clone()), cx);
+    crate::test_support::send_message(&panel, cx);
+    let session = panel.read_with(cx, |panel, cx| {
+        SessionConversation::Thread(panel.active_thread_id(cx).unwrap())
+    });
+    let is_kept = |cx: &mut VisualTestContext| {
+        panel.read_with(cx, |panel, cx| {
+            let sessions = panel.loaded_sessions(cx);
+            sessions
+                .iter()
+                .any(|loaded| loaded.conversation == session && loaded.kept.by_user)
+        })
+    };
+    let wait = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_secs(11 * 60));
+        cx.run_until_parked();
+    };
+    wait(cx);
+    assert_eq!((agent.started(), agent.ended()), (1, 1));
+
+    // Nothing can reach an agent that does not start again.
+    agent.fail_starts(Some("the program is missing"));
+    set_kept_by_user(session, true, cx);
+    assert!(!is_kept(cx));
+    set_kept_by_user(session, false, cx);
+    agent.fail_starts(None);
+    set_kept_by_user(session, true, cx);
+    assert!(is_kept(cx));
+    assert_eq!(agent.started(), 2);
+
+    wait(cx);
+    wait(cx);
+    assert_eq!(agent.ended(), 1, "it stays while the user keeps the chat");
+    set_kept_by_user(session, false, cx);
+    wait(cx);
+    assert_eq!(agent.ended(), 2);
+}
+
 #[gpui::test]
 async fn test_only_sessions_that_can_go_on_have_the_switch_of_the_user(cx: &mut TestAppContext) {
     let (panel, mut cx) = setup(cx).await;
@@ -1290,7 +1465,7 @@ async fn test_only_agents_that_work_or_wait_outlive_the_window(cx: &mut TestAppC
 
     panel.read_with(cx, |panel, cx| {
         let silent_view = panel.terminals[&silent].view.clone();
-        assert_eq!(panel.terminals_without_reports(), [silent_view]);
+        assert_eq!(panel.terminals_without_reports(cx), [silent_view]);
         assert_eq!(panel.agent_sessions(cx).len(), 4);
     });
     panel.update_in(cx, |panel, window, cx| {

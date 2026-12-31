@@ -3,7 +3,7 @@
 //! cannot see.
 
 use super::*;
-use crate::feather_session_store::SessionStore;
+use crate::feather_session_store::{KeepSwitched, SessionStore};
 use ::feather_agent_tools::{Released, SessionKeeper};
 use chrono::Local;
 use feather_terminal_agents::TerminalAgent;
@@ -97,7 +97,60 @@ pub(super) fn keep_menu(menu: ContextMenu, session: SessionConversation, cx: &Ap
     .separator()
 }
 
+pub(super) fn follow_switch(cx: &mut Context<AgentPanel>) {
+    if let Some(store) = SessionStore::try_global(cx) {
+        cx.subscribe(&store, |panel, _, event: &KeepSwitched, cx| {
+            match (event.session, event.is_on) {
+                (SessionConversation::Thread(thread_id), true) => {
+                    panel.wake_kept_chat(thread_id, cx);
+                }
+                (SessionConversation::Terminal(terminal_id), false) => {
+                    panel.keep_of_silent_agent_ended(terminal_id, cx);
+                }
+                _ => {}
+            }
+        })
+        .detach();
+    }
+}
+
 impl AgentPanel {
+    /// The process of a chat can have ended for being idle, and nothing could reach its agent.
+    fn wake_kept_chat(&mut self, thread_id: ThreadId, cx: &mut Context<Self>) {
+        let Some(view) = self.conversation_view_for_id(&thread_id, cx).cloned() else {
+            return;
+        };
+        let Some(thread) = view.read(cx).root_thread(cx) else {
+            return;
+        };
+        let waking = thread.read(cx).wake_agent_process(cx);
+        cx.spawn(async move |this, cx| {
+            let result = waking.await;
+            // The panel is gone, and its chats with it.
+            this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    let title = view.read(cx).session_title(cx);
+                    this.show_terminal_message(
+                        format!("“{title}” cannot go on without its window. {error:#}"),
+                        cx,
+                    );
+                }
+                cx.emit(AgentPanelEvent::EntryChanged);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn is_in_closed_window(&self, cx: &App) -> bool {
+        workspace::feather_hidden_windows::hidden_windows(cx)
+            .iter()
+            .filter_map(|window| window.read(cx).log_err())
+            .flat_map(|multi_workspace| multi_workspace.workspaces())
+            .any(|workspace| workspace.entity_id() == self.workspace.entity_id())
+    }
+
     pub(super) fn has_keep_entry(&self, session: SessionConversation, cx: &App) -> bool {
         let agent = match session {
             SessionConversation::Thread(_) => None,

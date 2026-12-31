@@ -51,6 +51,13 @@ impl PanelSession {
         }
     }
 
+    /// Starts the process of a chat that the user keeps again when it has ended for being idle:
+    /// without it, nothing can reach the agent. `None` for every other session.
+    pub fn wake_when_kept(&self, cx: &App) -> Option<Task<Result<()>>> {
+        let thread = self.thread()?;
+        is_kept_by_user(self.conversation, cx).then(|| thread.read(cx).wake_agent_process(cx))
+    }
+
     /// The commands that the agent started and that still run.
     pub fn running_commands(&self, cx: &App) -> Task<Vec<RunningCommand>> {
         match &self.source {
@@ -115,8 +122,11 @@ impl AgentPanel {
             }
             let conversation = view.read(cx);
             let session = SessionConversation::Thread(conversation.thread_id);
-            // Nothing goes on when the agent did not start.
-            let has_agent = conversation.is_loading() || conversation.root_thread(cx).is_some();
+            // Nothing goes on when the agent did not start, or has ended for being idle.
+            let has_agent = match conversation.root_thread(cx) {
+                Some(thread) => thread.read(cx).runs_agent_process(),
+                None => conversation.is_loading(),
+            };
             sessions.push(PanelSession {
                 conversation: session,
                 agent: conversation.agent_name(cx),
@@ -213,12 +223,12 @@ impl AgentPanel {
         }
     }
 
-    /// The terminals that end with their window: all but those whose agent says what it does. Such
-    /// an agent goes on without the window, or is done.
-    pub fn terminals_without_reports(&self) -> Vec<Entity<TerminalView>> {
+    /// The terminals that end with their window: all but those whose agent says what it does, and
+    /// those that the user keeps running. Such an agent goes on without the window, or is done.
+    pub fn terminals_without_reports(&self, cx: &App) -> Vec<Entity<TerminalView>> {
         self.terminals
             .iter()
-            .filter(|(terminal_id, _)| self.agent_state(**terminal_id).is_none())
+            .filter(|(terminal_id, _)| !self.is_agent_session(**terminal_id, cx))
             .map(|(_, terminal)| terminal.view.clone())
             .collect()
     }

@@ -325,7 +325,7 @@ fn check_unload(
         .collect::<Vec<_>>();
     // An agent that does not report what it does can still work.
     let shells = panel
-        .terminals_without_reports()
+        .terminals_without_reports(cx)
         .iter()
         .filter_map(|terminal| {
             let terminal = terminal.read(cx).terminal().read(cx);

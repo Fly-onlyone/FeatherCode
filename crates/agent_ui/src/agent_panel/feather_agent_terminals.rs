@@ -128,6 +128,18 @@ struct AgentSession {
     conversation_began: Option<u64>,
     /// The tools of Feather, which end with it.
     _code_tools: Option<Registration>,
+    program: Program,
+}
+
+/// The program of an agent, as far as it is known without its reports. Codex says nothing before
+/// its first prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Program {
+    Started,
+    /// It was not there at the first look. A slow computer can need more time to start it.
+    NotFound,
+    Runs,
+    Ended,
 }
 
 struct KeepOfAgent {
@@ -179,6 +191,7 @@ impl AgentSession {
             keep: None,
             conversation_began: None,
             _code_tools: None,
+            program: Program::Started,
         }
     }
 
@@ -195,6 +208,20 @@ impl AgentSession {
     fn is_busy(&self) -> bool {
         self.state
             .is_some_and(|state| state.work() != ThreadWork::Idle)
+    }
+
+    /// Whether the agent has started, and will only later say what it does.
+    fn is_silent(&self) -> bool {
+        self.state.is_none() && self.agent.reports_state() && self.program != Program::Ended
+    }
+
+    /// What the agent does. A silent one waits for its first prompt, which counts only while the
+    /// user keeps the session.
+    fn work(&self, is_kept_by_user: bool) -> Option<ThreadWork> {
+        match self.state {
+            Some(state) => Some(state.work()),
+            None => (is_kept_by_user && self.is_silent()).then_some(ThreadWork::Idle),
+        }
     }
 
     fn keep(&self) -> Option<&AgentKeep> {
@@ -727,6 +754,9 @@ impl AgentPanel {
                 };
                 session.may_ask_about_reports = agent.asks_before_reporting() && !has_reported;
                 session._code_tools = code_tools.filter(|_| launch.is_ok());
+                if launch.is_err() {
+                    session.program = Program::Ended;
+                }
                 let launch = match launch {
                     Ok(launch) => launch,
                     Err(error) if !request.select => {
@@ -785,7 +815,7 @@ impl AgentPanel {
         Some(::feather_agent_tools::register(session, file_id, cx))
     }
 
-    fn show_terminal_message(&self, message: String, cx: &mut Context<Self>) {
+    pub(super) fn show_terminal_message(&self, message: String, cx: &mut Context<Self>) {
         let toast = StatusToast::new(message, cx, |toast, _| {
             toast
                 .icon(
@@ -985,6 +1015,10 @@ impl AgentPanel {
             ReportedState::Ended => None,
         };
         let state = session.state;
+        session.program = match state {
+            Some(_) => Program::Runs,
+            None => Program::Ended,
+        };
         let conversation = report
             .conversation
             .filter(|conversation| is_conversation_id(conversation));
@@ -1371,14 +1405,16 @@ impl AgentPanel {
             return;
         };
         session.last_output = Some(now);
-        let Some(state) = session.state else {
+        if session.state.is_none() && !session.is_silent() {
             return;
-        };
+        }
         if has_exited {
             self.agent_ended(terminal_id, window, cx);
             return;
         }
-        if state == TerminalAgentState::Waiting && input.answers != session.input.answers {
+        if session.state == Some(TerminalAgentState::Waiting)
+            && input.answers != session.input.answers
+        {
             session.input.answers = input.answers;
             session.state = Some(TerminalAgentState::Working);
             self.agent_state_changed(terminal_id, None, window, cx);
@@ -1440,6 +1476,17 @@ impl AgentPanel {
             return;
         };
         session.is_check_scheduled = false;
+        if session.is_silent() {
+            match (is_running, session.program) {
+                (true, _) => session.program = Program::Runs,
+                (false, Program::Started) => {
+                    session.program = Program::NotFound;
+                    self.schedule_agent_check(terminal_id, window, cx);
+                }
+                (false, _) => self.agent_ended(terminal_id, window, cx),
+            }
+            return;
+        }
         if !is_running {
             self.agent_ended(terminal_id, window, cx);
             return;
@@ -1474,7 +1521,13 @@ impl AgentPanel {
         let was_busy = session.is_busy();
         let name = session.agent.name;
         session.keep = None;
+        let was_silent = session.is_silent();
+        session.program = Program::Ended;
         if session.state.take().is_none() {
+            if was_silent {
+                cx.emit(AgentPanelEvent::EntryChanged);
+                cx.notify();
+            }
             return;
         }
         if was_busy {
@@ -1526,6 +1579,42 @@ impl AgentPanel {
         Ok(())
     }
 
+    /// In a closed window, a silent agent counts from now on as one that waits for a task: it then
+    /// ends as the others that are done, and does not stay where nobody sees it.
+    pub(super) fn keep_of_silent_agent_ended(
+        &mut self,
+        terminal_id: TerminalId,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_in_closed_window(cx) {
+            return;
+        }
+        if let Some(session) = self.terminal_agents.sessions.get_mut(&terminal_id)
+            && session.is_silent()
+        {
+            session.state = Some(TerminalAgentState::Ready);
+            cx.emit(AgentPanelEvent::EntryChanged);
+            cx.notify();
+        }
+    }
+
+    /// The agent has no way to end what it asked for once its tools are turned off.
+    pub(super) fn end_keeps_without_tools(&mut self, cx: &mut Context<Self>) {
+        if AgentToolsSettings::get_global(cx).enabled {
+            return;
+        }
+        let kept = self
+            .terminal_agents
+            .sessions
+            .iter()
+            .filter(|(_, session)| session.keep.is_some())
+            .map(|(terminal_id, _)| *terminal_id)
+            .collect::<Vec<_>>();
+        for terminal_id in kept {
+            self.end_keep_of_agent(terminal_id, cx);
+        }
+    }
+
     /// Whether the agent kept the session until now.
     pub(super) fn end_keep_of_agent(
         &mut self,
@@ -1547,24 +1636,34 @@ impl AgentPanel {
 // The sessions of a window that closes.
 
 impl AgentPanel {
-    /// The terminals whose agent has reported what it does.
+    /// Whether it is known what the agent of this terminal does.
+    pub(super) fn is_agent_session(&self, terminal_id: TerminalId, cx: &App) -> bool {
+        let is_kept = is_kept_by_user(SessionConversation::Terminal(terminal_id), cx);
+        self.terminal_agents
+            .sessions
+            .get(&terminal_id)
+            .is_some_and(|session| session.work(is_kept).is_some())
+    }
+
+    /// The terminals whose agent has reported what it does, and those that the user keeps running.
     pub(super) fn agent_sessions(&self, cx: &App) -> Vec<PanelSession> {
         self.terminal_agents
             .sessions
             .iter()
             .filter_map(|(terminal_id, session)| {
-                let state = session.state?;
-                let terminal = self.terminals.get(terminal_id)?;
                 let conversation = SessionConversation::Terminal(*terminal_id);
+                let is_kept_by_user = is_kept_by_user(conversation, cx);
+                let work = session.work(is_kept_by_user)?;
+                let terminal = self.terminals.get(terminal_id)?;
                 Some(PanelSession {
                     conversation,
                     agent: session.agent.name.into(),
                     title: terminal.title(cx),
-                    work: state.work(),
+                    work,
                     jobs: waiting_jobs(&session.jobs, now()),
                     may_have_jobs: session.may_have_jobs,
                     kept: KeptRunning {
-                        by_user: is_kept_by_user(conversation, cx),
+                        by_user: is_kept_by_user,
                         by_agent: session.keep().cloned(),
                     },
                     source: PanelSessionSource::Terminal {

@@ -3,7 +3,9 @@ use acp_thread::{PermissionOptions, StubAgentConnection};
 use agent_client_protocol::{v1::schema as acp_v1, v2::schema as acp_v2};
 use agent_ui::{
     TerminalId,
-    test_support::{active_session_id, open_thread_with_connection, send_message},
+    test_support::{
+        active_session_id, open_thread_with_connection, open_thread_with_server, send_message,
+    },
 };
 use chrono::{DateTime, Local, TimeDelta};
 use feather_terminal_agents::ReportedState;
@@ -1197,6 +1199,204 @@ async fn test_an_agent_that_keeps_its_session_is_named_and_can_be_stopped(cx: &m
     assert!(project.is_open(cx));
 }
 
+/// Presses "Stop" in this notification.
+fn press_stop(toast: &SystemNotification, cx: &mut TestAppContext) {
+    cx.simulate_system_notification_response(SystemNotificationResponse {
+        tag: toast.tag.clone(),
+        action_id: Some(toast.actions[0].id.clone()),
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn test_stop_ends_a_session_that_works_again_since_its_notification(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let shop = fixture.open_new(path!("/shop"), cx).await;
+    let blog = fixture.open_new(path!("/blog"), cx).await;
+    let kept = shop.open_agent_terminal(Some(ReportedState::Working), cx);
+    let with_job = blog.open_agent_terminal(Some(ReportedState::Working), cx);
+    shop.close(cx);
+    blog.close(cx);
+
+    shop.keep(kept, "waits for the review", in_an_hour(), cx);
+    shop.report(kept, ReportedState::Done, cx);
+    blog.report_jobs(with_job, vec![hourly_job()], cx);
+    wait(Duration::from_secs(30), cx);
+    let (keep, job) = (kept_toasts(cx), jobs_toasts(cx));
+    assert_eq!((keep.len(), job.len()), (1, 1));
+
+    // The review is there, and the job runs.
+    shop.report(kept, ReportedState::Working, cx);
+    blog.report(with_job, ReportedState::Working, cx);
+    press_stop(&keep[0], cx);
+    assert!(!shop.has_terminal(kept, cx));
+    press_stop(&job[0], cx);
+    assert!(!blog.has_terminal(with_job, cx));
+    wait(Duration::from_secs(10), cx);
+    assert!(!shop.is_open(cx) && !blog.is_open(cx));
+}
+
+#[gpui::test]
+async fn test_a_done_agent_ends_beside_a_kept_one_and_leaves_its_news(cx: &mut TestAppContext) {
+    let path = status_file();
+    let fixture = Fixture::with_status(Some(path.clone()), cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let kept = project.open_agent_terminal(Some(ReportedState::Done), cx);
+    set_kept(SessionConversation::Terminal(kept), true, cx);
+    let working = project.open_agent_terminal(Some(ReportedState::Working), cx);
+    // A chat can share its process with others.
+    let connection = StubAgentConnection::new();
+    let session_id = project.send(&connection, cx);
+    let thread = project.active_thread(cx);
+    project.close(cx);
+
+    project.report(working, ReportedState::Done, cx);
+    connection.end_turn(session_id, acp_v1::StopReason::EndTurn);
+    cx.run_until_parked();
+    wait(Duration::from_secs(50), cx);
+    assert!(project.has_terminal(working, cx));
+    wait(Duration::from_secs(20), cx);
+    assert!(!project.has_terminal(working, cx));
+    assert!(project.has_terminal(kept, cx));
+    assert!(project.jobs(thread, cx).is_some());
+    assert!(toast("Finished", cx).is_some());
+    // The next start can continue it.
+    let is_saved = cx.update(|cx| {
+        agent_ui::terminal_thread_metadata_store::TerminalThreadMetadataStore::global(cx)
+            .read(cx)
+            .entry(working)
+            .is_some()
+    });
+    assert!(is_saved);
+    wait(Duration::from_secs(3600), cx);
+    assert!(project.is_hidden(cx) && project.is_open(cx));
+    feather_background::remove_status(&path).unwrap();
+}
+
+#[gpui::test]
+async fn test_a_kept_chat_gets_its_process_back_when_the_window_closes(cx: &mut TestAppContext) {
+    let path = status_file();
+    let fixture = Fixture::with_status(Some(path.clone()), cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let agent = agent_ui::test_support::FakeIdleAgent::new(true, true);
+    {
+        let cx = &mut VisualTestContext::from_window(project.window.into(), cx);
+        open_thread_with_server(&project.panel, Rc::new(agent.clone()), cx);
+        send_message(&project.panel, cx);
+    }
+    let thread = project.active_thread(cx);
+    wait(Duration::from_secs(11 * 60), cx);
+    assert_eq!((agent.started(), agent.ended()), (1, 1));
+
+    agent.fail_starts(Some("the program is missing"));
+    set_kept(thread, true, cx);
+    assert_eq!(listed(&path, cx), (Vec::new(), Vec::new()));
+    agent.fail_starts(None);
+    project.close(cx);
+    assert!(project.is_hidden(cx));
+    assert_eq!(agent.started(), 2);
+    wait(Duration::from_secs(3600), cx);
+    assert!(project.is_open(cx));
+    assert_eq!(agent.ended(), 1);
+    assert_eq!(listed(&path, cx).0.len(), 1);
+    feather_background::remove_status(&path).unwrap();
+}
+
+#[gpui::test]
+async fn test_a_kept_chat_whose_agent_does_not_start_ends_with_the_window(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let agent = agent_ui::test_support::FakeIdleAgent::new(true, true);
+    {
+        let cx = &mut VisualTestContext::from_window(project.window.into(), cx);
+        open_thread_with_server(&project.panel, Rc::new(agent.clone()), cx);
+        send_message(&project.panel, cx);
+    }
+    let thread = project.active_thread(cx);
+    wait(Duration::from_secs(11 * 60), cx);
+    agent.fail_starts(Some("the program is missing"));
+    set_kept(thread, true, cx);
+    project.close(cx);
+    assert!(!project.is_open(cx));
+    assert!(fixture.changes().is_empty());
+}
+
+#[gpui::test]
+async fn test_codex_goes_on_before_its_first_prompt(cx: &mut TestAppContext) {
+    let path = status_file();
+    let fixture = Fixture::with_status(Some(path.clone()), cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = cx
+        .update_window(project.window.into(), |_, window, cx| {
+            project.panel.update(cx, |panel, cx| {
+                panel.insert_test_agent_terminal("codex", "Fix it", window, cx)
+            })
+        })
+        .unwrap()
+        .unwrap();
+    set_kept(SessionConversation::Terminal(terminal_id), true, cx);
+    assert_eq!(listed(&path, cx).1.len(), 1);
+
+    exit(project.window, cx);
+    let (message, _) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "1 agent is kept running.");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+
+    // It keeps the window.
+    project.open_agent_terminal(Some(ReportedState::Working), cx);
+    project.close(cx);
+    assert!(!cx.has_pending_prompt(), "it is no running command");
+    assert!(project.is_hidden(cx));
+    wait(Duration::from_secs(3600), cx);
+    assert!(project.has_terminal(terminal_id, cx));
+
+    // Nobody would see it any more beside the other one.
+    set_kept(SessionConversation::Terminal(terminal_id), false, cx);
+    wait(Duration::from_secs(70), cx);
+    assert!(!project.has_terminal(terminal_id, cx));
+    assert!(project.is_open(cx));
+    feather_background::remove_status(&path).unwrap();
+}
+
+#[gpui::test]
+async fn test_a_window_waits_for_the_saved_switch_before_it_closes(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Done), cx);
+    set_kept(SessionConversation::Terminal(terminal_id), true, cx);
+    cx.update(|cx| SessionStore::load_again_after(Duration::from_secs(1), cx));
+
+    project.close(cx);
+    assert!(project.is_open(cx) && !project.is_hidden(cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(project.is_hidden(cx));
+}
+
+#[gpui::test]
+async fn test_the_switch_going_off_leaves_the_setting_about_unknown_jobs(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    set_unknown_jobs_on_close(UnknownJobsOnClose::KeepRunning, cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(None, cx);
+    cx.update_window(project.window.into(), |_, window, cx| {
+        project.panel.update(cx, |panel, cx| {
+            panel.report_test_jobs(terminal_id, ReportedState::Ready, None, window, cx);
+        });
+    })
+    .unwrap();
+    let conversation = SessionConversation::Terminal(terminal_id);
+    set_kept(conversation, true, cx);
+
+    project.close(cx);
+    assert!(project.is_hidden(cx));
+    assert!(toast("1 agent is kept running.", cx).is_some());
+    set_kept(conversation, false, cx);
+    wait(Duration::from_secs(3600), cx);
+    assert!(project.has_terminal(terminal_id, cx));
+}
+
 #[gpui::test]
 async fn test_a_window_closes_a_minute_after_the_keep_of_the_agent(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
@@ -1669,7 +1869,7 @@ async fn test_idle_and_silent_agents_in_terminals_end_with_the_window(cx: &mut T
     // Only the silent one is named when the window asks about running commands.
     let asked = project
         .panel
-        .read_with(cx, |panel, _| panel.terminals_without_reports().len());
+        .read_with(cx, |panel, cx| panel.terminals_without_reports(cx).len());
     assert_eq!(asked, 1);
     project.close(cx);
     assert!(!project.is_open(cx));
