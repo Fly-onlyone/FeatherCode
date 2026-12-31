@@ -10775,7 +10775,7 @@ fn ai_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Code Tools for Claude Code in a Terminal",
-                description: "Whether Claude Code can check, format and rename code through Feather, and keep its session when the window closes. Agents that start after a change get the tools.",
+                description: "Let Claude Code check, format and rename code through Feather, and keep its session.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.terminal_code_tools"),
