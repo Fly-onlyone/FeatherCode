@@ -2270,7 +2270,7 @@ impl ContextMenu {
                     .when_some(check_slot, |list_item, slot| list_item.start_slot(slot))
                     .when_some(*toggle, |list_item, (position, toggled)| {
                         // Feather: an icon with a place of its own does not stand for the mark.
-                        let mark = toggle_mark(*icon, *icon_position, *position);
+                        let mark = toggle_mark(*icon, *icon_position, position);
                         let mark_color = if icon.is_some_and(|icon| icon != mark) && !*disabled {
                             Color::Accent
                         } else {
