@@ -9795,6 +9795,45 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
         Set-Checks $checks -Look "every 'look-<number>-<mode>' against the look standards" -Output (($checks | ForEach-Object { "$($_.Ok) $($_.Expected)" }) -join "`n")
     }
 
+    Invoke-Step -Id "T56.13" -Title "The menus of Keep Running When Closed, on and off, dark and light" -Expect "on: a check mark in front and one cup at the end; off: no mark and one cup" -LimitSec 600 {
+        $own = Start-ToolProject "menus"
+        $script:stepProject = ""
+        Set-GuestFile $keymap '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus","ctrl-alt-shift-i":"agent::ToggleOptionsMenu"}}]'
+        [void](Start-ToolSession $own "s56 menus")
+        $switch = {
+            Select-SessionRow "s56 menus*" -Button right
+            Select-Named "Keep Running When Closed"
+            Wait-Settled "the switch" 2
+        }
+        $checks = @()
+        foreach ($mode in "dark", "light") {
+            Set-GuestSettings @{ theme = @{ mode = $mode; light = "Material Lighter Contrast"; dark = "Material Oceanic Contrast" } }
+            Set-GuestLightMode $(if ($mode -eq "light") { 1 } else { 0 })
+            Show-GuestWindow -ProcessName $app.Process | Out-Null
+            Show-SessionList
+            Wait-Settled "the $mode theme" 3
+            foreach ($state in "on", "off") {
+                & $switch
+                Select-SessionRow "s56 menus*" -Button right
+                Add-GuidePicture "look-2-$state-$mode"
+                $row = Invoke-NamedControl "Keep Running When Closed" -NoClick -TimeoutSec 4
+                Send-Keys "esc"
+                Select-SessionRow "s56 menus*"
+                Send-Keys "ctrl+alt+shift+i"
+                Wait-Settled "the menu of the header" 2
+                Add-GuidePicture "look-3-$state-$mode"
+                $header = Invoke-NamedControl "Keep Running When Closed" -NoClick -TimeoutSec 4
+                Send-Keys "esc"
+                $checks += New-Check "${mode}, ${state}: the entry is in both menus" ($row -and $header) "row $row, header $header"
+            }
+        }
+        Set-GuestLightMode 0
+        Set-GuestSettings
+        Set-GuestFile $keymap $keys
+        $script:openProject = ""
+        Set-Checks $checks -Look "'look-2-*' and 'look-3-*': the mark and the cup" -Output (($checks | ForEach-Object { "$($_.Ok) $($_.Expected)" }) -join "`n")
+    }
+
     Invoke-Step -Id "T56.12" -Title "Tooltips before the window is closed and after each way back" -Expect "each picture has its tooltip" -LimitSec 900 {
         $script:toolEvidence.Clear()
         $script:hand = @{ X = 600; Y = 400 }
@@ -10236,40 +10275,63 @@ $global:LASTEXITCODE = 0
         Set-Checks $checks -Output ($script:toolEvidence -join "`n")
     }
 
-    Invoke-Step -Id "T57.14" -Title "A project that uses Tailwind: a wrong @apply and a clean .ts" -Expect "what each answers, and after how long" -LimitSec 1500 {
+    Invoke-Step -Id "T57.14" -Title "A project that uses Tailwind: two classes that contradict each other, clean files, a broken entry file" -Expect "checked with Tailwind in seconds; without it after about 10 s while the entry file has an error, and with it again" -LimitSec 1800 {
         $script:toolEvidence.Clear()
+        # Node comes with the first server that needs it, and npm with Node.
+        New-ServerProject "$guestHome\Documents\Feather t57 node" ([ordered]@{ "main.ts" = "export const one = 1;`n" })
+        $warm = Get-Problems -Agent (Start-ToolSession "$guestHome\Documents\Feather t57 node" "s57 node").Agent -File "$guestHome\Documents\Feather t57 node\main.ts" -Wait 600
+        Add-CodeToolEvidence "warm-up: $($warm.Status) after $($warm.Seconds) s"
         $tailwind = "$guestHome\Documents\Feather t57 tw"
+        $entry = "@import `"tailwindcss`";`n"
         New-ServerProject $tailwind ([ordered]@{
                 "package.json"  = "{`n  `"name`": `"cards`",`n  `"version`": `"1.0.0`",`n  `"private`": true,`n  `"devDependencies`": { `"tailwindcss`": `"^4`" }`n}`n"
                 "tsconfig.json" = "{`n  `"compilerOptions`": { `"strict`": true, `"target`": `"es2022`", `"module`": `"es2022`", `"moduleResolution`": `"bundler`" },`n  `"include`": [`"src`"]`n}`n"
                 ".gitignore"    = "node_modules/`n"
+                "src/app.css"   = $entry
+                "src/card.css"  = ".card {`n  @apply flex block;`n}`n"
+                "src/box.css"   = ".box {`n  margin: 0;`n}`n"
                 "src/clean.ts"  = "export const answer: number = 42;`n"
-                "src/style.css" = "@import `"tailwindcss`";`n`n.card {`n  @apply flex no-such-utility;`n}`n"
             })
         $code = @'
 $node = (Get-ChildItem '__HOME__\AppData\Local\FeatherCode\node' -Directory -Filter 'node-v*' | Select-Object -First 1).FullName
 Set-Location -LiteralPath '__PROJECT__'
 $env:Path = "$node;" + $env:Path
+$ErrorActionPreference = 'Continue'
 $said = & "$node\node.exe" "$node\node_modules\npm\bin\npm-cli.js" install --no-audit --no-fund 2>&1 | Out-String
 "npm=$LASTEXITCODE"
 "installed=$((Get-Content -Raw 'node_modules\tailwindcss\package.json' -ErrorAction SilentlyContinue | ConvertFrom-Json).version)"
-"said=$($said -replace '\s+', ' ')"
 $global:LASTEXITCODE = 0
 '@.Replace('__HOME__', $guestHome).Replace('__PROJECT__', $tailwind)
         $installed = (Invoke-GuestCode -Code $code -TimeoutSec 400).Trim()
         Add-CodeToolEvidence "npm install: $installed"
         $agent = (Start-ToolSession $tailwind "s57 tw").Agent
-        $answers = [ordered]@{}
-        foreach ($call in @("style.css", "clean.ts", "style.css again", "clean.ts again")) {
-            $file = "$tailwind\src\$($call -replace ' again', '')"
-            $answer = Invoke-CodeTool -Agent $agent -Tool "get_file_problems" -Arguments @{ files = @($file); wait_seconds = 120 } -Within 320
-            $answers[$call] = $answer
-            Add-CodeToolEvidence "$call after $($answer.Seconds) s: $($answer.Text)"
+        $check = {
+            param([string]$Label, [string[]]$Names)
+            $files = @($Names | ForEach-Object { "$tailwind\src\$_" })
+            $call = Invoke-CodeTool -Agent $agent -Tool "get_file_problems" -Arguments @{ files = $files; wait_seconds = 120 } -Within 320
+            Add-CodeToolEvidence "$Label after $($call.Seconds) s: $($call.Text)"
+            [pscustomobject]@{ Seconds = $call.Seconds; Text = $call.Text; Files = @((Get-ToolJson $call).files) }
         }
+        $isFull = { param($File) $File.status -eq "checked" -and @($File.checked_by) -contains "tailwindcss-language-server" }
+        $warnings = { param($File) @($File.problems | Where-Object { $_.severity -eq "warning" -and $_.source -match 'tailwind' }).Count }
+        $card = & $check "card.css" "card.css"
+        $typed = & $check "clean.ts" "clean.ts"
+        $box = & $check "box.css" "box.css"
+        $all = & $check "all three" "card.css", "clean.ts", "box.css"
+        Set-OutsideFile "$tailwind\src\app.css" "$entry`n.wrong {`n  @apply no-such-utility;`n}`n"
+        $without = & $check "clean.ts, the entry file has an error" "clean.ts"
+        Set-OutsideFile "$tailwind\src\app.css" $entry
+        $again = & $check "clean.ts, the entry file is mended" "clean.ts"
+        $cardAgain = & $check "card.css, the entry file is mended" "card.css"
         Set-Checks @(
             (New-Check "tailwindcss is installed by the guest's npm" ($installed -match 'installed=4') $installed),
-            (New-Check "the wrong @apply is reported" ($answers["style.css"].Text -match 'no-such-utility') "$($answers['style.css'].Seconds) s: $($answers['style.css'].Text)"),
-            (New-Check "the clean .ts is checked with an empty list" ($answers["clean.ts"].Text -match '"status"\s*:\s*"checked"' -and $answers["clean.ts"].Text -match '"problems"\s*:\s*\[\]') "$($answers['clean.ts'].Seconds) s: $($answers['clean.ts'].Text)")) -Output ($script:toolEvidence -join "`n")
+            (New-Check "card.css: checked with Tailwind, its two warnings, without the full wait" ((& $isFull $card.Files[0]) -and (& $warnings $card.Files[0]) -eq 2 -and $card.Seconds -lt 100) "$($card.Seconds) s: $($card.Text)"),
+            (New-Check "clean.ts: checked with Tailwind in a few seconds" ((& $isFull $typed.Files[0]) -and -not @($typed.Files[0].problems | Where-Object { $_ }).Count -and $typed.Seconds -lt 10) "$($typed.Seconds) s: $($typed.Text)"),
+            (New-Check "box.css: checked with Tailwind in a few seconds" ((& $isFull $box.Files[0]) -and -not @($box.Files[0].problems | Where-Object { $_ }).Count -and $box.Seconds -lt 10) "$($box.Seconds) s: $($box.Text)"),
+            (New-Check "all three in one call, each with its answer" ($all.Files.Count -eq 3 -and @($all.Files | Where-Object { & $isFull $_ }).Count -eq 3 -and (& $warnings $all.Files[0]) -eq 2) "$($all.Seconds) s: $($all.Text)"),
+            (New-Check "entry file with an error: clean.ts checked by the others after about 10 s, the note says what can be missing" ($without.Files[0].status -eq "checked" -and @($without.Files[0].checked_by) -notcontains "tailwindcss-language-server" -and $without.Files[0].note -match 'can be missing' -and $without.Seconds -lt 45) "$($without.Seconds) s: $($without.Text)"),
+            (New-Check "entry file mended: Tailwind confirms clean.ts again" (& $isFull $again.Files[0]) "$($again.Seconds) s: $($again.Text)"),
+            (New-Check "and card.css with its two warnings" ((& $isFull $cardAgain.Files[0]) -and (& $warnings $cardAgain.Files[0]) -eq 2) "$($cardAgain.Seconds) s: $($cardAgain.Text)")) -Output ($script:toolEvidence -join "`n")
     }
 
     Invoke-Step -Id "T57.9" -Title "Python in the guest" -Expect "python.org's installer runs without questions" -LimitSec 600 {
