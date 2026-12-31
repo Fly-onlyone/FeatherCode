@@ -148,6 +148,37 @@ async fn an_error_of_the_server_is_no_empty_list(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_server_that_dies_is_named(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = fixture.rust_server(FakeLspAdapter {
+        name: "mortal",
+        capabilities: lsp::ServerCapabilities {
+            workspace_symbol_provider: Some(lsp::OneOf::Left(true)),
+            ..capabilities()
+        },
+        initializer: Some(Box::new(|server| {
+            server.set_request_handler::<lsp::request::WorkspaceSymbolRequest, _, _>(|_, _| {
+                future::pending()
+            });
+        })),
+        ..Default::default()
+    });
+    let (_project, session) = fixture.rust_project(cx).await;
+    let task = search(&session, 50, cx);
+    let server = servers.next().await.unwrap();
+    wait(Duration::from_secs(5), cx);
+    assert!(!task.is_ready());
+    server.crash();
+    // The first call has asked already, the second one has not.
+    for task in [task, search(&session, 50, cx)] {
+        wait(Duration::from_secs(1), cx);
+        assert!(task.is_ready());
+        let error = format!("{:#}", finish(task, cx).await.unwrap_err());
+        assert!(error.contains("mortal has ended unexpectedly"), "{error}");
+    }
+}
+
+#[gpui::test]
 async fn a_symbol_is_explained(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
     let _servers = fixture.rust_server(symbol_server("other"));

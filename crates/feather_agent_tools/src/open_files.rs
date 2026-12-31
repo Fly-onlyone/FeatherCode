@@ -5,7 +5,7 @@ use crate::{
     hosted_projects::{self, InUse},
     routing::Place,
 };
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use collections::HashSet;
 use gpui::{App, AsyncApp, Entity};
 use language::{Buffer, BufferSnapshot, LanguageServerId, LocalFile as _, Point};
@@ -23,6 +23,9 @@ const QUIET_TIME: Duration = Duration::from_millis(500);
 pub(crate) const SERVER_WAIT: Duration = Duration::from_secs(120);
 /// The language of a file is known at once, but its grammar has to be loaded.
 const LANGUAGE_WAIT: Duration = Duration::from_secs(10);
+/// Completes the name of a server.
+pub(crate) const SERVER_ENDED: &str = "has ended unexpectedly. The user can start it again with \
+     “Restart All Servers” in the menu of the language servers, in the status bar";
 /// How often the text is read again when the file changes at the same time.
 const READ_ATTEMPTS: usize = 5;
 
@@ -248,6 +251,7 @@ pub(crate) async fn servers_that_can(
                     FileServerState::Failed(error) => {
                         unable.push(format!("{name} failed: {error}"))
                     }
+                    FileServerState::Ended => unable.push(format!("{name} {SERVER_ENDED}")),
                     FileServerState::Starting(activity) => {
                         waits_for.push(format!("{name} {activity}"))
                     }
@@ -296,6 +300,32 @@ pub(crate) async fn servers_that_can(
     }
 }
 
+/// The error of a request to a server that ends says only that the connection is gone. This adds
+/// which server it is, and what the user can do.
+pub(crate) fn name_ended_servers<T>(
+    file: &OpenFile,
+    result: Result<T>,
+    cx: &mut AsyncApp,
+) -> Result<T> {
+    result.map_err(|error| match ended_servers(file, cx) {
+        Some(ended) => anyhow!("{error:#}. {ended}"),
+        None => error,
+    })
+}
+
+pub(crate) fn ended_servers(file: &OpenFile, cx: &mut AsyncApp) -> Option<String> {
+    let ended = file
+        .lsp_store(cx)
+        .update(cx, |lsp_store, cx| {
+            lsp_store.servers_of_file(&file.buffer, cx)
+        })
+        .into_iter()
+        .filter(|server| server.state == FileServerState::Ended)
+        .map(|server| format!("{} {SERVER_ENDED}.", server.name))
+        .collect::<Vec<_>>();
+    (!ended.is_empty()).then(|| ended.join(" "))
+}
+
 /// Waits until no server of the file starts or loads something. Fails with what it waited for.
 pub(crate) async fn wait_for_all_servers(file: &OpenFile, cx: &mut AsyncApp) -> Result<(), String> {
     let lsp_store = file.lsp_store(cx);
@@ -316,7 +346,9 @@ pub(crate) async fn wait_for_all_servers(file: &OpenFile, cx: &mut AsyncApp) -> 
                     }
                     FileServerState::Running(id) => pending_work(lsp_store, id)
                         .map(|work| format!("{} is busy: {work}", server.name)),
-                    FileServerState::Stopped | FileServerState::Failed(_) => None,
+                    FileServerState::Stopped
+                    | FileServerState::Failed(_)
+                    | FileServerState::Ended => None,
                 })
         });
         match reason {

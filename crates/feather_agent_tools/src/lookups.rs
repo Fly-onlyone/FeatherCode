@@ -7,12 +7,12 @@ use crate::{
     ToolSession,
     changes::path_of,
     open_files::{
-        OpenFile, POLL_INTERVAL, Servers, find_symbol, line_text, position, servers_that_can,
-        shorten,
+        OpenFile, POLL_INTERVAL, Servers, ended_servers, find_symbol, line_text,
+        name_ended_servers, position, servers_that_can, shorten,
     },
     routing::place_of,
 };
-use anyhow::{Context as _, Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use collections::HashSet;
 use feather_idea::run_configuration::{
     BeforeLaunchStep, ConfigurationReference, FieldFormat, RunConfiguration, RunConfigurationKind,
@@ -101,7 +101,8 @@ pub(crate) async fn search_symbol(
     for response in join_all(requests).await {
         let response = response
             .into_response()
-            .context("The language server could not search")?;
+            .context("The language server could not search");
+        let response = name_ended_servers(&file, response, cx)?;
         for symbol in response.map(found_symbols).unwrap_or_default() {
             if seen.insert(symbol.clone()) {
                 symbols.push(symbol);
@@ -219,7 +220,8 @@ pub(crate) async fn symbol_info(
     });
     let definitions = definitions
         .await
-        .context("The language server could not look up the definition")?
+        .context("The language server could not look up the definition");
+    let definitions = name_ended_servers(&file, definitions, cx)?
         .unwrap_or_default()
         .into_iter()
         .map(|link| definition(link, cx))
@@ -238,6 +240,10 @@ pub(crate) async fn symbol_info(
         "documentation": documentation,
     });
     if definitions.is_empty() && documentation.is_empty() {
+        // The editor turns some errors of a server into an empty answer.
+        if let Some(ended) = ended_servers(&file, cx) {
+            bail!("Nothing was looked up. {ended}");
+        }
         answer = json!({
             "status": "unknown",
             "note": format!("The language server knows nothing about `{symbol}` in line {line}."),

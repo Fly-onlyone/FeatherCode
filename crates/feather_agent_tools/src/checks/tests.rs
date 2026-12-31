@@ -924,7 +924,138 @@ async fn the_server_of_c_is_asked_for_a_new_look(cx: &mut TestAppContext) {
     assert_eq!(change["textDocument"]["version"], 1);
     assert_eq!(change["wantDiagnostics"], true);
     assert_eq!(change["forceRebuild"], true);
+    assert_eq!(
+        change["contentChanges"][0]["range"],
+        json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 3, "character": 0 } })
+    );
     publish(&server, MAIN, Some(1), Vec::new());
     let checked = finish(task, cx).await.remove(0);
     assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
+}
+
+/// vtsls ends itself after a change without a range.
+#[gpui::test]
+async fn the_text_is_sent_again_as_an_editor_changes_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = publishing_server(&fixture);
+    let (project, session) = fixture.rust_project(cx).await;
+    let _editor = open_in_editor(&project, MAIN, cx).await;
+    let mut server = servers.next().await.unwrap();
+    let task = check(&session, &[MAIN], 30, cx);
+    wait(Duration::from_secs(2), cx);
+    let end = lsp::Position::new(3, 0);
+    for (range_end, text) in [(end, "\n"), (lsp::Position::new(4, 0), "")] {
+        let change = server
+            .receive_notification::<lsp::notification::DidChangeTextDocument>()
+            .await;
+        let [change] = change.content_changes.as_slice() else {
+            panic!("one change at a time");
+        };
+        assert_eq!(change.range, Some(lsp::Range::new(end, range_end)));
+        assert_eq!(change.text, text);
+    }
+    publish(&server, MAIN, Some(2), Vec::new());
+    let checked = finish(task, cx).await.remove(0);
+    assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
+}
+
+#[gpui::test]
+async fn a_server_that_dies_ends_the_wait(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let mut servers = publishing_server(&fixture);
+    let _silent = fixture.rust_server(FakeLspAdapter {
+        name: "another",
+        capabilities: capabilities(),
+        ..Default::default()
+    });
+    let (_project, session) = fixture.rust_project(cx).await;
+    let task = check(&session, &[MAIN], 900, cx);
+    let server = servers.next().await.unwrap();
+    wait(Duration::from_secs(5), cx);
+    assert!(!task.is_ready());
+    server.crash();
+    wait(Duration::from_secs(1), cx);
+    assert!(task.is_ready());
+    let checked = finish(task, cx).await.remove(0);
+    assert_eq!(checked.status, CheckStatus::Incomplete);
+    for part in ["publisher has ended unexpectedly", "Restart All Servers"] {
+        assert!(note(&checked).contains(part), "{checked:?}");
+    }
+
+    let task = check(&session, &[OTHER], 900, cx);
+    wait(Duration::from_secs(1), cx);
+    assert!(task.is_ready());
+    let checked = finish(task, cx).await.remove(0);
+    assert_ne!(checked.status, CheckStatus::Checked);
+    assert!(
+        note(&checked).contains("publisher has ended unexpectedly"),
+        "{checked:?}"
+    );
+}
+
+fn companion(fixture: &Fixture) -> UnboundedReceiver<FakeLanguageServer> {
+    fixture.rust_server(FakeLspAdapter {
+        name: "tailwindcss-language-server",
+        capabilities: capabilities(),
+        ..Default::default()
+    })
+}
+
+#[gpui::test]
+async fn a_companion_may_stay_silent(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _answering = answering_server(&fixture, None, Vec::new());
+    let _companion = companion(&fixture);
+    let (_project, session) = fixture.rust_project(cx).await;
+    for file in [MAIN, OTHER] {
+        let checked = check_one(&session, file, 30, cx).await;
+        assert_eq!(checked.status, CheckStatus::Checked, "{checked:?}");
+        assert_eq!(checked.checked_by, ["answerer"]);
+        assert_eq!(checked.problems, Some(Vec::new()));
+        assert!(
+            note(&checked).contains("tailwindcss-language-server had nothing to say"),
+            "{checked:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_companion_that_has_spoken_once_is_needed(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _answering = answering_server(&fixture, None, Vec::new());
+    let mut companions = companion(&fixture);
+    let (project, session) = fixture.rust_project(cx).await;
+    let _editor = open_in_editor(&project, MAIN, cx).await;
+    let server = companions.next().await.unwrap();
+    publish(&server, OTHER, None, Vec::new());
+    cx.run_until_parked();
+
+    let checked = check_one(&session, MAIN, 20, cx).await;
+    assert_eq!(checked.status, CheckStatus::Incomplete);
+    assert_eq!(checked.checked_by, ["answerer"]);
+    assert!(
+        note(&checked).contains("tailwindcss-language-server has said nothing about this text"),
+        "{checked:?}"
+    );
+
+    let task = check(&session, &[MAIN], 60, cx);
+    wait(Duration::from_secs(3), cx);
+    publish(&server, MAIN, None, Vec::new());
+    let mut checked = finish(task, cx).await.remove(0);
+    checked.checked_by.sort();
+    assert_eq!(checked.status, CheckStatus::Checked);
+    assert_eq!(
+        checked.checked_by,
+        ["answerer", "tailwindcss-language-server"]
+    );
+}
+
+#[gpui::test]
+async fn a_companion_alone_checks_nothing(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let _companion = companion(&fixture);
+    let (_project, session) = fixture.rust_project(cx).await;
+    let checked = check_one(&session, MAIN, 30, cx).await;
+    assert_eq!(checked.status, CheckStatus::NoLanguageServer);
+    assert_eq!(checked.problems, None);
 }

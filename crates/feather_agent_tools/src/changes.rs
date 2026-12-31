@@ -8,8 +8,8 @@ use crate::{
     ToolSession,
     hosted_projects::{use_language_servers, writes_of},
     open_files::{
-        OpenFile, Servers, bring_up_to_date, find_symbol, is_unsaved, open_text, servers_that_can,
-        wait_for_all_servers,
+        OpenFile, Servers, bring_up_to_date, find_symbol, is_unsaved, name_ended_servers,
+        open_text, servers_that_can, wait_for_all_servers,
     },
     routing::place_of,
 };
@@ -97,7 +97,10 @@ async fn format_file(
         bail!("The file was not formatted: {reason}. Try again later.");
     }
     to_the_end(
-        async move |cx| format_and_save(&file, servers_error, writes, cx).await,
+        async move |cx| {
+            let result = format_and_save(&file, servers_error, writes, cx).await;
+            name_ended_servers(&file, result, cx)
+        },
         cx,
     )
     .await?
@@ -289,7 +292,8 @@ pub(crate) async fn rename(
             project.prepare_rename(file.buffer.clone(), position, cx)
         })
         .await
-        .context("The language server refuses to rename this")?;
+        .context("The language server refuses to rename this");
+    let prepared = name_ended_servers(&file, prepared, cx)?;
     let server_id = match prepared {
         PrepareRenameResponse::Success {
             language_server_id, ..
@@ -302,10 +306,14 @@ pub(crate) async fn rename(
         ),
     };
     if let Some(server_id) = server_id.or(servers.first().copied()) {
-        ensure_unsaved_files_stay(&file, position, &new_name, server_id, cx).await?;
+        let result = ensure_unsaved_files_stay(&file, position, &new_name, server_id, cx).await;
+        name_ended_servers(&file, result, cx)?;
     }
     to_the_end(
-        async move |cx| rename_and_save(&file, position, new_name, server_id, writes, cx).await,
+        async move |cx| {
+            let result = rename_and_save(&file, position, new_name, server_id, writes, cx).await;
+            name_ended_servers(&file, result, cx)
+        },
         cx,
     )
     .await?

@@ -10,8 +10,8 @@ mod tests;
 use crate::{
     ToolSession, hosted_projects,
     open_files::{
-        OpenFile, POLL_INTERVAL, bring_up_to_date, is_language_loading, is_request_of_the_editor,
-        is_unsaved, open_text, pending_work, position,
+        OpenFile, POLL_INTERVAL, SERVER_ENDED, bring_up_to_date, is_language_loading,
+        is_request_of_the_editor, is_unsaved, open_text, pending_work, position,
     },
     routing,
 };
@@ -53,6 +53,18 @@ const WORK_FOR_ANSWER: Duration = Duration::from_millis(500);
 
 /// These pass a question on to the server of TypeScript itself.
 const TYPESCRIPT_SERVERS: [&str; 2] = ["vtsls", "typescript-language-server"];
+/// Feather attaches these beside the main server of a language. They say nothing at all when the
+/// project has nothing for them: Tailwind without its configuration, and the other two never, one
+/// shows the versions of npm packages and one completes abbreviations.
+const SILENT_COMPANIONS: [&str; 3] = [
+    "tailwindcss-language-server",
+    "package-version-server",
+    "emmet-language-server",
+];
+/// How long the silence of a companion has to last after its start, when it looks for its
+/// configuration, and after a question. Tailwind waits half a second before it answers.
+const COMPANION_START: Duration = Duration::from_secs(5);
+const COMPANION_SILENCE: Duration = Duration::from_secs(2);
 /// It answers before it has read the projects, and then knows only the syntax.
 const CSHARP_SERVER: &str = "roslyn";
 /// rust-analyzer marks a file with this that no module includes, and says nothing else about it.
@@ -67,7 +79,7 @@ pub(crate) struct CheckOptions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CheckStatus {
-    /// Every language server of the file has confirmed this text.
+    /// Every language server of the file has confirmed this text, but for silent companions.
     Checked,
     Incomplete,
     NotReady,
@@ -221,6 +233,7 @@ struct Question {
 struct Asked {
     /// The moment in the log.
     moment: usize,
+    at: Instant,
     /// `None` for a server that only speaks on its own.
     answer: Option<PendingAnswer>,
     publishes_before: usize,
@@ -254,6 +267,8 @@ enum OwnProblems {
         is_vague: bool,
     },
     Missing(String),
+    /// It only accompanies another server, and has never said anything.
+    Silent,
     /// It answered, but worked on something else at the same time or afterwards.
     Outdated,
     AskAgain(String),
@@ -266,6 +281,7 @@ enum Confirmation {
         reason: String,
         is_final: bool,
     },
+    Silent,
     NotReady(String),
     Ask,
     AskAgain(String),
@@ -293,6 +309,9 @@ struct Missing {
 struct Progress {
     has_servers: bool,
     is_language_loading: bool,
+    /// Without this server there will be no confirmation, however long the call waits.
+    has_ended_server: bool,
+    silent: Vec<String>,
     confirmed: Vec<String>,
     missing: Vec<Missing>,
     warnings: Vec<String>,
@@ -381,6 +400,8 @@ impl Check {
                 now - self.begin,
                 cx,
             ),
+            has_ended_server: false,
+            silent: Vec::new(),
             confirmed: Vec::new(),
             missing: Vec::new(),
             warnings: Vec::new(),
@@ -404,11 +425,19 @@ impl Check {
             let missing = match server.state {
                 FileServerState::Stopped => Some(not_ready("was stopped".to_string(), true)),
                 FileServerState::Failed(error) => Some(not_ready(format!("failed: {error}"), true)),
+                FileServerState::Ended => {
+                    progress.has_ended_server = true;
+                    Some(not_ready(SERVER_ENDED.to_string(), true))
+                }
                 FileServerState::Starting(activity) => Some(not_ready(activity.to_string(), false)),
                 FileServerState::Running(id) => match self.confirm(id, &name, now, cx) {
                     Confirmation::Confirmed(warnings) => {
                         progress.warnings.extend(warnings);
                         None
+                    }
+                    Confirmation::Silent => {
+                        progress.silent.push(name);
+                        continue;
                     }
                     Confirmation::Missing { reason, is_final } => {
                         Some(not_confirmed(reason, is_final))
@@ -452,8 +481,12 @@ impl Check {
         id: LanguageServerId,
         name: &str,
         now: Instant,
-        cx: &App,
+        cx: &mut App,
     ) -> Confirmation {
+        let known_since = self
+            .lsp_store
+            .update(cx, |lsp_store, cx| lsp_store.known_since(id, cx));
+        let cx = &*cx;
         let lsp_store = self.lsp_store.read(cx);
         let buffer = self.file.buffer.read(cx);
         let buffer_id = buffer.remote_id();
@@ -543,6 +576,13 @@ impl Check {
                             OwnProblems::Confirmed { is_vague }
                         }
                     }
+                    _ if SILENT_COMPANIONS.contains(&name)
+                        && !lsp_store.has_published(id)
+                        && now - asked.at >= COMPANION_SILENCE
+                        && now - known_since >= COMPANION_START =>
+                    {
+                        OwnProblems::Silent
+                    }
                     _ => OwnProblems::Missing("has said nothing about this text".to_string()),
                 }
             }
@@ -550,6 +590,7 @@ impl Check {
         let is_vague = match own_problems {
             OwnProblems::Confirmed { is_vague } => is_vague,
             OwnProblems::Missing(reason) => return Confirmation::missing(reason),
+            OwnProblems::Silent => return Confirmation::Silent,
             OwnProblems::AskAgain(reason) => return Confirmation::AskAgain(reason),
             OwnProblems::Outdated => {
                 question.asked = None;
@@ -633,6 +674,7 @@ impl Check {
 
     fn ask(&mut self, servers: Vec<(LanguageServerId, String)>, cx: &mut App) {
         let moment = self.log.next_moment();
+        let now = cx.background_executor().now();
         let is_unsaved = is_unsaved(self.file.buffer.read(cx));
         let buffer_id = self.file.buffer.read(cx).remote_id();
         let mut to_answer = Vec::new();
@@ -668,6 +710,7 @@ impl Check {
             }
             question.asked = Some(Asked {
                 moment,
+                at: now,
                 answer: None,
                 publishes_before,
             });
@@ -798,14 +841,28 @@ impl Check {
             ));
         }
         let is_checked = progress.missing.is_empty();
-        if !is_checked && !time_is_up && !progress.missing.iter().all(|missing| missing.is_final) {
+        if !is_checked
+            && !time_is_up
+            && !progress.has_ended_server
+            && !progress.missing.iter().all(|missing| missing.is_final)
+        {
             return None;
+        }
+        if is_checked && progress.confirmed.is_empty() {
+            return Some(CheckedFile::without_problems(
+                file,
+                CheckStatus::NoLanguageServer,
+                format!(
+                    "Nothing in Feather checks this file: it has only {}, which had nothing to say.",
+                    progress.silent.join(", ")
+                ),
+            ));
         }
 
         let mut notes = Vec::new();
         for missing in &progress.missing {
             let mut note = format!("Not confirmed: {} {}", missing.name, missing.reason);
-            if !missing.is_final {
+            if !missing.is_final && time_is_up {
                 note.push_str(&format!(" (after {} seconds)", options.wait.as_secs()));
             }
             notes.push(note + ".");
@@ -826,6 +883,12 @@ impl Check {
                  about the file on the disk."
                     .to_string(),
             );
+        }
+        if !progress.silent.is_empty() {
+            notes.push(format!(
+                "{} had nothing to say, as in a project that does not use it.",
+                progress.silent.join(", ")
+            ));
         }
         notes.extend(progress.warnings);
         let hidden = &ProjectSettings::get_global(cx).diagnostics.hidden_sources;

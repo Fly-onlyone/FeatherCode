@@ -33,9 +33,11 @@ The answers come from the language servers of Feather, so they are as good as [t
 | --- | --- |
 | `checked` | Every language server of the file confirmed this text. For Rust, `cargo check` did too. |
 | `incomplete` | The time ran out, or a server did not confirm. The answer has what is known so far and says what is missing. |
-| `not_ready` | The server is starting, loading the project or downloading, or it failed. The answer says why. |
+| `not_ready` | The server is starting, loading the project or downloading, or it failed. The answer says why. If the server ended by itself, restart it with **Restart All Servers** in the language server menu of the status bar. |
 | `no_language_server` | Nothing in Feather checks this language. |
 | `failed` | The file could not be read, or it lies outside the project. The answer says why. |
+
+Some servers only accompany another one, such as that of Tailwind CSS. In a project without Tailwind it says nothing. The file is `checked` all the same, and the answer names the server.
 
 For Rust, `cargo check` stops at a crate that does not compile. As long as one file of the project has such an error, the other Rust files are `incomplete`, and the answer names the file to repair first. A new Rust file that no `mod` line names is `incomplete` too.
 

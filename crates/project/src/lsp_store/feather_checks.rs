@@ -37,6 +37,7 @@ pub(super) struct ServerReports {
     failed_checks: HashMap<LanguageServerId, BTreeSet<PathBuf>>,
     /// The servers that said that they have loaded the project.
     has_loaded_project: HashSet<LanguageServerId>,
+    known_since: HashMap<LanguageServerId, Instant>,
     formatting: HashMap<BufferId, FormatReport>,
 }
 
@@ -157,6 +158,8 @@ pub enum FileServerState {
     /// With what it does right now.
     Starting(&'static str),
     Failed(String),
+    /// It ran, and its process ended by itself.
+    Ended,
     Running(LanguageServerId),
 }
 
@@ -188,6 +191,7 @@ impl ServerReports {
         self.publishes.remove(&server_id);
         self.failed_checks.remove(&server_id);
         self.has_loaded_project.remove(&server_id);
+        self.known_since.remove(&server_id);
     }
 
     pub(super) fn forget_buffer(&mut self, buffer_id: BufferId) {
@@ -319,6 +323,20 @@ impl LspStore {
             .unwrap_or_default()
     }
 
+    /// When this was asked for the first time about the server, which must run.
+    pub fn known_since(&mut self, server_id: LanguageServerId, cx: &App) -> Instant {
+        *self
+            .feather_reports
+            .known_since
+            .entry(server_id)
+            .or_insert_with(|| cx.background_executor().now())
+    }
+
+    /// Whether the server has sent problems on its own since it started, for any file.
+    pub fn has_published(&self, server_id: LanguageServerId) -> bool {
+        self.feather_reports.publishes.contains_key(&server_id)
+    }
+
     /// What the server says is wrong with itself.
     pub fn server_complaint(&self, server_id: LanguageServerId) -> Option<(ServerHealth, &str)> {
         self.feather_reports
@@ -383,8 +401,12 @@ impl LspStore {
                 let server_id = node.server_id();
                 let state = server_id.and_then(|id| local.language_servers.get(&id));
                 let state = match (server_id, state) {
-                    (Some(id), Some(LanguageServerState::Running { .. })) => {
-                        FileServerState::Running(id)
+                    (Some(id), Some(LanguageServerState::Running { server, .. })) => {
+                        if server.is_connected() {
+                            FileServerState::Running(id)
+                        } else {
+                            FileServerState::Ended
+                        }
                     }
                     (_, Some(LanguageServerState::Starting { startup, .. }))
                         if startup.is_ready() =>
