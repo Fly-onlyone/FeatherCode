@@ -318,6 +318,7 @@ async fn ending_a_registration_closes_its_connections(cx: &mut TestAppContext) {
 
     drop(registration);
     assert!(!config_path.exists());
+    assert!(!config_path.parent().unwrap().exists());
     assert_eq!(setup.events.next().await, Some("dropped"));
     assert!(client.read_until_closed().await.is_empty());
 
@@ -357,9 +358,24 @@ async fn the_file_starts_the_relay_with_a_token_of_its_own(cx: &mut TestAppConte
     assert_ne!(first_token, second_token);
     assert_eq!(first_token.len(), 64);
 
+    // Who may write to the socket gets no way to a token, and a token leads to no other one.
     let folder = first.config_path().parent().unwrap();
-    assert_eq!(folder.parent().unwrap(), setup.root.path());
-    assert_eq!(socket.parent().unwrap(), folder);
+    let other_folder = second.config_path().parent().unwrap();
+    let socket_folder = socket.parent().unwrap();
+    assert_ne!(folder, other_folder);
+    assert_ne!(socket_folder, folder);
+    let run_folder = folder.parent().unwrap();
+    assert_eq!(run_folder.parent().unwrap(), setup.root.path());
+    assert_eq!(other_folder.parent().unwrap(), run_folder);
+    assert_eq!(socket_folder.parent().unwrap(), run_folder);
+    let names = |folder: &Path| {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(socket_folder), [socket.clone()]);
+    assert_eq!(names(folder), [first.config_path()]);
     let config: Value = serde_json::from_slice(&fs::read(first.config_path()).unwrap()).unwrap();
     assert_eq!(
         config,
@@ -377,7 +393,9 @@ async fn the_file_starts_the_relay_with_a_token_of_its_own(cx: &mut TestAppConte
     {
         use std::os::unix::fs::PermissionsExt as _;
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(folder), 0o700);
+        for folder in [run_folder, folder, socket_folder] {
+            assert_eq!(mode(folder), 0o700);
+        }
         assert_eq!(mode(first.config_path()), 0o600);
     }
 }
@@ -403,9 +421,13 @@ fn removes_only_folders_that_nobody_listens_in() {
     let without_socket = folder("without");
     fs::write(without_socket.join("agent.json"), "{}").unwrap();
     let running = folder("running");
-    let _listener = net::UnixListener::bind(running.join(SOCKET_NAME)).unwrap();
+    let listen_in = |folder: &Path| {
+        fs::create_dir(folder.join(SOCKET_FOLDER)).unwrap();
+        net::UnixListener::bind(socket_in(folder)).unwrap()
+    };
+    let _listener = listen_in(&running);
     let crashed = folder("crashed");
-    drop(net::UnixListener::bind(crashed.join(SOCKET_NAME)).unwrap());
+    drop(listen_in(&crashed));
 
     remove_old_folders(root.path(), AGE_OF_OLD_FOLDERS).unwrap();
     assert!(without_socket.exists() && running.exists() && crashed.exists());

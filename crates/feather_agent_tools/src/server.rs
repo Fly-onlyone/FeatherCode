@@ -1,8 +1,11 @@
 //! The socket that the relays connect to, and the tokens that open it.
 //!
 //! The tools change code, so nobody gets in without the token of a terminal. The socket and the
-//! files with the tokens lie in a folder that only the user's account can open. A program that runs
+//! files with the tokens lie in folders that only the user's account can open. A program that runs
 //! under this account could read a token, but it could also change the files directly.
+//!
+//! The socket has a folder of its own, and so has each token. An agent in a sandbox needs the right
+//! to write to the socket, which must not let it read the token of another session.
 
 #[cfg(test)]
 mod tests;
@@ -44,7 +47,9 @@ use util::ResultExt as _;
 use uuid::Uuid;
 
 /// The path of a socket has at most 104 bytes on macOS and 108 elsewhere.
+const SOCKET_FOLDER: &str = "s";
 const SOCKET_NAME: &str = "s";
+const CONFIG_NAME: &str = "mcp.json";
 /// A token has 64 characters.
 const LONGEST_TOKEN_LINE: u64 = 200;
 const TIME_FOR_THE_TOKEN: Duration = Duration::from_secs(5);
@@ -107,15 +112,16 @@ struct Access {
 impl Drop for Access {
     fn drop(&mut self) {
         self.accesses.borrow_mut().remove(&self.token);
-        if let Err(error) = fs::remove_file(&self.config_path)
+        if let Some(folder) = self.config_path.parent()
+            && let Err(error) = fs::remove_dir_all(folder)
             && error.kind() != io::ErrorKind::NotFound
         {
-            log::error!("could not delete the file of an ended agent: {error}");
+            log::error!("could not delete the folder of an ended agent: {error}");
         }
     }
 }
 
-/// The access of one terminal. Dropping it ends the access and deletes the file.
+/// The access of one terminal. Dropping it ends the access and deletes the file with its folder.
 pub struct Registration {
     access: Rc<Access>,
 }
@@ -159,7 +165,7 @@ fn ensure_enabled(cx: &App) -> Result<()> {
     Ok(())
 }
 
-/// Lets the agent of a terminal use the tools. `file_id` names the files of this start.
+/// Lets the agent of a terminal use the tools. `file_id` names the folder of this start.
 pub fn register(session: ToolSession, file_id: Uuid, cx: &mut App) -> Task<Result<Registration>> {
     if let Err(error) = ensure_enabled(cx) {
         return Task::ready(Err(error));
@@ -173,11 +179,11 @@ pub fn register(session: ToolSession, file_id: Uuid, cx: &mut App) -> Task<Resul
     cx.spawn(async move |cx| {
         let listening = listening.await.map_err(|error| anyhow!(error))?;
         let token = random_hex::<32>()?;
-        let config_path = listening.folder.join(format!("{file_id}.json"));
+        let config_path = listening.folder.join(file_id.to_string()).join(CONFIG_NAME);
         let config = config(&std::env::current_exe()?, &listening.socket, &token)?;
         cx.background_spawn({
             let config_path = config_path.clone();
-            async move { write_new_file(&config_path, config.as_bytes()) }
+            async move { write_in_new_folder(&config_path, config.as_bytes()) }
         })
         .await
         .context("could not write the file for the code tools of an agent")?;
@@ -237,14 +243,11 @@ fn listening(cx: &mut App) -> Opening {
 
 fn open_socket(root: &Path) -> Result<(PathBuf, PathBuf, UnixListener)> {
     let folder = root.join(random_hex::<4>()?);
-    // On Windows the folders inherit the access list of the user's profile.
-    let mut folders = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut folders, 0o700);
-    folders.recursive(true).create(root)?;
+    let socket = socket_in(&folder);
+    private_folders().recursive(true).create(root)?;
     // Fails when the folder is there, so that nobody can prepare one for Feather.
-    folders.recursive(false).create(&folder)?;
-    let socket = folder.join(SOCKET_NAME);
+    private_folders().create(&folder)?;
+    private_folders().create(folder.join(SOCKET_FOLDER))?;
     match UnixListener::bind(&socket) {
         Ok(listener) => Ok((folder, socket, listener)),
         Err(error) => {
@@ -254,14 +257,28 @@ fn open_socket(root: &Path) -> Result<(PathBuf, PathBuf, UnixListener)> {
     }
 }
 
+fn socket_in(folder: &Path) -> PathBuf {
+    folder.join(SOCKET_FOLDER).join(SOCKET_NAME)
+}
+
+/// On Windows a folder inherits the access list of the user's profile.
+fn private_folders() -> fs::DirBuilder {
+    #[cfg(unix)]
+    {
+        let mut folders = fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut folders, 0o700);
+        folders
+    }
+    #[cfg(not(unix))]
+    fs::DirBuilder::new()
+}
+
 /// Removes what a Feather that crashed has left behind. The folder of another running one stays.
 fn remove_old_folders(root: &Path, least_age: Duration) -> Result<()> {
     for entry in fs::read_dir(root)? {
         let folder = entry?.path();
         // Another Feather can remove its folder at the same time.
-        if is_old_folder(&folder, least_age).unwrap_or(false)
-            && is_abandoned(&folder.join(SOCKET_NAME))
-        {
+        if is_old_folder(&folder, least_age).unwrap_or(false) && is_abandoned(&socket_in(&folder)) {
             fs::remove_dir_all(&folder).log_err();
         }
     }
@@ -317,8 +334,11 @@ fn config(program: &Path, socket: &Path, token: &str) -> Result<String> {
     Ok(serde_json::to_string(&config)?)
 }
 
-/// Never writes to a file that is already there, which could be open to others.
-fn write_new_file(path: &Path, content: &[u8]) -> io::Result<()> {
+/// Never writes to a folder or a file that is already there, which could be open to others.
+fn write_in_new_folder(path: &Path, content: &[u8]) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        private_folders().create(folder)?;
+    }
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
