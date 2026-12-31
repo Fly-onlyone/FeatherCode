@@ -1,5 +1,6 @@
 use agent_client_protocol::v2::schema as acp_v2;
-use gpui::{App, Global};
+use anyhow::Result;
+use gpui::{App, Global, Task};
 use terminal::TaskStatus;
 
 use crate::{AcpThread, ElicitationStatus, ThreadStatus};
@@ -10,6 +11,16 @@ pub struct KeptByUser(pub fn(&acp_v2::SessionId, &App) -> bool);
 impl Global for KeptByUser {}
 
 impl AcpThread {
+    /// Whether something can reach the agent of this session now, without a message of the user.
+    pub fn runs_agent_process(&self) -> bool {
+        self.connection().runs_session(self.session_id())
+    }
+
+    /// Starts the process again when it has ended for being idle.
+    pub fn wake_agent_process(&self, cx: &App) -> Task<Result<()>> {
+        self.connection().wake_session(self.session_id(), cx)
+    }
+
     /// Whether something goes on for which the process of the agent has to stay: a turn, a question
     /// to the user, a job that the agent has planned, or a terminal that it asked for. The user can
     /// also want it to stay. Commands that the agent runs itself are not known here, see

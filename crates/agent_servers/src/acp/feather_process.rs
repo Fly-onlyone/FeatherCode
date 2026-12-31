@@ -239,6 +239,34 @@ impl AgentProcess {
         }
     }
 
+    /// Whether a process runs that knows this session, so that something can reach the agent there.
+    pub fn runs_session(&self, session_id: &str) -> bool {
+        let ledger = lock(&self.shared.ledger);
+        ledger.running
+            && ledger
+                .sessions
+                .get(session_id)
+                .is_some_and(|session| session.is_attached)
+    }
+
+    /// Starts an agent again that ended for being idle, and opens this session there, as the next
+    /// message would do. Ends at once when the session is open already.
+    pub fn wake(&self, session_id: String) -> BoxFuture<'static, Result<()>> {
+        let (answer, answered) = oneshot::channel();
+        let is_sent = self
+            .commands
+            .unbounded_send(Command::Wake { session_id, answer })
+            .is_ok();
+        async move {
+            anyhow::ensure!(is_sent, "The agent has ended.");
+            match answered.await {
+                Ok(result) => result.map_err(|error| anyhow!("{}", error_message(&error))),
+                Err(_) => Err(anyhow!("The agent has ended.")),
+            }
+        }
+        .boxed()
+    }
+
     pub fn running_commands(&self, cx: &App) -> Task<Vec<RunningCommand>> {
         match &self.shared.commands {
             CommandSource::Remote => return Task::ready(Vec::new()),
@@ -396,6 +424,10 @@ enum Command {
         quiet_since: Instant,
         open_sessions: HashSet<String>,
     },
+    Wake {
+        session_id: String,
+        answer: oneshot::Sender<Result<(), Value>>,
+    },
 }
 
 enum Event {
@@ -420,8 +452,8 @@ struct Supervisor {
     launch: Option<Launch>,
     shared: Arc<Shared>,
     commands: mpsc::UnboundedReceiver<Command>,
-    /// Messages of the client that came while the agent was being started again.
-    waiting: VecDeque<String>,
+    /// What came from the client while the agent was being started again.
+    waiting: VecDeque<Command>,
     incoming: mpsc::UnboundedSender<io::Result<String>>,
     process: Option<RunningProcess>,
     exit: Option<oneshot::Sender<Result<ExitStatus>>>,
@@ -433,7 +465,7 @@ impl Supervisor {
     async fn run(mut self) {
         loop {
             let event = match self.waiting.pop_front() {
-                Some(line) => Event::Command(Some(Command::Line(line))),
+                Some(command) => Event::Command(Some(command)),
                 None => self.next_event().await,
             };
             let outcome = match event {
@@ -444,6 +476,9 @@ impl Supervisor {
                 })) => {
                     self.end(quiet_since, &open_sessions).await;
                     Ok(())
+                }
+                Event::Command(Some(Command::Wake { session_id, answer })) => {
+                    self.wake(&session_id, answer).await
                 }
                 Event::Exited(status) => Err(Lost::Exited(status)),
                 Event::Command(None) | Event::Answered(_) => return,
@@ -535,6 +570,44 @@ impl Supervisor {
         self.write(line).await
     }
 
+    async fn wake(
+        &mut self,
+        session_id: &str,
+        answer: oneshot::Sender<Result<(), Value>>,
+    ) -> Result<(), Lost> {
+        if self.process.is_none()
+            && let Err(error) = self.start_again().await
+        {
+            answer_wake(answer, Err(error.clone()));
+            self.refuse_all_waiting(&error);
+            return Ok(());
+        }
+        let is_detached = lock(&self.shared.ledger).is_detached(Some(&session_id.to_owned()));
+        if is_detached {
+            match self.restore(session_id).await {
+                Ok(()) => {}
+                Err(Failure::Refused(error)) => {
+                    answer_wake(answer, Err(not_continued(error)));
+                    return Ok(());
+                }
+                Err(Failure::Lost(lost)) => {
+                    if lock(&self.shared.ledger).has_attached_session() {
+                        return Err(lost);
+                    }
+                    let error = self.give_up_start(lost).await;
+                    answer_wake(answer, Err(error.clone()));
+                    self.refuse_all_waiting(&error);
+                    return Ok(());
+                }
+            }
+        }
+        if let Some(process) = &self.process {
+            *lock(&process.phase) = Phase::Connected;
+        }
+        answer_wake(answer, Ok(()));
+        Ok(())
+    }
+
     /// Runs before the agent gets the message, so everything it starts for the message is new.
     fn turn_starts(&self) {
         let Some(root) = self.shared.root() else {
@@ -562,8 +635,16 @@ impl Supervisor {
     /// Without this, each of the waiting messages would try to start the agent again.
     fn refuse_waiting(&mut self, message: &Message, error: &Value) {
         self.refuse(message, error);
-        for line in std::mem::take(&mut self.waiting) {
-            self.refuse(&Message::parse(&line), error);
+        self.refuse_all_waiting(error);
+    }
+
+    fn refuse_all_waiting(&mut self, error: &Value) {
+        for command in std::mem::take(&mut self.waiting) {
+            match command {
+                Command::Line(line) => self.refuse(&Message::parse(&line), error),
+                Command::Wake { answer, .. } => answer_wake(answer, Err(error.clone())),
+                Command::End { .. } => {}
+            }
         }
     }
 
@@ -680,10 +761,11 @@ impl Supervisor {
                     return Err(Failure::Lost(Lost::Disconnected));
                 }
                 Event::Command(Some(Command::End { .. })) => {}
+                Event::Command(Some(wake @ Command::Wake { .. })) => self.waiting.push_back(wake),
                 Event::Command(Some(Command::Line(line))) => {
                     let message = Message::parse(&line);
                     if message.method.is_some() {
-                        self.waiting.push_back(line);
+                        self.waiting.push_back(Command::Line(line));
                     } else {
                         // The agent may need this answer before it can give its own.
                         let now = self.shared.executor.now();
@@ -775,6 +857,12 @@ impl Supervisor {
                 drop(stderr_closed);
             }
         );
+    }
+}
+
+fn answer_wake(answer: oneshot::Sender<Result<(), Value>>, result: Result<(), Value>) {
+    if answer.send(result).is_err() {
+        log::debug!("Nobody waits any more for an agent that was started again");
     }
 }
 

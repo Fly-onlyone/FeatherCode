@@ -1481,6 +1481,21 @@ impl AgentConnection for AcpConnection {
         }
     }
 
+    fn runs_session(&self, session_id: &acp_v2::SessionId) -> bool {
+        self.process
+            .as_ref()
+            .is_none_or(|process| process.runs_session(&session_id.0))
+    }
+
+    fn wake_session(&self, session_id: &acp_v2::SessionId, cx: &App) -> Task<Result<()>> {
+        match &self.process {
+            Some(process) => cx
+                .background_executor()
+                .spawn(process.wake(session_id.to_string())),
+            None => Task::ready(Ok(())),
+        }
+    }
+
     fn new_session(
         self: Rc<Self>,
         project: Entity<Project>,
