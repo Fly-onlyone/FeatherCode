@@ -48,7 +48,7 @@ pub(crate) fn add_tools(server: &mut McpServer, session: &ToolSession) {
 /// (repair those first, then check again), or no module includes the file. `problems` holds what is
 /// known. `not_ready`: the server starts, loads the project, failed or has ended; try again later.
 /// `no_language_server`: nothing in the editor checks this language; use the tools of the project.
-/// `failed`: see `note`.
+/// `failed`: see `note`, for example for a file that the user keeps private.
 ///
 /// The next call starts a server again that has ended. When `note` says that it has ended again,
 /// another call does not help; tell the user what `note` says.
@@ -88,7 +88,7 @@ pub(crate) struct ReformatFileInput {
 
 /// Renames a symbol and all its uses in the project through the language server, and saves the
 /// changed files. Use it instead of find and replace, which also hits other things with the same
-/// name.
+/// name. It changes nothing when the rename would reach a file outside of the project.
 ///
 /// The answer names each changed file, and says which ones are not saved because the user has edits
 /// in them. Read the files again before you edit them. Comments, text and other languages can still
