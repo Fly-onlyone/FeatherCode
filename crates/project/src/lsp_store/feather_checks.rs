@@ -2,25 +2,30 @@
 //! editor shows what the servers say, whenever they say it, and never needs this.
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Instant,
 };
 
-use collections::HashMap;
-use gpui::{App, Context, Entity};
+use anyhow::Result;
+use collections::{HashMap, HashSet};
+use gpui::{App, AsyncApp, Context, Entity, WeakEntity};
 use language::{BinaryStatus, Buffer, LocalFile as _, ServerHealth};
 use lsp::{LanguageServerId, LanguageServerName};
+use serde::{Deserialize, Serialize};
 use text::BufferId;
 use util::{ResultExt as _, rel_path::RelPath};
 use worktree::File;
 
+use super::clangd_ext::CLANGD_SERVER_NAME;
 use super::{
     CachedLspAdapter, LanguageServer, LanguageServerState, LocalLspStore, LspBufferSnapshot,
     LspStore, LspStoreMode, ManifestDelegate, ManifestQueryDelegate,
     buffer_supports_lsp_formatting, buffer_supports_lsp_range_formatting, file_path_to_lsp_url,
     text_document_sync_kind_for_buffer,
 };
-use crate::ProjectPath;
+use crate::{ProjectPath, ProjectTransaction};
 
 /// What the servers told about themselves, and what became of the last formatting of each buffer.
 #[derive(Default)]
@@ -28,6 +33,10 @@ pub(super) struct ServerReports {
     binaries: HashMap<LanguageServerName, BinaryStatus>,
     complaints: HashMap<LanguageServerId, (ServerHealth, String)>,
     publishes: HashMap<LanguageServerId, HashMap<PathBuf, Publish>>,
+    /// The files in which the check of saved files found errors, by server.
+    failed_checks: HashMap<LanguageServerId, BTreeSet<PathBuf>>,
+    /// The servers that said that they have loaded the project.
+    has_loaded_project: HashSet<LanguageServerId>,
     formatting: HashMap<BufferId, FormatReport>,
 }
 
@@ -39,6 +48,89 @@ pub struct Publish {
     pub count: usize,
     /// The version of the text that the problems are for, when the server says it.
     pub version: Option<i32>,
+    pub at: Option<Instant>,
+}
+
+/// What a server sent about a file.
+pub(super) struct PublishedFile {
+    abs_path: PathBuf,
+    version: Option<i32>,
+    has_check_errors: bool,
+}
+
+impl PublishedFile {
+    pub(super) fn new(
+        params: &lsp::PublishDiagnosticsParams,
+        server: &LanguageServerName,
+    ) -> Option<Self> {
+        Some(Self {
+            abs_path: params.uri.to_file_path().ok()?,
+            version: params.version,
+            // The compiler and its lints have names of their own.
+            has_check_errors: params.diagnostics.iter().any(|diagnostic| {
+                diagnostic
+                    .severity
+                    .is_none_or(|severity| severity == lsp::DiagnosticSeverity::ERROR)
+                    && diagnostic
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.as_str() != server.0.as_ref())
+            }),
+        })
+    }
+}
+
+/// What an edit of a server has done so far, also when it fails later.
+#[derive(Default)]
+pub(super) struct AppliedWorkspaceEdit {
+    pub(super) transaction: ProjectTransaction,
+    pub(super) moved: Vec<(PathBuf, PathBuf)>,
+}
+
+/// The C# server sends this once it has read the projects. Before that it knows only the syntax.
+enum ProjectInitializationComplete {}
+
+impl lsp::notification::Notification for ProjectInitializationComplete {
+    type Params = Option<serde_json::Value>;
+    const METHOD: &'static str = "workspace/projectInitializationComplete";
+}
+
+/// clangd adds these two fields to a change. A rebuild also sees a changed header.
+enum DidChangeWithRebuild {}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeWithRebuild {
+    #[serde(flatten)]
+    change: lsp::DidChangeTextDocumentParams,
+    want_diagnostics: bool,
+    force_rebuild: bool,
+}
+
+impl lsp::notification::Notification for DidChangeWithRebuild {
+    type Params = ChangeWithRebuild;
+    const METHOD: &'static str =
+        <lsp::notification::DidChangeTextDocument as lsp::notification::Notification>::METHOD;
+}
+
+pub(super) fn register_notifications(
+    lsp_store: WeakEntity<LspStore>,
+    language_server: &LanguageServer,
+) {
+    let server_id = language_server.server_id();
+    language_server
+        .on_notification::<ProjectInitializationComplete, _>(move |_, cx| {
+            lsp_store
+                .update(cx, |lsp_store, cx| {
+                    lsp_store
+                        .feather_reports
+                        .has_loaded_project
+                        .insert(server_id);
+                    cx.notify();
+                })
+                .log_err();
+        })
+        .detach();
 }
 
 /// What `LspStore::format` did with a buffer. Its result does not tell a file without a formatter
@@ -94,6 +186,8 @@ impl ServerReports {
     pub(super) fn forget_server(&mut self, server_id: LanguageServerId) {
         self.complaints.remove(&server_id);
         self.publishes.remove(&server_id);
+        self.failed_checks.remove(&server_id);
+        self.has_loaded_project.remove(&server_id);
     }
 
     pub(super) fn forget_buffer(&mut self, buffer_id: BufferId) {
@@ -102,6 +196,50 @@ impl ServerReports {
 }
 
 impl LocalLspStore {
+    /// Like `deserialize_workspace_edit`, but after an error the open files have their text back.
+    /// The error names the files that are already moved.
+    pub(crate) async fn deserialize_workspace_edit_or_undo(
+        lsp_store: Entity<LspStore>,
+        edit: lsp::WorkspaceEdit,
+        push_to_history: bool,
+        language_server: Arc<LanguageServer>,
+        cx: &mut AsyncApp,
+    ) -> Result<ProjectTransaction> {
+        let mut applied = AppliedWorkspaceEdit::default();
+        let result = Self::apply_workspace_edit(
+            lsp_store,
+            edit,
+            push_to_history,
+            language_server,
+            &mut applied,
+            cx,
+        )
+        .await;
+        let Err(error) = result else {
+            return Ok(applied.transaction);
+        };
+        for (buffer, transaction) in applied.transaction.0 {
+            buffer.update(cx, |buffer, cx| {
+                // A file that was moved was saved before, with the edit.
+                if buffer.is_dirty() {
+                    buffer.undo_transaction(transaction.id, cx);
+                }
+            });
+        }
+        if applied.moved.is_empty() {
+            return Err(error);
+        }
+        let moved = applied
+            .moved
+            .iter()
+            .map(|(from, to)| format!("{} to {}", from.display(), to.display()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(error.context(format!(
+            "Some files are already moved, and stay so: {moved}"
+        )))
+    }
+
     pub(super) fn can_format(
         &self,
         buffer: &Buffer,
@@ -118,25 +256,57 @@ impl LspStore {
     pub(super) fn remember_publish(
         &mut self,
         server_id: LanguageServerId,
-        abs_path: PathBuf,
-        version: Option<i32>,
+        publish: PublishedFile,
         cx: &App,
     ) {
         // Servers write the letter of a drive in their own way.
         let worktrees = self.worktree_store.read(cx);
         let abs_path = worktrees
-            .project_path_for_absolute_path(&abs_path, cx)
+            .project_path_for_absolute_path(&publish.abs_path, cx)
             .and_then(|path| worktrees.absolutize(&path, cx))
-            .unwrap_or(abs_path);
-        let publish = self
+            .unwrap_or(publish.abs_path);
+        let failed_checks = self
+            .feather_reports
+            .failed_checks
+            .entry(server_id)
+            .or_default();
+        if publish.has_check_errors {
+            failed_checks.insert(abs_path.clone());
+        } else {
+            failed_checks.remove(&abs_path);
+        }
+        let last = self
             .feather_reports
             .publishes
             .entry(server_id)
             .or_default()
             .entry(abs_path)
             .or_default();
-        publish.count += 1;
-        publish.version = version;
+        last.count += 1;
+        last.version = publish.version;
+        last.at = Some(cx.background_executor().now());
+    }
+
+    /// The other files in which the server's check of saved files found errors. A compiler may not
+    /// get to a file when another one that it needs has errors.
+    pub fn failed_checks_elsewhere(
+        &self,
+        server_id: LanguageServerId,
+        abs_path: &Path,
+    ) -> Vec<PathBuf> {
+        self.feather_reports
+            .failed_checks
+            .get(&server_id)
+            .into_iter()
+            .flatten()
+            .filter(|failed| failed.as_path() != abs_path)
+            .cloned()
+            .collect()
+    }
+
+    /// Whether the server said that it has loaded the project. Only that of C# does.
+    pub fn has_loaded_project(&self, server_id: LanguageServerId) -> bool {
+        self.feather_reports.has_loaded_project.contains(&server_id)
     }
 
     /// The last problems that the server sent for a file on its own, not as an answer.
@@ -286,8 +456,10 @@ impl LspStore {
             .map(|snapshot| snapshot.version)
     }
 
-    /// Sends the server the same text again, as a new version. A server that does not answer
-    /// questions about problems says something about a text only after a change.
+    /// Sends the server the text again. A server that does not answer questions about problems says
+    /// something about a text only after a change, and some do nothing when the new text is the
+    /// same. So this makes a change and takes it back. That of C does not look at a change that
+    /// another one follows, but has a way to ask for a new look.
     pub fn send_text_again(
         &mut self,
         buffer_handle: &Entity<Buffer>,
@@ -315,18 +487,41 @@ impl LspStore {
             .buffer_snapshots
             .get_mut(&buffer_id)?
             .get_mut(&server_id)?;
-        let version = sent.last()?.version + 1;
         let text = snapshot.text_with_line_endings();
-        sent.push(LspBufferSnapshot { version, snapshot });
-        server
-            .notify::<lsp::notification::DidChangeTextDocument>(lsp::DidChangeTextDocumentParams {
-                text_document: lsp::VersionedTextDocumentIdentifier::new(uri, version),
+        let has_rebuild = adapter.name == CLANGD_SERVER_NAME;
+        let texts = if has_rebuild {
+            vec![text]
+        } else {
+            vec![format!("{text}\n"), text]
+        };
+        for text in texts {
+            let version = sent.last()?.version + 1;
+            sent.push(LspBufferSnapshot {
+                version,
+                snapshot: snapshot.clone(),
+            });
+            let change = lsp::DidChangeTextDocumentParams {
+                text_document: lsp::VersionedTextDocumentIdentifier::new(uri.clone(), version),
                 content_changes: vec![lsp::TextDocumentContentChangeEvent {
                     range: None,
                     range_length: None,
                     text,
                 }],
-            })
-            .log_err()
+            };
+            if has_rebuild {
+                server
+                    .notify::<DidChangeWithRebuild>(ChangeWithRebuild {
+                        change,
+                        want_diagnostics: true,
+                        force_rebuild: true,
+                    })
+                    .log_err()?;
+            } else {
+                server
+                    .notify::<lsp::notification::DidChangeTextDocument>(change)
+                    .log_err()?;
+            }
+        }
+        Some(())
     }
 }

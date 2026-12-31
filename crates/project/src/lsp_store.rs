@@ -157,6 +157,7 @@ pub use document_links::{
     BufferDocumentLinks, DocumentLinkId, DocumentLinkResolveTask, LspDocumentLink,
     ResolvedDocumentLink,
 };
+use feather_checks::AppliedWorkspaceEdit;
 pub use feather_checks::{FileServer, FileServerState, FormatReport, Publish};
 pub use folding_ranges::LspFoldingRange;
 pub use fs::*;
@@ -972,7 +973,8 @@ impl LocalLspStore {
                     if let Some(this) = this.upgrade() {
                         this.update(cx, |this, cx| {
                             adapter.process_diagnostics(&mut params, server_id);
-                            let published = (params.uri.to_file_path().ok(), params.version);
+                            let publish =
+                                feather_checks::PublishedFile::new(&params, &adapter.name);
 
                             let merged = this.merge_lsp_diagnostics(
                                 DiagnosticSourceKind::Pushed,
@@ -994,9 +996,9 @@ impl LocalLspStore {
                                 cx,
                             );
                             if merged.log_err().is_some()
-                                && let (Some(abs_path), version) = published
+                                && let Some(publish) = publish
                             {
-                                this.remember_publish(server_id, abs_path, version, cx);
+                                this.remember_publish(server_id, publish, cx);
                             }
                         });
                     }
@@ -1415,6 +1417,7 @@ impl LocalLspStore {
         vue_language_server_ext::register_requests(lsp_store.clone(), language_server);
         json_language_server_ext::register_requests(lsp_store.clone(), language_server);
         rust_analyzer_ext::register_notifications(lsp_store.clone(), language_server);
+        feather_checks::register_notifications(lsp_store.clone(), language_server);
         clangd_ext::register_notifications(lsp_store, language_server, adapter);
     }
 
@@ -3856,6 +3859,27 @@ impl LocalLspStore {
         language_server: Arc<LanguageServer>,
         cx: &mut AsyncApp,
     ) -> Result<ProjectTransaction> {
+        let mut applied = AppliedWorkspaceEdit::default();
+        Self::apply_workspace_edit(
+            this,
+            edit,
+            push_to_history,
+            language_server,
+            &mut applied,
+            cx,
+        )
+        .await?;
+        Ok(applied.transaction)
+    }
+
+    async fn apply_workspace_edit(
+        this: Entity<LspStore>,
+        edit: lsp::WorkspaceEdit,
+        push_to_history: bool,
+        language_server: Arc<LanguageServer>,
+        applied: &mut AppliedWorkspaceEdit,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
         let fs = this.read_with(cx, |this, _| this.as_local().unwrap().fs.clone());
 
         let mut operations = Vec::new();
@@ -3878,7 +3902,6 @@ impl LocalLspStore {
             }));
         }
 
-        let mut project_transaction = ProjectTransaction::default();
         for operation in operations {
             match operation {
                 lsp::DocumentChangeOperation::Op(lsp::ResourceOp::Create(op)) => {
@@ -3951,6 +3974,9 @@ impl LocalLspStore {
 
                     fs.rename(&source_abs_path, &target_abs_path, options)
                         .await?;
+                    applied
+                        .moved
+                        .push((source_abs_path.clone(), target_abs_path.clone()));
 
                     // Preserve the entry id across the rename so an open buffer follows it
                     // to the new path, instead of being stranded at the old path when the
@@ -4114,14 +4140,26 @@ impl LocalLspStore {
                             }
                         })
                     });
-                    if let Some(transaction) = transaction {
-                        project_transaction.0.insert(buffer_to_edit, transaction);
+                    if let Some(mut transaction) = transaction {
+                        // Feather: a second edit of the same file belongs to the first, so that
+                        // one step undoes both.
+                        if push_to_history
+                            && let Some(first) = applied.transaction.0.get(&buffer_to_edit)
+                        {
+                            buffer_to_edit.update(cx, |buffer, _| {
+                                buffer.merge_transactions(transaction.id, first.id);
+                                if let Some(merged) = buffer.get_transaction(first.id) {
+                                    transaction = merged.clone();
+                                }
+                            });
+                        }
+                        applied.transaction.0.insert(buffer_to_edit, transaction);
                     }
                 }
             }
         }
 
-        Ok(project_transaction)
+        Ok(())
     }
 
     fn cursor_line_edits(

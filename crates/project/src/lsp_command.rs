@@ -1206,7 +1206,8 @@ impl LspCommand for PerformRename {
                 Some(renamed) => renamed,
                 None => (edit, Vec::new()),
             };
-            LocalLspStore::deserialize_workspace_edit(
+            // Feather: a rename that fails halfway must not stay in some files.
+            LocalLspStore::deserialize_workspace_edit_or_undo(
                 lsp_store,
                 edit,
                 self.push_to_history,
