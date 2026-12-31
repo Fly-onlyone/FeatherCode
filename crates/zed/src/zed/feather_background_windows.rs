@@ -12,7 +12,7 @@ use agent_ui::{
     SessionConversation, SessionProject, SessionStore, ThreadWork,
     system_notifications::{self, NotificationTag},
 };
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use collections::{HashMap, HashSet};
 use db::kvp::KeyValueStore;
 use feather_agent_tools::ClosedWindowServers;
@@ -785,19 +785,25 @@ async fn wake_kept_chats(window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp
     wait_for_saved_sessions(cx).await;
     let waking = cx.update(|cx| {
         sessions_of(window, cx)
-            .iter()
-            .filter_map(|observed| observed.session.wake_when_kept(cx))
+            .into_iter()
+            .filter_map(|observed| {
+                let waking = observed.session.wake_when_kept(cx)?;
+                let timeout = cx.background_executor().timer(WAKE_TIMEOUT);
+                Some(async move {
+                    let result = match futures::future::select(waking, timeout).await {
+                        Either::Left((result, _)) => result,
+                        Either::Right(_) => Err(anyhow!("it takes too long")),
+                    };
+                    (observed, result)
+                })
+            })
             .collect::<Vec<_>>()
     });
-    let waking = futures::future::join_all(waking);
-    let timeout = cx.background_executor().timer(WAKE_TIMEOUT);
-    match futures::future::select(waking, timeout).await {
-        Either::Left((results, _)) => {
-            for result in results {
-                result.log_err();
-            }
+    for (observed, result) in futures::future::join_all(waking).await {
+        if let Err(error) = result {
+            log::error!("the agent of a kept chat did not start again: {error:#}");
+            cx.update(|cx| show_not_kept_toast(window, &observed, cx));
         }
-        Either::Right(_) => log::warn!("the agent of a kept chat takes too long to start again"),
     }
 }
 
@@ -1862,6 +1868,31 @@ fn show_unanswered_toast(
         "{} waited {time} for an answer. Feather saved the session and ended the agent.",
         observed.session.agent
     );
+    let tag = NotificationTag::new(format!("feather-unanswered-{}", observed.id));
+    show_ended_toast(window, observed, tag, body, cx);
+}
+
+fn show_not_kept_toast(
+    window: WindowHandle<MultiWorkspace>,
+    observed: &ObservedSession,
+    cx: &mut App,
+) {
+    let body = format!(
+        "{} did not start again, so this session does not go on without its window.",
+        observed.session.agent
+    );
+    let tag = NotificationTag::new(format!("feather-not-kept-{}", observed.id));
+    show_ended_toast(window, observed, tag, body, cx);
+}
+
+/// A click on it opens the session again.
+fn show_ended_toast(
+    window: WindowHandle<MultiWorkspace>,
+    observed: &ObservedSession,
+    tag: NotificationTag,
+    body: String,
+    cx: &mut App,
+) {
     let title: SharedString = observed.session.title.clone();
     let conversation = observed.session.conversation;
     let workspace = observed.workspace.downgrade();
@@ -1872,22 +1903,16 @@ fn show_unanswered_toast(
         .iter()
         .map(|path| path.to_path_buf())
         .collect::<Vec<_>>();
-    system_notifications::show(
-        cx,
-        NotificationTag::new(format!("feather-unanswered-{}", observed.id)),
-        title,
-        body.into(),
-        move |cx| {
-            // The window is gone a moment after the session ended, and the project opens anew.
-            if let Some(workspace) = workspace.upgrade()
-                && open_session(window, &workspace, conversation, cx).is_ok()
-            {
-                return;
-            }
-            workspace::open_paths(&paths, AppState::global(cx), OpenOptions::default(), cx)
-                .detach_and_log_err(cx);
-        },
-    );
+    system_notifications::show(cx, tag, title, body.into(), move |cx| {
+        // The window is gone a moment after the session ended, and the project opens anew.
+        if let Some(workspace) = workspace.upgrade()
+            && open_session(window, &workspace, conversation, cx).is_ok()
+        {
+            return;
+        }
+        workspace::open_paths(&paths, AppState::global(cx), OpenOptions::default(), cx)
+            .detach_and_log_err(cx);
+    });
 }
 
 /// Writes the file that the tray reads, when it changes. While no session runs there is no file.

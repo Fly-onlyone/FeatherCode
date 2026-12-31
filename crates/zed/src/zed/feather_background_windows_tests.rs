@@ -1333,9 +1333,12 @@ async fn test_a_kept_chat_whose_agent_does_not_start_ends_with_the_window(cx: &m
     wait(Duration::from_secs(11 * 60), cx);
     agent.fail_starts(Some("the program is missing"));
     set_kept(thread, true, cx);
+    assert!(toast("did not start again", cx).is_none());
     project.close(cx);
     assert!(!project.is_open(cx));
     assert!(fixture.changes().is_empty());
+    let told = toast("did not start again", cx).unwrap();
+    assert!(told.body.contains("does not go on without its window"));
 }
 
 #[gpui::test]
