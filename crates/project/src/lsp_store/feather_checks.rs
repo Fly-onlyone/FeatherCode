@@ -721,7 +721,7 @@ impl LspStore {
 
     /// After an error in a CSS file is mended, the server of Tailwind stays silent until a file is
     /// opened. A new text on the disk is the moment to try, as long as it has never said anything
-    /// about the file.
+    /// about the file. It names a project that it gave up, and none where Tailwind is not used.
     pub(super) fn wake_silent_tailwind(&mut self, buffer: &Entity<Buffer>, cx: &mut Context<Self>) {
         let Some(abs_path) = File::from_dyn(buffer.read(cx).file()).map(|file| file.abs_path(cx))
         else {
@@ -735,6 +735,7 @@ impl LspStore {
             .filter(|id| {
                 self.language_server_adapter_for_id(*id)
                     .is_some_and(|adapter| adapter.name == *TAILWIND_SERVER)
+                    && self.loaded_project_at(*id).is_some()
                     && self.last_publish(*id, &abs_path).count == 0
             })
             .collect::<Vec<_>>();

@@ -1392,6 +1392,38 @@ async fn a_saved_file_wakes_a_tailwind_that_gave_up(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_save_is_no_news_for_a_tailwind_without_a_project(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let closed = Arc::new(AtomicUsize::new(0));
+    let _companion = fixture.rust_server(FakeLspAdapter {
+        name: "tailwindcss-language-server",
+        capabilities: capabilities(),
+        initializer: Some(Box::new({
+            let closed = closed.clone();
+            move |server| {
+                let closed = closed.clone();
+                server.handle_notification::<lsp::notification::DidCloseTextDocument, _>(
+                    move |_, _| {
+                        closed.fetch_add(1, Ordering::SeqCst);
+                    },
+                );
+            }
+        })),
+        ..Default::default()
+    });
+    let (project, _session) = fixture.rust_project(cx).await;
+    let (buffer, _editor) = open_in_editor(&project, MAIN, cx).await;
+    cx.run_until_parked();
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "// new\n")], None, cx));
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .unwrap();
+    wait(Duration::from_secs(1), cx);
+    assert_eq!(closed.load(Ordering::SeqCst), 0);
+}
+
+#[gpui::test]
 async fn a_tailwind_that_cannot_start_is_missed_where_it_is_used(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
     let _answering = answering_server(&fixture, None, Vec::new());
