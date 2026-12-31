@@ -8605,7 +8605,7 @@ Invoke-Git worktree add -q -b mine .claude/worktrees/mine
         Invoke-Palette "feather sessions: new session in worktree"
         Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -What "the New Session dialog"
         if (-not (Invoke-NamedControl "made-up" -NoClick -TimeoutSec 3)) {
-            # With a claude on the PATH, as after T14, the dialog starts with that one.
+            # The dialog starts with the agent used last: Claude Code after a group that started it.
             $selected = "Feather Agent", "Claude Code in Terminal" | Where-Object { Invoke-NamedControl $_ -NoClick -TimeoutSec 2 } | Select-Object -First 1
             Select-Named $selected
             Select-Named "made-up"
