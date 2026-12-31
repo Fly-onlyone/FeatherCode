@@ -14,10 +14,10 @@ use crate::{
     routing::place_of,
 };
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use collections::HashSet;
+use collections::{HashMap, HashSet};
 use futures::{channel::oneshot, lock::OwnedMutexGuard};
 use gpui::{AsyncApp, Entity};
-use language::{Buffer, LanguageServerId, LocalFile as _, PointUtf16, point_to_lsp};
+use language::{Buffer, LanguageServerId, LocalFile as _, PointUtf16, TransactionId, point_to_lsp};
 use project::{
     File, PrepareRenameResponse, Project,
     lsp_store::{FormatTrigger, LspFormatTarget},
@@ -27,6 +27,9 @@ use serde::Serialize;
 use settings::Settings as _;
 use util::ResultExt as _;
 
+const CHANGED_ON_DISK: &str = "The file changed on the disk meanwhile. Try again.";
+const NAME_IN_EDITOR_ONLY: &str = "The user has unsaved edits in this file. The name is changed in the editor only, until the user \
+     saves.";
 const UNSAVED: &str =
     "The user has unsaved edits in this file, and the tools neither save nor drop them.";
 
@@ -124,9 +127,15 @@ async fn format_and_save(
 ) -> Result<FormatOutcome> {
     let project = &file.place.project;
     let lsp_store = file.lsp_store(cx);
-    let (buffer_id, line_ending, is_unsaved_now) = file.buffer.read_with(cx, |buffer, _| {
-        (buffer.remote_id(), buffer.line_ending(), is_unsaved(buffer))
-    });
+    let (buffer_id, line_ending, clean_version, is_unsaved_now) =
+        file.buffer.read_with(cx, |buffer, _| {
+            (
+                buffer.remote_id(),
+                buffer.line_ending(),
+                buffer.version(),
+                is_unsaved(buffer),
+            )
+        });
     if is_unsaved_now {
         return Ok((FormatStatus::UnsavedChanges, Some(UNSAVED.to_string())));
     }
@@ -159,12 +168,8 @@ async fn format_and_save(
         bail!("The formatter failed: {error}");
     }
 
-    let (is_changed, is_edited_by_user) = file.buffer.read_with(cx, |buffer, _| {
-        let last_change = buffer.peek_undo_stack().map(|entry| entry.transaction_id());
-        (
-            buffer.is_dirty() || buffer.line_ending() != line_ending,
-            buffer.is_dirty() && last_change != Some(report.transaction_id),
-        )
+    let is_changed = file.buffer.read_with(cx, |buffer, _| {
+        buffer.is_dirty() || buffer.line_ending() != line_ending
     });
     if !is_changed {
         return if report.has_formatter {
@@ -175,22 +180,28 @@ async fn format_and_save(
             Ok((FormatStatus::NoFormatter, None))
         };
     }
-    if is_edited_by_user {
-        return Ok((
-            FormatStatus::UnsavedChanges,
-            Some(
-                "The user began to edit the file while it was formatted. It is formatted in the \
-                 editor, and not saved."
-                    .to_string(),
-            ),
-        ));
+    match save(
+        project,
+        &file.buffer,
+        report.transaction_id,
+        &clean_version,
+        cx,
+    )
+    .await?
+    {
+        Saved::Yes => {}
+        Saved::UserEdits => {
+            return Ok((
+                FormatStatus::UnsavedChanges,
+                Some(
+                    "The user began to edit the file while it was formatted. It is formatted in \
+                     the editor, and not saved."
+                        .to_string(),
+                ),
+            ));
+        }
+        Saved::ChangedOnDisk => bail!(CHANGED_ON_DISK),
     }
-    project
-        .update(cx, |project, cx| {
-            project.save_buffer(file.buffer.clone(), cx)
-        })
-        .await
-        .context("The file is formatted in the editor, but could not be saved")?;
     let note = (!report.has_formatter).then(|| {
         "There is no formatter for this file. Only spaces at the ends of lines and the end of the \
          file were changed."
@@ -392,12 +403,40 @@ async fn rename_and_save(
 ) -> Result<Renamed> {
     let project = &file.place.project;
     let unsaved_before = unsaved_buffers(project, cx);
+    let versions_before = project.read_with(cx, |project, cx| {
+        project
+            .opened_buffers(cx)
+            .into_iter()
+            .map(|buffer| (buffer.entity_id(), buffer.read(cx).version()))
+            .collect::<HashMap<_, _>>()
+    });
     let transaction = project
         .update(cx, |project, cx| {
             project.perform_rename(file.buffer.clone(), position, new_name, server_id, cx)
         })
         .await
         .context("The language server could not rename this")?;
+    // Before anything is saved, because one file cannot stay behind.
+    let mut changed_on_disk = None;
+    for (buffer, _) in &transaction.0 {
+        // A file that the server moved is saved already.
+        let needs_save =
+            !unsaved_before.contains(buffer) && buffer.read_with(cx, |buffer, _| buffer.is_dirty());
+        if needs_save && is_changed_on_disk(project, buffer, cx).await {
+            changed_on_disk = Some(buffer.read_with(cx, |buffer, cx| path_of(buffer, cx)));
+        }
+    }
+    if let Some(path) = changed_on_disk {
+        for (buffer, transaction) in transaction.0 {
+            buffer.update(cx, |buffer, cx| {
+                if buffer.is_dirty() {
+                    buffer.undo_transaction(transaction.id, cx);
+                }
+            });
+        }
+        bail!("Nothing was renamed: {path} changed on the disk meanwhile. Try again.");
+    }
+
     let mut renamed = Renamed::default();
     for (buffer, transaction) in transaction.0 {
         let (path, edits) = buffer.read_with(cx, |buffer, cx| {
@@ -412,16 +451,22 @@ async fn rename_and_save(
             continue;
         }
         let note = if unsaved_before.contains(&buffer) {
-            Some(
-                "The user has unsaved edits in this file. The name is changed in the editor only, \
-                 until the user saves."
-                    .to_string(),
-            )
+            Some(NAME_IN_EDITOR_ONLY.to_string())
+        } else if !buffer.read_with(cx, |buffer, _| buffer.is_dirty()) {
+            None
         } else {
-            save(project, buffer, cx)
-                .await
-                .err()
-                .map(|error| format!("The file could not be saved: {error:#}"))
+            let clean_version = versions_before
+                .get(&buffer.entity_id())
+                .cloned()
+                .unwrap_or_else(|| {
+                    buffer.read_with(cx, |buffer, _| buffer.saved_version().clone())
+                });
+            match save(project, &buffer, transaction.id, &clean_version, cx).await {
+                Ok(Saved::Yes) => None,
+                Ok(Saved::UserEdits) => Some(NAME_IN_EDITOR_ONLY.to_string()),
+                Ok(Saved::ChangedOnDisk) => Some(format!("Not renamed here: {CHANGED_ON_DISK}")),
+                Err(error) => Some(format!("{error:#}")),
+            }
         };
         renamed.changed_files.push(ChangedFile {
             file: path,
@@ -445,10 +490,84 @@ async fn rename_and_save(
     Ok(renamed)
 }
 
-async fn save(project: &Entity<Project>, buffer: Entity<Buffer>, cx: &mut AsyncApp) -> Result<()> {
-    project
-        .update(cx, |project, cx| project.save_buffer(buffer, cx))
-        .await
+enum Saved {
+    Yes,
+    UserEdits,
+    /// The change of the tool is undone.
+    ChangedOnDisk,
+}
+
+/// Saves the change that a tool made with one transaction. Leaves the file alone when the user has
+/// typed something meanwhile, and does not write over a change from outside. `clean_version` is a
+/// version from before the transaction, when nothing was unsaved.
+async fn save(
+    project: &Entity<Project>,
+    buffer: &Entity<Buffer>,
+    transaction_id: TransactionId,
+    clean_version: &clock::Global,
+    cx: &mut AsyncApp,
+) -> Result<Saved> {
+    if is_changed_on_disk(project, buffer, cx).await {
+        buffer.update(cx, |buffer, cx| buffer.undo_transaction(transaction_id, cx));
+        return Ok(Saved::ChangedOnDisk);
+    }
+    // Nothing may happen between this look and the save, which takes the text at once.
+    let save = project.update(cx, |project, cx| {
+        is_only_change(buffer.read(cx), transaction_id, clean_version)
+            .then(|| project.save_buffer(buffer.clone(), cx))
+    });
+    let Some(save) = save else {
+        return Ok(Saved::UserEdits);
+    };
+    save.await
+        .context("The file is changed in the editor, but could not be saved")?;
+    Ok(Saved::Yes)
+}
+
+/// Whether nothing but this transaction has changed the text since a version, or since the text was
+/// last saved or read.
+fn is_only_change(
+    buffer: &Buffer,
+    transaction_id: TransactionId,
+    clean_version: &clock::Global,
+) -> bool {
+    if !buffer.is_dirty() {
+        return true;
+    }
+    let is_last = buffer
+        .peek_undo_stack()
+        .is_some_and(|entry| entry.transaction_id() == transaction_id);
+    is_last
+        && buffer
+            .get_transaction(transaction_id)
+            .is_some_and(|transaction| {
+                !transaction.start.changed_since(clean_version)
+                    || !transaction.start.changed_since(buffer.saved_version())
+            })
+}
+
+/// The news of a change on the disk can come late, so this looks at the file itself.
+async fn is_changed_on_disk(
+    project: &Entity<Project>,
+    buffer: &Entity<Buffer>,
+    cx: &AsyncApp,
+) -> bool {
+    let (path, saved_mtime, has_conflict) = buffer.read_with(cx, |buffer, cx| {
+        (
+            File::from_dyn(buffer.file()).map(|file| file.abs_path(cx)),
+            buffer.saved_mtime(),
+            buffer.has_conflict(),
+        )
+    });
+    let Some(path) = path else {
+        return false;
+    };
+    let fs = project.read_with(cx, |project, _| project.fs().clone());
+    match fs.metadata(&path).await {
+        Ok(Some(metadata)) => has_conflict || saved_mtime != Some(metadata.mtime),
+        // Deleted, or not to be read.
+        Ok(None) | Err(_) => true,
+    }
 }
 
 pub(crate) fn path_of(buffer: &Buffer, cx: &gpui::App) -> String {
