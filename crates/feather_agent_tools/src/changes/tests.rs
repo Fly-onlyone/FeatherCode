@@ -628,10 +628,13 @@ async fn a_server_cannot_leave_the_project_by_itself_during_a_rename(cx: &mut Te
     let (_main, _editor) = open_in_editor(&project, MAIN, cx).await;
     let server = servers.next().await.unwrap();
     let apply = |server: &FakeLanguageServer, edit: lsp::WorkspaceEdit| {
-        server.request::<lsp::request::ApplyWorkspaceEdit>(
-            lsp::ApplyWorkspaceEditParams { label: None, edit },
-            std::time::Duration::from_secs(10),
-        )
+        let server = server.clone();
+        async move {
+            let params = lsp::ApplyWorkspaceEditParams { label: None, edit };
+            server
+                .request::<lsp::request::ApplyWorkspaceEdit>(params, Duration::from_secs(10))
+                .await
+        }
     };
     let answers = Arc::new(std::sync::Mutex::new(Vec::new()));
     server.set_request_handler::<lsp::request::Rename, _, _>({
