@@ -5146,6 +5146,35 @@ function Start-LanguageProject {
     Start-PackageProject $Project $fixture -Settings @{ enable_language_server = $true }
 }
 
+# Python from python.org, for this user alone. Gives the installer's exit line.
+function Install-GuestPython {
+    $installer = Get-CachedDownload "https://www.python.org/ftp/python/3.14.11/python-3.14.11-amd64.exe" (Join-Path $root "target\vm-cache") `
+        -Sha256 "6151191BC5710E215E92EDD214056313415330105E563C8028B78054539DABAE"
+    Copy-ToGuest -Path $installer -GuestDirectory "C:\vmtest\download"
+    $code = @'
+$process = Start-Process 'C:\vmtest\download\python-3.14.11-amd64.exe' -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_test=0', 'Include_doc=0', 'Include_tcltk=0' -PassThru
+$null = $process.Handle
+if (-not $process.WaitForExit(360000)) { throw 'the installer still runs' }
+"exit=$($process.ExitCode)"
+'@
+    Invoke-GuestCode -Code $code -TimeoutSec 400
+}
+
+# rustup with a minimal toolchain of the GNU host, whose cargo check needs no Visual Studio.
+function Install-GuestRust {
+    $installer = Get-CachedDownload "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-gnu/rustup-init.exe" (Join-Path $root "target\vm-cache")
+    Stop-App
+    $script:openProject = ""
+    Copy-ToGuest -Path $installer -GuestDirectory "C:\vmtest\download"
+    $code = @'
+$process = Start-Process 'C:\vmtest\download\rustup-init.exe' -ArgumentList '-y', '--default-host', 'x86_64-pc-windows-gnu', '--default-toolchain', 'stable', '--profile', 'minimal' -PassThru -WindowStyle Hidden
+$null = $process.Handle
+if (-not $process.WaitForExit(330000)) { throw 'rustup still installs' }
+"exit=$($process.ExitCode)"
+'@
+    if ((Invoke-GuestCode -Code $code -TimeoutSec 360) -notmatch 'exit=0') { throw "rustup was not installed" }
+}
+
 function Get-TypeScriptFiles {
     [ordered]@{
         "package.json"  = "{`n  `"name`": `"shapes`",`n  `"version`": `"1.0.0`",`n  `"private`": true`n}`n"
@@ -5284,7 +5313,6 @@ function Invoke-LanguageGroup {
     $main = "$typeScript\src\main.ts"
     $shapes = "$typeScript\src\shapes.ts"
     $fix = "$typeScript\src\fix.ts"
-    $cache = Join-Path $root "target\vm-cache"
     $pythonHome = "$guestHome\AppData\Local\Programs\Python\Python314"
     $expected = $app.ExpectedErrors
     # A server that is not there yet is logged as an error before it is downloaded.
@@ -5480,16 +5508,7 @@ function Invoke-LanguageGroup {
     }
 
     Invoke-Step -Id "T45.11" -Title "Python in the guest" -Expect "python.org's installer runs without questions" -LimitSec 480 {
-        $installer = Get-CachedDownload "https://www.python.org/ftp/python/3.14.11/python-3.14.11-amd64.exe" $cache `
-            -Sha256 "6151191BC5710E215E92EDD214056313415330105E563C8028B78054539DABAE"
-        Copy-ToGuest -Path $installer -GuestDirectory "C:\vmtest\download"
-        $code = @'
-$process = Start-Process 'C:\vmtest\download\python-3.14.11-amd64.exe' -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_test=0', 'Include_doc=0', 'Include_tcltk=0' -PassThru
-$null = $process.Handle
-if (-not $process.WaitForExit(360000)) { throw 'the installer still runs' }
-"exit=$($process.ExitCode)"
-'@
-        $said = Invoke-GuestCode -Code $code -TimeoutSec 400
+        $said = Install-GuestPython
         Set-Check ($said -match 'exit=0') $said.Trim()
     }
 
@@ -5611,17 +5630,7 @@ if (-not $process.WaitForExit(360000)) { throw 'the installer still runs' }
     }
 
     Invoke-Step -Id "T45.18" -Title "Rust: rustup, rust-analyzer, completion" -Expect "rustup with a minimal toolchain; the type error is marked, 'circles[0].rad' completes" -LimitSec 420 {
-        $installer = Get-CachedDownload "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-gnu/rustup-init.exe" $cache
-        Stop-App
-        $script:openProject = ""
-        Copy-ToGuest -Path $installer -GuestDirectory "C:\vmtest\download"
-        $code = @'
-$process = Start-Process 'C:\vmtest\download\rustup-init.exe' -ArgumentList '-y', '--default-host', 'x86_64-pc-windows-gnu', '--default-toolchain', 'stable', '--profile', 'minimal' -PassThru -WindowStyle Hidden
-$null = $process.Handle
-if (-not $process.WaitForExit(330000)) { throw 'rustup still installs' }
-"exit=$($process.ExitCode)"
-'@
-        if ((Invoke-GuestCode -Code $code -TimeoutSec 360) -notmatch 'exit=0') { throw "rustup was not installed" }
+        Install-GuestRust
         $script:guestExtraPath = "$guestHome\.cargo\bin"
         Start-LanguageProject $rust (Get-RustFiles)
         $script:stepProject = $rust
@@ -9053,8 +9062,8 @@ $global:LASTEXITCODE = 0
 # Every call of a step with its answer, for the step's result.
 function Add-CodeToolEvidence {
     param([string]$Text)
-    $script:t56Evidence.Add($Text)
-    Add-Content (Join-Path $logs "t56-calls.log") $Text
+    $script:toolEvidence.Add($Text)
+    Add-Content (Join-Path $logs $script:toolCalls) $Text
 }
 
 # A line for the made-up claude from outside, as a message of another session: it needs no focus.
@@ -9077,12 +9086,17 @@ function Invoke-CodeTool {
     $said = Wait-ClaudeLine $mark $Within "the answer of $Tool"
     [void](Wait-ClaudeLine " pid=$Agent hook Stop " 20 "the end of the turn")
     $raw = ($said -split $mark, 2)[1]
-    Add-CodeToolEvidence "> $line`n< $raw"
+    # From the moment the made-up claude read the line to its answer.
+    $read = Get-ClaudeLines | Where-Object { $_ -match " pid=$Agent read " } | Select-Object -Last 1
+    $seconds = if ($read) { [math]::Round(((Get-LineTime $said) - (Get-LineTime $read)).TotalSeconds, 1) }
+    Add-CodeToolEvidence "> $line`n< ($seconds s) $raw"
+    Add-Content (Join-Path $logs "code-tool-seconds.txt") "$($script:Timing.Case) $seconds s $line"
     $answer = if ($raw -and $raw -ne "no answer") { $raw | ConvertFrom-Json }
     $parts = @($answer.result.content | ForEach-Object { $_.text })
     if ($answer.result.structuredContent) { $parts += ConvertTo-Json -InputObject $answer.result.structuredContent -Depth 10 -Compress }
     if ($answer.error) { $parts += $answer.error.message }
     [pscustomobject]@{
+        Seconds  = $seconds
         Answered = [bool]$answer
         Refused  = [bool]($answer.error -or $answer.result.isError)
         Text     = ($parts -join "`n")
@@ -9273,7 +9287,8 @@ function Invoke-AgentToolsGroup {
     $outside = "$guestHome\Documents\Feather t56 outside"
     $eight = "get_file_problems get_run_configurations get_symbol_info keep_session_running reformat_file release_session rename_refactoring search_symbol"
     $script:t56 = $null
-    $script:t56Evidence = [System.Collections.Generic.List[string]]::new()
+    $script:toolEvidence = [System.Collections.Generic.List[string]]::new()
+    $script:toolCalls = "t56-calls.log"
     $expected = $app.ExpectedErrors
     # The editor logs this when a worktree appears inside a project, as after EnterWorktree, before
     # its scan has listed the folder. The tools answer from that worktree all the same (T56.3).
@@ -9281,7 +9296,7 @@ function Invoke-AgentToolsGroup {
     Start-PackageGroup -Minutes 34
 
     Invoke-Step -Id "T56.0" -Title "A project, the made-up claude with the server it is given, and the tray" -Expect "Feather gives the terminal a server, and it answers" -LimitSec 240 -Setup {
-        $script:t56Evidence.Clear()
+        $script:toolEvidence.Clear()
         Stop-App
         $script:openProject = ""
         [void](Invoke-GuestCode -Code "Remove-Item `"`$env:LOCALAPPDATA\FeatherCode\agent_tools`" -Recurse -Force -ErrorAction SilentlyContinue" -InProcess)
@@ -9295,11 +9310,11 @@ function Invoke-AgentToolsGroup {
         $script:stepProject = $project
         Open-InApp "$project\notes.txt"
         $script:t56 = Start-ToolSession $project "s56 main"
-        Set-Check ($script:t56.Initialize -match '"serverInfo"') $script:t56.Initialize -Output ($script:t56Evidence -join "`n")
+        Set-Check ($script:t56.Initialize -match '"serverInfo"') $script:t56.Initialize -Output ($script:toolEvidence -join "`n")
     }
 
     Invoke-Step -Id "T56.1" -Title "The server of the installed program lists its tools" -Expect "eight tools through the pipes of feathercode.exe, which has no console" -LimitSec 100 {
-        $script:t56Evidence.Clear()
+        $script:toolEvidence.Clear()
         $listed = Invoke-CodeTool -Agent $script:t56.Agent -Tool "tools"
         $names = @($listed.Answer.result.tools | ForEach-Object { $_.name } | Sort-Object) -join " "
         $code = @'
@@ -9317,11 +9332,11 @@ try { [void]$stream.Read($bytes, 0, $bytes.Length) } finally { $stream.Dispose()
         Set-Checks @(
             (New-Check "the server is the installed feathercode.exe" ($script:t56.Server -like "*command=$($app.Target)\feathercode.exe *--agent-tools*") $script:t56.Server),
             (New-Check "a program without a console (subsystem 2)" ($subsystem -eq "subsystem=2") $subsystem),
-            (New-Check "eight tools: $eight" ($names -eq $eight) $names)) -Look "the answers in the terminal of 's56 main'" -Output ($script:t56Evidence -join "`n")
+            (New-Check "eight tools: $eight" ($names -eq $eight) $names)) -Look "the answers in the terminal of 's56 main'" -Output ($script:toolEvidence -join "`n")
     }
 
     Invoke-Step -Id "T56.2" -Title "No server for the language, run configurations without values, refused paths" -Expect "no_language_server and no list; the names of variables only; outside and relative refused" -LimitSec 120 {
-        $script:t56Evidence.Clear()
+        $script:toolEvidence.Clear()
         $agent = $script:t56.Agent
         $none = Invoke-CodeTool -Agent $agent -Tool "get_file_problems" -Arguments @{ files = @("$project\notes.txt") }
         $runs = Invoke-CodeTool -Agent $agent -Tool "get_run_configurations" -Arguments @{ folder = $project }
@@ -9332,11 +9347,11 @@ try { [void]$stream.Read($bytes, 0, $bytes.Length) } finally { $stream.Dispose()
             (New-Check "the run configuration with the name of its variable" ($runs.Text -match 'vm tools run' -and $runs.Text -match 'VM_TOOLS_VARIABLE') $runs.Text),
             (New-Check "not the value of the variable" ($runs.Answered -and $runs.Text -notmatch 's3cret') $runs.Text),
             (New-Check "a file outside the project is refused" ($far.Text -match 'outside') $far.Text),
-            (New-Check "a relative path is refused" ($relative.Text -match 'absolute|full path|relative') $relative.Text)) -Output ($script:t56Evidence -join "`n")
+            (New-Check "a relative path is refused" ($relative.Text -match 'absolute|full path|relative') $relative.Text)) -Output ($script:toolEvidence -join "`n")
     }
 
     Invoke-Step -Id "T56.3" -Title "A session in a worktree, and a worktree that Feather has not opened" -Expect "each answers from its own files" -LimitSec 240 {
-        $script:t56Evidence.Clear()
+        $script:toolEvidence.Clear()
         Show-GuestWindow -ProcessName $app.Process | Out-Null
         $tree = Start-ToolSession $project "s56 tree" "--worktree=vm/tools"
         # Written after the worktree was made, so that only the worktree has them.
@@ -9367,11 +9382,11 @@ foreach ($one in @(@('__TREE__', 'vm tree run', 'only-here.txt'), @('__PROJECT__
             (New-Check "the main checkout does not see it" ($main.Answered -and $main.Text -notmatch 'vm tree run') $main.Text),
             (New-Check "a worktree that was not open answers from its files" ($entered.Text -match 'vm entered run') $entered.Text),
             (New-Check "still one window" (@(Get-AppWindows).Count -eq 1) "$(@(Get-AppWindows) -join ', ')")) `
-            -Look "no project for the worktree 'entered' in the list of sessions" -Output ($script:t56Evidence -join "`n")
+            -Look "no project for the worktree 'entered' in the list of sessions" -Output ($script:toolEvidence -join "`n")
     }
 
     Invoke-Step -Id "T56.4" -Title "A project that the user has not trusted" -Expect "refused; after the user trusts it, the same session gets its answer" -LimitSec 240 {
-        $script:t56Evidence.Clear()
+        $script:toolEvidence.Clear()
         $script:stepProject = ""
         Stop-App
         $script:openProject = ""
@@ -9395,11 +9410,11 @@ foreach ($one in @(@('__TREE__', 'vm tree run', 'only-here.txt'), @('__PROJECT__
             (New-Check "refused with a word about trust" ($refused.Refused -and $refused.Text -match '(?i)trust') $refused.Text),
             (New-Check "nothing of the configuration before" ($refused.Text -notmatch 'vm tools run') $refused.Text),
             (New-Check "the answer after the user trusts the project" (-not $trusted.Refused -and $trusted.Text -match 'vm tools run') $trusted.Text)) `
-            -Look "'Restricted Mode' in the title bar, then the question" -Output ($script:t56Evidence -join "`n")
+            -Look "'Restricted Mode' in the title bar, then the question" -Output ($script:toolEvidence -join "`n")
     }
 
     Invoke-Step -Id "T56.5" -Title "A wrong token, and another account of the computer" -Expect "no answer for the wrong token; the other account can neither read the folder nor connect" -LimitSec 300 {
-        $script:t56Evidence.Clear()
+        $script:toolEvidence.Clear()
         $own = Start-ToolProject "access"
         $script:stepProject = $own
         $session = Start-ToolSession $own "s56 access"
@@ -9477,11 +9492,11 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
             (New-Check "the second account is no administrator" ($account -match 'admin=False') $account),
             (New-Check "the second account ran the probe" ($theirs -match '(?m)^who=vmother') $theirs),
             (New-Check "it cannot read the folder" ($theirs -match '(?m)^list=refused' -and $theirs -match '(?m)^read=refused') $theirs),
-            (New-Check "it cannot connect to the socket" ($theirs -match '(?m)^connect=refused') $theirs)) -Output ($script:t56Evidence -join "`n")
+            (New-Check "it cannot connect to the socket" ($theirs -match '(?m)^connect=refused') $theirs)) -Output ($script:toolEvidence -join "`n")
     }
 
     Invoke-Step -Id "T56.6" -Title "Kept by the user: Keep Running When Closed" -Expect "Feather goes on past the quiet minute, the tray says why, the session takes input, Stop ends it" -LimitSec 360 {
-        $script:t56Evidence.Clear()
+        $script:toolEvidence.Clear()
         $own = Start-ToolProject "kept user"
         $script:stepProject = ""
         $session = Start-ToolSession $own "s56 kept user"
@@ -9497,11 +9512,11 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
         Send-Keys "esc"
         $checks = Test-KeptSession -Session $session -Project $own -TrayText "*Kept running by you*" -Prefix "kept-user"
         $script:openProject = ""
-        Set-Checks $checks -Look "a check mark at the entry; an icon on the row; a notification; the tray's window" -Output ($script:t56Evidence -join "`n")
+        Set-Checks $checks -Look "a check mark at the entry; an icon on the row; a notification; the tray's window" -Output ($script:toolEvidence -join "`n")
     }
 
     Invoke-Step -Id "T56.7" -Title "Kept by Claude: keep_session_running" -Expect "the same, with the time and the reason in the tray" -LimitSec 360 {
-        $script:t56Evidence.Clear()
+        $script:toolEvidence.Clear()
         $own = Start-ToolProject "kept claude"
         $script:stepProject = ""
         $session = Start-ToolSession $own "s56 kept claude"
@@ -9510,13 +9525,13 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
         $checks = @(New-Check "the answer gives the time until which it is kept" ($kept.Answered -and -not $kept.Refused -and $kept.Text -match '\d{1,2}:\d{2}') $kept.Text)
         $checks += Test-KeptSession -Session $session -Project $own -TrayText "*Kept running by Claude Code until *: waits for the vm message*" -Prefix "kept-claude"
         $script:openProject = ""
-        Set-Checks $checks -Look "a notification; the tray's window with the time and the reason" -Output ($script:t56Evidence -join "`n")
+        Set-Checks $checks -Look "a notification; the tray's window with the time and the reason" -Output ($script:toolEvidence -join "`n")
     }
 
     # Only a session that still has work keeps its window alive, so an idle one that nobody keeps
     # ends at once, without the quiet minute that follows work.
     Invoke-Step -Id "T56.8" -Title "Not kept: an idle session ends with the window, as before" -Expect "everything but the tray is gone soon after the window" -LimitSec 200 {
-        $script:t56Evidence.Clear()
+        $script:toolEvidence.Clear()
         $own = Start-ToolProject "not kept"
         $script:stepProject = ""
         $session = Start-ToolSession $own "s56 not kept"
@@ -9533,11 +9548,11 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
         Set-Checks @(
             (New-Check "no window after Alt+F4" $closed "a window stayed"),
             (New-Check "everything ended without a quiet minute" ($gone.Left.Count -eq 0 -and $alive -eq 0 -and $seconds -lt 55) "after $seconds s: $($gone.Left -join ' ; ')"),
-            (New-Check "the tray stays" (Test-GuestProcess "feathercode-tray") "gone")) -Output (($script:t56Evidence -join "`n") + "`nfolders of the code tools afterwards: $($folders -join ', ')")
+            (New-Check "the tray stays" (Test-GuestProcess "feathercode-tray") "gone")) -Output (($script:toolEvidence -join "`n") + "`nfolders of the code tools afterwards: $($folders -join ', ')")
     }
 
     Invoke-Step -Id "T56.9" -Title "Claude's keep of one minute ends by itself, and Exit names a kept session" -Expect "not kept after the minute; the question of Exit names the reason; the closed window ends after the keep" -LimitSec 520 {
-        $script:t56Evidence.Clear()
+        $script:toolEvidence.Clear()
         $own = Start-ToolProject "one minute"
         $script:stepProject = ""
         $session = Start-ToolSession $own "s56 minute"
@@ -9567,11 +9582,11 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
             (New-Check "Feather and the session stay after Cancel" ($stays.Feather -and $stays.Claude) "Feather $($stays.Feather), claude $($stays.Claude)"),
             (New-Check "release_session ends a keep" ($released.Text -match 'was_?kept\W+true|was kept') $released.Text),
             (New-Check "a closed window ends by itself after a keep of one minute" ($closed -and $gone.Left.Count -eq 0 -and $seconds -ge 55) "after $seconds s: $($gone.Left -join ' ; ')")) `
-            -Look "'1 agent is kept running.' with the reason and three buttons" -Output ($script:t56Evidence -join "`n")
+            -Look "'1 agent is kept running.' with the reason and three buttons" -Output ($script:toolEvidence -join "`n")
     }
 
     Invoke-Step -Id "T56.10" -Title "Nothing is left after Feather has ended" -Expect "no relay process, and the folder agent_tools is gone or empty" -LimitSec 200 {
-        $script:t56Evidence.Clear()
+        $script:toolEvidence.Clear()
         $script:stepProject = ""
         Stop-App
         $script:openProject = ""
@@ -9595,7 +9610,7 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
             (New-Check "a relay and a folder while Feather runs" ($before -match 'relays=[1-9]' -and $during.Count -ge 1) "$before, folders $($during -join ', ')"),
             (New-Check "all processes of Feather ended" ($gone.Left.Count -eq 0) ($gone.Left -join " ; ")),
             (New-Check "no relay process" ($after -eq "relays=0") $after),
-            (New-Check "no folder left in agent_tools" ($folders.Count -eq 0) ($folders -join ", "))) -Output ($script:t56Evidence -join "`n")
+            (New-Check "no folder left in agent_tools" ($folders.Count -eq 0) ($folders -join ", "))) -Output ($script:toolEvidence -join "`n")
     }
 
     Stop-App
@@ -9604,6 +9619,334 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
     $script:guestExtraPath = ""
     $log = Get-GuestText $script:claudeLog
     if ($log) { Set-Content (Join-Path $logs "claude-agent-tools.log") $log -NoNewline }
+    $app.ExpectedErrors = $expected
+    $numbers = @(Get-ClaudeProcesses | ForEach-Object { $_.Id }) -join ","
+    if ($numbers) { [void](Invoke-GuestCode -Code "Stop-Process -Id $numbers -Force -ErrorAction SilentlyContinue" -InProcess) }
+    [void](Invoke-GuestCode -Code "Get-Process feathercode-tray -ErrorAction SilentlyContinue | Stop-Process -Force; Remove-Item '$keymap' -Force -ErrorAction SilentlyContinue" -InProcess)
+    Set-GuestSettings
+}
+
+# ---------------------------------------------------------------- T57, the code tools with real language servers
+# The guest needs the internet, as for T45: rustup, Python and the servers are downloaded.
+# T57.2 to T57.7 use the session of T57.1: choose them together with it.
+
+# What a tool answered, read from its JSON. Nothing when it answered with a sentence.
+function Get-ToolJson {
+    param($Call)
+    try { $Call.Answer.result.content[0].text | ConvertFrom-Json } catch { $null }
+}
+
+# One check of a file, again while a server still starts. The seconds are those of the calls.
+function Get-Problems {
+    param([int]$Agent, [string]$File, [int]$Wait = 300, [int]$Attempts = 3)
+    $seconds = @()
+    foreach ($attempt in 1..$Attempts) {
+        $call = Invoke-CodeTool -Agent $Agent -Tool "get_file_problems" -Arguments @{ files = @($File); wait_seconds = $Wait } -Within ($Wait + 180)
+        $seconds += $call.Seconds
+        $entry = @((Get-ToolJson $call).files)[0]
+        if ($entry.status -ne "not_ready") { break }
+    }
+    $problems = @($entry.problems | Where-Object { $_ })
+    [pscustomobject]@{
+        Status    = "$($entry.status)"
+        Note      = "$($entry.note)"
+        CheckedBy = @($entry.checked_by) -join ", "
+        HasList   = $entry.PSObject.Properties.Name -contains "problems"
+        Problems  = $problems
+        Errors    = @($problems | Where-Object { $_.severity -eq "error" } | ForEach-Object { "$($_.line): $($_.message) [$($_.source) $($_.code)]" }) -join "; "
+        Sources   = @($problems | ForEach-Object { $_.source } | Sort-Object -Unique) -join ", "
+        Last      = $seconds[-1]
+        Seconds   = $seconds -join " + "
+        Text      = $call.Text
+    }
+}
+
+# What a check was expected to give, with what it gave and how long it took.
+function New-ProblemCheck {
+    param([string]$Expected, [bool]$Ok, $Answer)
+    New-Check $Expected $Ok "$($Answer.Status) after $($Answer.Seconds) s; errors: $($Answer.Errors); $($Answer.Note) $(if (-not $Answer.Status) { $Answer.Text })"
+}
+
+# An edit as another program makes it: the editor hears of it only from the disk.
+function Set-OutsideFile {
+    param([string]$Path, [string]$Text)
+    $data = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text))
+    [void](Invoke-GuestCode -Code "Set-Content -LiteralPath '$Path' -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$data'))) -NoNewline -Encoding Ascii" -InProcess)
+}
+
+# The processes whose name starts like this, as the language servers.
+function Get-ServerCount {
+    param([string]$Name = "rust-analyzer")
+    $code = "`"count=`$(@(Get-CimInstance Win32_Process -Filter `"Name like '$Name%'`").Count)`""
+    $said = Invoke-GuestCode -Code $code -InProcess
+    if ($said -notmatch 'count=(\d+)') { throw "the guest did not count the processes: $said" }
+    [int]$Matches[1]
+}
+
+# A project of its own in Git, made by -Script after the files.
+function New-ServerProject {
+    param([string]$Project, [System.Collections.IDictionary]$Files, [string]$Script = "")
+    $script:stepProject = ""
+    Stop-App
+    $script:openProject = ""
+    # A server that outlived a hard end would hold its folder and count as running.
+    [void](Invoke-GuestCode -Code "Get-Process rust-analyzer* -ErrorAction SilentlyContinue | Stop-Process -Force" -InProcess)
+    $fixture = Get-Fixture -Project $Project -GitFolder $script:guestGit -Files $Files `
+        -Script "$Script`nInvoke-Git init -q -b main; Set-Identity; Invoke-Git add -A; Invoke-Git commit -q -m 'vm servers'"
+    $made = Invoke-GuestCode -Code $fixture -TimeoutSec 200
+    if ($made -notmatch 'fixture=ready') { throw "the project was not made: $made" }
+    Start-Feather $Project
+}
+
+# Two crates of a workspace, of which a uses b. The file report.rs of a has a type error.
+function Get-WorkspaceFiles {
+    [ordered]@{
+        "Cargo.toml"      = "[workspace]`nmembers = [`"a`", `"b`"]`nresolver = `"3`"`n"
+        ".gitignore"      = "target/`n.claude/`n"
+        "a/Cargo.toml"    = "[package]`nname = `"a`"`nversion = `"0.1.0`"`nedition = `"2024`"`n`n[dependencies]`nb = { path = `"../b`" }`n"
+        "a/src/lib.rs"    = "mod report;`n`npub use report::describe;`n`npub fn grand_total(values: &[u32]) -> u32 {`n    b::sum_all(values)`n}`n"
+        "a/src/report.rs" = "pub fn describe(values: &[u32]) -> String {`n    let total: String = b::sum_all(values);`n    total`n}`n"
+        "b/Cargo.toml"    = "[package]`nname = `"b`"`nversion = `"0.1.0`"`nedition = `"2024`"`n"
+        "b/src/lib.rs"    = "/// Adds up all values.`npub fn sum_all(values: &[u32]) -> u32 {`n    values.iter().sum()`n}`n"
+    }
+}
+
+function Invoke-ServerToolsGroup {
+    $rust = "$guestHome\Documents\Feather t57 rs"
+    $typeScript = "$guestHome\Documents\Feather t57 ts"
+    $python = "$guestHome\Documents\Feather t57 py"
+    $report = "$rust\a\src\report.rs"
+    $library = "$rust\b\src\lib.rs"
+    $worktree = "$rust\.claude\worktrees\other"
+    $pythonHome = "$guestHome\AppData\Local\Programs\Python\Python314"
+    $cargo = "$guestHome\.cargo\bin"
+    $keymap = "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
+    $lockFile = "& '$cargo\cargo.exe' generate-lockfile --offline -q; if (`$LASTEXITCODE) { throw 'cargo made no lock file' }"
+    $clean = "pub fn describe(values: &[u32]) -> String {`n    format!(`"total {}`", b::sum_all(values))`n}`n"
+    $script:t57 = $null
+    $script:toolEvidence = [System.Collections.Generic.List[string]]::new()
+    $script:toolCalls = "t57-calls.log"
+    $expected = $app.ExpectedErrors
+    # A server that is not there yet is logged as an error before it is downloaded, and the editor
+    # logs a worktree that appears inside a project before its scan has listed it.
+    $app.ExpectedErrors += 'missing executable in directory', 'no cached binary', 'working directory `\.claude\\worktrees\\other` not indexed'
+    Start-PackageGroup -Minutes 100
+
+    Invoke-Step -Id "T57.0" -Title "rustup with rust-analyzer and rustfmt, the made-up claude and the tray" -Expect "the components are installed" -LimitSec 900 -Setup {
+        $script:toolEvidence.Clear()
+        Install-GuestRust
+        $code = @'
+& "$env:USERPROFILE\.cargo\bin\rustup.exe" component add rust-analyzer rustfmt rust-src
+if ($LASTEXITCODE) { throw 'rustup did not add the components' }
+"version=$(& "$env:USERPROFILE\.cargo\bin\rust-analyzer.exe" --version)"
+$global:LASTEXITCODE = 0
+'@
+        $said = Invoke-GuestCode -Code $code -TimeoutSec 500
+        Install-MadeUpClaude
+        $script:guestExtraPath = "$($script:claudeFolder);$cargo"
+        Set-GuestFile $keymap '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus"}}]'
+        Set-GuestSettings @{ enable_language_server = $true }
+        Restart-GuestTray
+        Set-Check ($said -match 'version=rust-analyzer') $said.Trim()
+    }
+
+    Invoke-Step -Id "T57.1" -Title "Rust: a file with a type error, never opened in the editor" -Expect "checked, with the error" -LimitSec 2400 {
+        $script:toolEvidence.Clear()
+        New-ServerProject $rust (Get-WorkspaceFiles) $lockFile
+        $script:t57 = Start-ToolSession $rust "s57 rust"
+        $first = Get-Problems -Agent $script:t57.Agent -File $report -Wait 900
+        Add-Picture "rust-first-check"
+        Set-Checks @(New-ProblemCheck "checked with 'mismatched types'" ($first.Status -eq "checked" -and $first.Errors -match 'mismatched types') $first) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.2" -Title "Rust: edits from outside, clean and with a new error" -Expect "each call is about the text that is on the disk now" -LimitSec 900 {
+        $script:toolEvidence.Clear()
+        $agent = $script:t57.Agent
+        Set-OutsideFile $report $clean
+        $fixed = Get-Problems -Agent $agent -File $report
+        Set-OutsideFile $report "pub fn describe(values: &[u32]) -> String {`n    format!(`"total {} {}`", b::sum_all(values), nonsense)`n}`n"
+        $broken = Get-Problems -Agent $agent -File $report
+        Set-Checks @(
+            (New-ProblemCheck "clean: checked with an empty list" ($fixed.Status -eq "checked" -and $fixed.HasList -and -not $fixed.Problems.Count) $fixed),
+            (New-ProblemCheck "the new error at once" ($broken.Status -eq "checked" -and $broken.Errors -match 'nonsense') $broken)) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.3" -Title "Rust: a borrow error, which only cargo finds" -Expect "checked, with the error of rustc" -LimitSec 600 {
+        $script:toolEvidence.Clear()
+        Set-OutsideFile $report "pub fn describe(values: &[u32]) -> String {`n    let mut all = values.to_vec();`n    let first = &all[0];`n    all.push(1);`n    format!(`"total {} {}`", b::sum_all(&all), first)`n}`n"
+        $borrow = Get-Problems -Agent $script:t57.Agent -File $report
+        Set-Checks @(New-ProblemCheck "checked with E0502" ($borrow.Status -eq "checked" -and ($borrow.Errors -match 'E0502|cannot borrow')) $borrow) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.4" -Title "Rust: a broken dependency, and a file that no mod line names" -Expect "incomplete, with the reason" -LimitSec 900 {
+        $script:toolEvidence.Clear()
+        $agent = $script:t57.Agent
+        Set-OutsideFile $report $clean
+        Set-OutsideFile $library "/// Adds up all values.`npub fn sum_all(values: &[u32]) -> u32 {`n    values.len()`n}`n"
+        $blocked = Get-Problems -Agent $agent -File $report
+        Set-OutsideFile $library (Get-WorkspaceFiles)["b/src/lib.rs"]
+        Set-OutsideFile "$rust\a\src\stray.rs" "pub fn stray() {}`n"
+        $stray = Get-Problems -Agent $agent -File "$rust\a\src\stray.rs"
+        Remove-GuestFile "$rust\a\src\stray.rs"
+        Set-Checks @(
+            (New-ProblemCheck "incomplete, and the note names the file of b" ($blocked.Status -eq "incomplete" -and $blocked.Note -match 'b[\\/]src[\\/]lib\.rs') $blocked),
+            (New-ProblemCheck "incomplete for a file without a mod line" ($stray.Status -eq "incomplete" -and $stray.Note -match 'no module or crate') $stray)) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.5" -Title "Rust: reformat_file and rename_refactoring over both crates" -Expect "formatted as rustfmt does; renamed in a and b, and cargo check passes" -LimitSec 900 {
+        $script:toolEvidence.Clear()
+        $agent = $script:t57.Agent
+        Set-OutsideFile $report "pub fn   describe( values:&[u32] )->String{format!(`"total {}`",b::sum_all( values ))}`n"
+        $formatted = Invoke-CodeTool -Agent $agent -Tool "reformat_file" -Arguments @{ files = @($report) } -Within 300
+        $said = Invoke-GuestCode -Code "& '$cargo\rustfmt.exe' --check --edition 2024 '$report' | Out-Null; `"rustfmt=`$LASTEXITCODE`"; `$global:LASTEXITCODE = 0"
+        $renamed = Invoke-CodeTool -Agent $agent -Tool "rename_refactoring" -Arguments @{ file = $library; line = 2; symbol = "sum_all"; new_name = "sum_values" } -Within 300
+        $changed = @((Get-ToolJson $renamed).changed_files | ForEach-Object { $_.file })
+        $text = (Get-GuestText $library) + (Get-GuestText "$rust\a\src\lib.rs") + (Get-GuestText $report)
+        $check = Invoke-GuestCode -Code "Set-Location -LiteralPath '$rust'`n& '$cargo\cargo.exe' check -q 2>&1`n`"cargo=`$LASTEXITCODE`"`n`$global:LASTEXITCODE = 0" -TimeoutSec 400
+        Add-CodeToolEvidence "rustfmt --check: $($said.Trim())`ncargo check: $check"
+        Set-Checks @(
+            (New-Check "formatted, and rustfmt agrees" ($formatted.Text -match '"formatted"' -and $said -match 'rustfmt=0') "$($formatted.Seconds) s: $($formatted.Text) $said"),
+            (New-Check "three files changed, in a and in b" ($changed.Count -eq 3 -and @($changed -match 'b[\\/]src').Count -eq 1) "$($renamed.Seconds) s: $($renamed.Text)"),
+            (New-Check "no old name left" ($text -notmatch '\bsum_all\b' -and [regex]::Matches($text, '\bsum_values\b').Count -ge 3) $text),
+            (New-Check "cargo check passes" ($check -match 'cargo=0') $check)) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.6" -Title "Rust: search_symbol and get_symbol_info" -Expect "the function in b, with its documentation" -LimitSec 600 {
+        $script:toolEvidence.Clear()
+        $agent = $script:t57.Agent
+        $file = "$rust\a\src\lib.rs"
+        $found = Invoke-CodeTool -Agent $agent -Tool "search_symbol" -Arguments @{ query = "sum_values#"; file = $file } -Within 300
+        $symbol = @((Get-ToolJson $found).symbols | Where-Object { $_.name -eq "sum_values" })[0]
+        $info = Invoke-CodeTool -Agent $agent -Tool "get_symbol_info" -Arguments @{ file = $file; line = 6; symbol = "sum_values" } -Within 300
+        $answer = Get-ToolJson $info
+        Set-Checks @(
+            (New-Check "search_symbol finds it in b" ($symbol.path -match 'b[\\/]src[\\/]lib\.rs') "$($found.Seconds) s: $($found.Text)"),
+            (New-Check "its definition in b and its documentation" (@($answer.definitions)[0].path -match 'b[\\/]src[\\/]lib\.rs' -and $answer.documentation -match 'Adds up all values') "$($info.Seconds) s: $($info.Text)")) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.7" -Title "Rust: a worktree that Feather has not opened, and its removal" -Expect "it answers from its own files; git worktree remove does what the guide says" -LimitSec 2400 {
+        $script:toolEvidence.Clear()
+        $agent = $script:t57.Agent
+        [void](Get-GuestGit $rust "worktree add -q -b vm/other .claude/worktrees/other")
+        Set-OutsideFile "$worktree\a\src\report.rs" "pub fn describe(values: &[u32]) -> String {`n    format!(`"total {}`", b::sum_all(values) + only_in_the_worktree)`n}`n"
+        $own = Get-Problems -Agent $agent -File "$worktree\a\src\report.rs" -Wait 900
+        $main = Get-Problems -Agent $agent -File $report
+        $before = Get-ServerCount
+        Show-SessionList
+        Add-Picture "worktree-not-listed"
+        $code = @'
+$env:Path = '__GIT__;' + $env:Path
+Set-Location -LiteralPath '__PROJECT__'
+# Clean, so that Git removes it without force.
+git -C '.claude/worktrees/other' checkout -q -- .
+$said = git worktree remove '.claude/worktrees/other' 2>&1 | Out-String
+"remove=$LASTEXITCODE"
+"said=$($said -replace '\s+', ' ')"
+Start-Sleep -Seconds 10
+$folder = '__WORKTREE__'
+"there=$(Test-Path -LiteralPath $folder)"
+"files=$(@(Get-ChildItem -LiteralPath $folder -Recurse -Force -File -ErrorAction SilentlyContinue).Count)"
+if (Test-Path -LiteralPath $folder) { try { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Stop; 'deleted=True' } catch { "deleted=False $($_.Exception.Message)" } }
+"listed=$([bool]((git worktree list) -match 'worktrees/other'))"
+$global:LASTEXITCODE = 0
+'@.Replace('__GIT__', $script:guestGit).Replace('__PROJECT__', $rust).Replace('__WORKTREE__', $worktree)
+        $removed = Invoke-GuestCode -Code $code -TimeoutSec 120
+        $after = Get-ServerCount
+        Add-CodeToolEvidence "git worktree remove: $removed`nrust-analyzer processes: $before before, $after after"
+        Set-Checks @(
+            (New-ProblemCheck "the worktree answers from its own file" ($own.Status -eq "checked" -and $own.Errors -match 'only_in_the_worktree') $own),
+            (New-ProblemCheck "the checkout does not have that error" ($main.Status -eq "checked" -and $main.Errors -notmatch 'only_in_the_worktree') $main),
+            (New-Check "removed, or an empty folder that can be deleted then" ($removed -match 'remove=0' -or ($removed -match 'files=0' -and $removed -match 'deleted=True')) $removed),
+            (New-Check "Git no longer lists it" ($removed -match 'listed=False') $removed),
+            (New-Check "its language server is gone" ($after -lt $before) "$before before, $after after")) `
+            -Look "no project for the worktree in 'worktree-not-listed'" -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.8" -Title "TypeScript (vtsls): clean, a type error, edits from outside, rename over two files" -Expect "checked without the whole wait; renamed in both" -LimitSec 2400 {
+        $script:toolEvidence.Clear()
+        $main = "$typeScript\src\main.ts"
+        $shapes = "$typeScript\src\shapes.ts"
+        $good = "import { totalArea } from `"./shapes`";`n`nconsole.log(totalArea([1, 2]));`n"
+        New-ServerProject $typeScript ([ordered]@{
+                "package.json"  = "{`n  `"name`": `"shapes`",`n  `"version`": `"1.0.0`",`n  `"private`": true`n}`n"
+                "tsconfig.json" = "{`n  `"compilerOptions`": { `"strict`": true, `"target`": `"es2022`", `"module`": `"es2022`", `"moduleResolution`": `"bundler`" },`n  `"include`": [`"src`"]`n}`n"
+                "src/shapes.ts" = "export function totalArea(sides: number[]): number {`n  return sides.reduce((sum, side) => sum + side * side, 0);`n}`n"
+                "src/main.ts"   = $good
+            })
+        $agent = (Start-ToolSession $typeScript "s57 ts").Agent
+        # The first call also downloads Node and the server.
+        $first = Get-Problems -Agent $agent -File $main -Wait 600
+        $second = Get-Problems -Agent $agent -File $shapes -Wait 600
+        Set-OutsideFile $main "$($good)const wrong: number = `"text`";`nconsole.log(wrong);`n"
+        $broken = Get-Problems -Agent $agent -File $main -Wait 600
+        Set-OutsideFile $main $good
+        $again = Get-Problems -Agent $agent -File $main -Wait 600
+        $renamed = Invoke-CodeTool -Agent $agent -Tool "rename_refactoring" -Arguments @{ file = $shapes; line = 1; symbol = "totalArea"; new_name = "sumOfAreas" } -Within 300
+        $text = (Get-GuestText $shapes) + (Get-GuestText $main)
+        Set-Checks @(
+            (New-ProblemCheck "clean: checked with [], before the wait is used up" ($first.Status -eq "checked" -and $first.HasList -and -not $first.Problems.Count -and $first.Last -lt 590) $first),
+            (New-ProblemCheck "a second clean file within 120 s" ($second.Status -eq "checked" -and $second.HasList -and -not $second.Problems.Count -and $second.Last -lt 120) $second),
+            (New-ProblemCheck "the type error of an edit from outside" ($broken.Status -eq "checked" -and $broken.Errors -match 'not assignable') $broken),
+            (New-ProblemCheck "clean again after the next edit, within 120 s" ($again.Status -eq "checked" -and -not $again.Problems.Count -and $again.Last -lt 120) $again),
+            (New-Check "renamed in both files" ($text -notmatch 'totalArea' -and [regex]::Matches($text, 'sumOfAreas').Count -ge 3) "$($renamed.Seconds) s: $($renamed.Text) $text")) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.9" -Title "Python in the guest" -Expect "python.org's installer runs without questions" -LimitSec 600 {
+        $said = Install-GuestPython
+        Set-Check ($said -match 'exit=0') $said.Trim()
+    }
+
+    Invoke-Step -Id "T57.10" -Title "Python (basedpyright and ruff): a clean file and one with errors" -Expect "both servers confirm; the errors of the second" -LimitSec 1800 {
+        $script:toolEvidence.Clear()
+        $script:guestExtraPath = "$($script:claudeFolder);$pythonHome;$pythonHome\Scripts"
+        New-ServerProject $python ([ordered]@{
+                "clean.py" = "`"`"`"Doubles a number.`"`"`"`n`n`ndef double(value: int) -> int:`n    `"`"`"Twice the value.`"`"`"`n    return value * 2`n`n`nprint(double(2))`n"
+                "wrong.py" = "import os`n`n`ndef double(value: int) -> int:`n    return value * 2`n`n`nprint(double(`"two`") + missing_name)`n"
+            })
+        $agent = (Start-ToolSession $python "s57 py").Agent
+        $good = Get-Problems -Agent $agent -File "$python\clean.py" -Wait 600
+        $bad = Get-Problems -Agent $agent -File "$python\wrong.py" -Wait 600
+        Set-Checks @(
+            (New-ProblemCheck "clean: checked by basedpyright and ruff, no error" ($good.Status -eq "checked" -and $good.CheckedBy -match 'basedpyright' -and $good.CheckedBy -match '(?i)ruff' -and -not $good.Errors) $good),
+            (New-ProblemCheck "the undefined name and both sources" ($bad.Status -eq "checked" -and $bad.Errors -match 'missing_name' -and $bad.Sources -match '(?i)pyright' -and $bad.Sources -match '(?i)ruff') $bad)) `
+            -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.11" -Title "Rust after the window of a kept session is closed" -Expect "still checked; the language server ends about 10 minutes after the last call" -LimitSec 2700 {
+        $script:toolEvidence.Clear()
+        $script:guestExtraPath = "$($script:claudeFolder);$cargo"
+        $files = Get-WorkspaceFiles
+        $files["a/src/report.rs"] = $clean
+        New-ServerProject $rust $files $lockFile
+        $agent = (Start-ToolSession $rust "s57 closed").Agent
+        $open = Get-Problems -Agent $agent -File $report -Wait 900
+        $kept = Invoke-CodeTool -Agent $agent -Tool "keep_session_running" -Arguments @{ reason = "waits for the vm language server"; minutes = 45 }
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        $closed = Close-AgentWindow
+        Hold-For 90 -Reason "T57.11: past the quiet minute, with the window closed"
+        $asleep = Get-ServerCount
+        $after = Get-Problems -Agent $agent -File $report -Wait 900
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $awake = Get-ServerCount
+        # The ten minutes are Feather's own, whatever -Pace says.
+        do {
+            Start-Sleep -Seconds 20
+            $count = Get-ServerCount
+        } while ($count -and $clock.Elapsed.TotalSeconds -lt 900)
+        $seconds = [int]$clock.Elapsed.TotalSeconds
+        Add-CodeToolEvidence "rust-analyzer processes: $asleep with the window closed, $awake after the call, $count after $seconds s"
+        Set-Checks @(
+            (New-ProblemCheck "checked with the window open" ($open.Status -eq "checked") $open),
+            (New-Check "kept, and the window closed" ($kept.Answered -and -not $kept.Refused -and $closed) "$($kept.Text)"),
+            (New-Check "the language server ended with the window" ($asleep -eq 0) "$asleep processes"),
+            (New-ProblemCheck "still checked with the window closed" ($after.Status -eq "checked" -and $awake -gt 0) $after),
+            (New-Check "gone about 10 minutes after the last call (9 to 13)" ($count -eq 0 -and $seconds -ge 540 -and $seconds -le 780) "$count processes after $seconds s")) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Stop-App
+    $script:openProject = ""
+    $script:stepProject = ""
+    $script:guestExtraPath = ""
     $app.ExpectedErrors = $expected
     $numbers = @(Get-ClaudeProcesses | ForEach-Object { $_.Id }) -join ","
     if ($numbers) { [void](Invoke-GuestCode -Code "Stop-Process -Id $numbers -Force -ErrorAction SilentlyContinue" -InProcess) }
@@ -9654,4 +9997,5 @@ $script:packageGroups = @(
     @{ Id = "T54"; Title = "A script starts agent sessions"; Body = { Invoke-ScriptSessionGroup } }
     @{ Id = "T55"; Title = "The projects and the size of the toolbox, and the zoom keys"; Body = { Invoke-ToolboxGroup } }
     @{ Id = "T56"; Title = "The code tools of agents and kept sessions"; Body = { Invoke-AgentToolsGroup } }
+    @{ Id = "T57"; Title = "The code tools with real language servers"; Body = { Invoke-ServerToolsGroup } }
 )

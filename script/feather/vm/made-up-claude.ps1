@@ -229,7 +229,9 @@ function Invoke-ToolTurn([string]$Line) {
             $label = "call $name"
             try {
                 $arguments = if ($json) { $json | ConvertFrom-Json } else { @{} }
-                $answer = Invoke-Mcp 'tools/call' @{ name = $name; arguments = $arguments }
+                # A check may ask to be waited for longer than the usual answer takes.
+                $seconds = [Math]::Max(300, [int]$arguments.wait_seconds + 120)
+                $answer = Invoke-Mcp 'tools/call' @{ name = $name; arguments = $arguments } $seconds
             } catch {
                 Write-Log "mcp bad arguments: $($_.Exception.Message)"
             }
