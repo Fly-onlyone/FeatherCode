@@ -13,7 +13,7 @@
 # (https://code.claude.com/docs/en/setup). It starts Claude Code's sign-in in the
 # guest, which it leaves running. -LoginLink puts the sign-in address on this
 # computer's clipboard. Run it only when the user is ready, because it replaces
-# what they have there.
+# what they have there. -SignedIn only says whether the sign-in worked.
 # -Check uses the user's subscription, with the small model and short prompts.
 # -Finish signs out, shuts the guest down and restores the checkpoint.
 #
@@ -26,6 +26,7 @@ param(
     # The setup program of Feather that -Prepare installs.
     [Parameter(Mandatory, ParameterSetName = "Prepare")][string]$Installer,
     [Parameter(Mandatory, ParameterSetName = "LoginLink")][switch]$LoginLink,
+    [Parameter(Mandatory, ParameterSetName = "SignedIn")][switch]$SignedIn,
     [Parameter(Mandatory, ParameterSetName = "Check")][switch]$Check,
     # What -Check does: tools, worktrees, closing.
     [Parameter(ParameterSetName = "Check")][string[]]$Part = @("tools", "worktrees", "closing"),
@@ -791,6 +792,11 @@ try {
     switch ($phase) {
         "Prepare" { Invoke-Prepare }
         "LoginLink" { Invoke-LoginLink }
+        "SignedIn" {
+            Assert-Running
+            if (-not (Test-SignedIn)) { throw "Claude Code in the guest is not signed in." }
+            "Claude Code in the guest is signed in."
+        }
         "Check" { Invoke-Check }
         "Install" { Invoke-Install }
         "Finish" { Invoke-Finish }
