@@ -2920,6 +2920,8 @@ impl LocalLspStore {
             .kill_on_drop(limit.is_some())
             .spawn()?;
 
+        #[cfg(windows)]
+        let process_id = child.id();
         let mut stdin = child.stdin.take().context("failed to acquire stdin")?;
         let text = buffer
             .handle
@@ -2945,10 +2947,20 @@ impl LocalLspStore {
                 pin_mut!(run);
                 select_biased! {
                     result = run => result,
-                    _ = timer => anyhow::bail!(
-                        "it was still running after {} seconds, and was ended",
-                        limit.as_secs()
-                    ),
+                    _ = timer => {
+                        // The program can be a script of npm, whose own end does not end what it
+                        // has started.
+                        #[cfg(windows)]
+                        util::command::new_command("taskkill")
+                            .args(["/T", "/F", "/PID", &process_id.to_string()])
+                            .output()
+                            .await
+                            .log_err();
+                        anyhow::bail!(
+                            "it was still running after {} seconds, and was ended",
+                            limit.as_secs()
+                        )
+                    }
                 }
             }
             None => run.await,

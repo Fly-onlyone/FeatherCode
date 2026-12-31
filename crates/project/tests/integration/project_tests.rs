@@ -10120,7 +10120,7 @@ async fn test_a_formatter_that_writes_while_it_reads(cx: &mut gpui::TestAppConte
 #[gpui::test]
 async fn test_a_formatter_that_hangs_is_ended(cx: &mut gpui::TestAppContext) {
     let (program, arguments): (&str, &[&str]) = if cfg!(windows) {
-        ("ping", &["-n", "300", "127.0.0.1"])
+        ("cmd", &["/c", "ping -n 300 127.0.0.1"])
     } else {
         ("sleep", &["300"])
     };
@@ -10128,6 +10128,15 @@ async fn test_a_formatter_that_hangs_is_ended(cx: &mut gpui::TestAppContext) {
     let (_, after) = format_with_program(program, arguments, limit, cx).await;
     let error = format!("{:#}", after.unwrap_err());
     assert!(error.contains("still running after 2 seconds"), "{error}");
+    #[cfg(windows)]
+    {
+        let output = Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq ping.exe"])
+            .output()
+            .unwrap();
+        let running = String::from_utf8_lossy(&output.stdout).to_lowercase();
+        assert!(!running.contains("ping.exe"), "{running}");
+    }
 }
 
 #[gpui::test]
