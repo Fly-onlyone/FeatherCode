@@ -1748,7 +1748,7 @@ async fn load_project_picker_workspaces(
     HashSet<WorkspaceId>,
 ) {
     let workspaces = db
-        .recent_project_workspaces_ungrouped(fs)
+        .projects_of_user_ungrouped(fs)
         .await
         .log_err()
         .unwrap_or_default();

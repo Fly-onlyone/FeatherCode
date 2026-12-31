@@ -108,18 +108,13 @@ fn open_window(backend: Arc<dyn TrayBackend>, page: Page, cx: &mut App) -> Resul
     settings::init(cx);
     read_ide_settings(cx).log_err();
     theme_settings::init(theme::LoadThemes::All(Box::new(Assets)), cx);
+    ThemeSettings::ignore_ide_zoom(cx);
     load_custom_theme(cx);
     feather_material::init(cx);
     bind_keys(cx);
 
     let display = cx.primary_display().context("Windows reports no display")?;
-    let font_size = ThemeSettings::get_global(cx).ui_font_size(cx);
-    let scale = (font_size / DEFAULT_FONT_SIZE).clamp(1.0, LARGEST_SCALE);
-    let bounds = popup_bounds(
-        display.bounds(),
-        display.visible_bounds(),
-        size(WINDOW_SIZE.width * scale, WINDOW_SIZE.height * scale),
-    );
+    let bounds = popup_bounds(display.bounds(), display.visible_bounds(), window_size(cx));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
@@ -142,6 +137,12 @@ fn open_window(backend: Arc<dyn TrayBackend>, page: Page, cx: &mut App) -> Resul
     })
     .detach();
     Ok(())
+}
+
+fn window_size(cx: &App) -> Size<Pixels> {
+    let font_size = ThemeSettings::get_global(cx).ui_font_size(cx);
+    let scale = (font_size / DEFAULT_FONT_SIZE).clamp(1.0, LARGEST_SCALE);
+    size(WINDOW_SIZE.width * scale, WINDOW_SIZE.height * scale)
 }
 
 fn bind_keys(cx: &mut App) {

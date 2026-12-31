@@ -5,6 +5,7 @@ mod feather_empty_pane;
 pub mod feather_hidden_windows;
 // Feather: the question where another project opens.
 mod feather_open_project;
+mod feather_project_origins;
 mod feather_session_tabs;
 pub mod feather_side_windows;
 // Feather: the header actions, view modes and stripe places of tool windows, and the slot of the
@@ -78,6 +79,7 @@ use client::{
 };
 use collections::{HashMap, HashSet, TypeIdHashMap, hash_map};
 use dock::{Dock, DockPosition, PanelButtons, PanelHandle, RESIZE_HANDLE_SIZE};
+use feather_project_origins::ProjectOriginsDb;
 use fs::Fs;
 use futures::{
     Future, FutureExt, StreamExt,
@@ -1835,6 +1837,8 @@ pub struct Workspace {
     is_in_background: bool,
     /// Feather: the saved editors of a project in the background, which open when it is shown.
     postponed_items: Option<PendingWorkspaceItems>,
+    /// Feather: the user has not opened this project, so it is no recent project.
+    is_only_for_sessions: bool,
     /// Feather: the workspace whose tabs this one shows in a window of their own.
     side_window_of: Option<WeakEntity<Workspace>>,
     /// Feather: the only thing that this side window shows, when it has no tabs.
@@ -2387,6 +2391,7 @@ impl Workspace {
             presenter: None,
             is_in_background: false,
             postponed_items: None,
+            is_only_for_sessions: false,
             side_window_of: None,
             own_tool_window: None,
         }
@@ -2462,6 +2467,13 @@ impl Workspace {
             } else {
                 db.next_id().await.unwrap_or_else(|_| Default::default())
             };
+            if open_mode == OpenMode::Background {
+                let origins = cx.update(|cx| ProjectOriginsDb::global(cx));
+                origins
+                    .opened_in_background(workspace_id, serialized_workspace.is_none())
+                    .await
+                    .log_err();
+            }
 
             let toolchains = db.toolchains(workspace_id).await?;
 
@@ -8649,12 +8661,15 @@ impl Workspace {
 
                 let mut center_group = build_serialized_pane_group(&self.center.root, window, cx);
                 let mut docks = build_serialized_docks(self, window, cx);
+                let mut recent_navigation_history =
+                    self.persisted_recent_navigation_history.clone();
                 if let Some(restoring_from) = self.restoring_from.borrow().clone() {
                     if self.restoring_workspace.get() {
                         center_group = restoring_from
                             .center_group
                             .with_panes_opened_while_restoring(center_group);
                         docks = restoring_from.docks;
+                        recent_navigation_history = restoring_from.recent_navigation_history;
                         add_saved_rows(&mut bookmarks, restoring_from.bookmarks, |bookmark| {
                             bookmark.row
                         });
@@ -8668,7 +8683,6 @@ impl Workspace {
                     .then(|| docks.clone());
                 let window_bounds = Some(SerializedWindowBounds(window.window_bounds()));
                 let identity_paths_hint = self.project_group_key(cx).path_list().clone();
-                let recent_navigation_history = self.persisted_recent_navigation_history.clone();
                 let path_style = self.path_style(cx);
 
                 let serialized_workspace = SerializedWorkspace {
@@ -8692,6 +8706,7 @@ impl Workspace {
 
                 let db = WorkspaceDb::global(cx);
                 let kvp = db::kvp::KeyValueStore::global(cx);
+                let origins = (!self.is_only_for_sessions).then(|| ProjectOriginsDb::global(cx));
                 cx.background_spawn(async move {
                     if let Some(docks) = default_docks {
                         persistence::write_default_dock_state(&kvp, docks)
@@ -8699,6 +8714,9 @@ impl Workspace {
                             .log_err();
                     }
                     db.save_workspace(serialized_workspace).await;
+                    if let Some(origins) = origins {
+                        origins.opened_by_user(database_id).await.log_err();
+                    }
                 })
             }
             WorkspaceLocation::None => {
@@ -8726,8 +8744,9 @@ impl Workspace {
     }
 
     fn update_history(&self, cx: &mut App) {
-        // Feather: the project is in the history with its main window.
-        if self.is_side_window() {
+        // Feather: the project is in the history with its main window, and a project that only an
+        // agent session uses is not in it.
+        if self.is_side_window() || self.is_only_for_sessions {
             return;
         }
         let Some(id) = self.database_id() else {

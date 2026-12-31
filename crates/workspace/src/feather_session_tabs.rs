@@ -240,6 +240,7 @@ impl Workspace {
         self.is_in_background = true;
         // The next start does not restore a project that the user never opened.
         self.session_id.take();
+        self.is_only_for_sessions = true;
         self.set_presenter(Some(presenter));
     }
 
@@ -248,6 +249,8 @@ impl Workspace {
         self.is_in_background = false;
         self.show_worktree_trust_security_modal(false, window, cx);
         self.session_id = Some(self.app_state.session.read(cx).id().to_owned());
+        self.is_only_for_sessions = false;
+        self.update_history(cx);
         if let Some(items) = self.postponed_items.take() {
             items.open(window, cx).detach_and_log_err(cx);
         }
@@ -750,5 +753,129 @@ mod tests {
             assert!(workspace.postponed_items.is_none());
             assert!(!workspace.is_restoring());
         });
+    }
+
+    #[gpui::test]
+    async fn test_a_project_is_a_recent_one_once_the_user_opened_it(cx: &mut TestAppContext) {
+        init_test(cx);
+        let app_state = cx.update(AppState::test);
+        let fs = app_state.fs.clone();
+        fs.as_fake()
+            .insert_tree(path!("/of-session"), json!({ "file.txt": "" }))
+            .await;
+        let (multi_workspace, _, cx) = open_window(cx).await;
+        let db = cx.update(|_, cx| WorkspaceDb::global(cx));
+        let is_recent = async || {
+            db.recent_project_workspaces(fs.as_ref())
+                .await
+                .unwrap()
+                .iter()
+                .any(|workspace| workspace.paths.paths() == [PathBuf::from(path!("/of-session"))])
+        };
+
+        let opening = cx.update(|window, cx| {
+            Workspace::new_local(
+                vec![PathBuf::from(path!("/of-session"))],
+                app_state,
+                window.window_handle().downcast::<MultiWorkspace>(),
+                None,
+                None,
+                OpenMode::Background,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let of_session = opening.await.unwrap().workspace;
+        of_session
+            .update_in(cx, |workspace, window, cx| {
+                workspace.flush_serialization(window, cx)
+            })
+            .await;
+        assert!(db.has_workspace_for_roots(&[path!("/of-session")]));
+        assert!(!is_recent().await);
+
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            multi_workspace.activate(of_session.clone(), None, window, cx);
+        });
+        of_session
+            .update_in(cx, |workspace, window, cx| {
+                workspace.flush_serialization(window, cx)
+            })
+            .await;
+        assert!(is_recent().await);
+    }
+
+    /// A row of version 1.0.1: only the history of files shows that the user opened the project.
+    #[gpui::test]
+    async fn test_a_session_keeps_an_older_worktree_of_the_user_and_its_history(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let app_state = cx.update(AppState::test);
+        let fs = app_state.fs.clone();
+        let folder = PathBuf::from(path!("/of-user/worktrees/fix"));
+        fs.as_fake()
+            .insert_tree(
+                &folder,
+                json!({ ".git": "gitdir: /of-user/.git/worktrees/fix", "file.txt": "" }),
+            )
+            .await;
+        let (_, _, cx) = open_window(cx).await;
+        let db = cx.update(|_, cx| WorkspaceDb::global(cx));
+        let workspace_id = db.next_id().await.unwrap();
+        let history = vec![folder.join("file.txt")];
+        db.save_workspace(SerializedWorkspace {
+            id: workspace_id,
+            paths: PathList::new(&[&folder]),
+            identity_paths: None,
+            location: SerializedWorkspaceLocation::Local,
+            center_group: SerializedPaneGroup::Pane(SerializedPane::new(Vec::new(), true, 0)),
+            window_bounds: Default::default(),
+            display: Default::default(),
+            docks: DockStructure::default(),
+            centered_layout: false,
+            bookmarks: Default::default(),
+            breakpoints: Default::default(),
+            session_id: None,
+            window_id: None,
+            user_toolchains: Default::default(),
+            recent_navigation_history: history.clone(),
+            path_style: PathStyle::local(),
+        })
+        .await;
+
+        let opening = cx.update(|window, cx| {
+            Workspace::new_local(
+                vec![folder.clone()],
+                app_state,
+                window.window_handle().downcast::<MultiWorkspace>(),
+                None,
+                None,
+                OpenMode::Background,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let of_session = opening.await.unwrap().workspace;
+        of_session
+            .update_in(cx, |workspace, window, cx| {
+                assert_eq!(workspace.database_id(), Some(workspace_id));
+                workspace.flush_serialization(window, cx)
+            })
+            .await;
+
+        let recent = db.recent_project_workspaces(fs.as_ref()).await.unwrap();
+        assert!(
+            recent
+                .iter()
+                .any(|workspace| workspace.workspace_id == workspace_id)
+        );
+        let origin = db::feather_project_origins::project_origin(&db, workspace_id.into());
+        assert_eq!(
+            origin.unwrap(),
+            db::feather_project_origins::ProjectOrigin::User
+        );
+        let saved = db.workspace_for_id(workspace_id).unwrap();
+        assert_eq!(saved.recent_navigation_history, history);
     }
 }

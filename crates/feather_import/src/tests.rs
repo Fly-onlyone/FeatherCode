@@ -88,6 +88,7 @@ fn test_every_action_of_the_table_exists() {
             "git::StashPop",
             "git_graph::Open",
             "workspace::ActivateNextPane",
+            "zed::ResetBufferFontSize",
         ]
         .map(str::to_string),
     );
