@@ -3963,7 +3963,7 @@ mod tests {
 
     #[gpui::test]
     async fn test_markdown_preview_theme_overrides_editor_theme(cx: &mut TestAppContext) {
-        use gpui::{Background, point};
+        use gpui::{Background, point, size};
         use theme::{ActiveTheme as _, ThemeRegistry};
 
         let long_code_line = "x".repeat(300);
@@ -4048,6 +4048,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing element: {selector}"))
         }
         let visual_cx = &mut VisualTestContext::from_window(multi_workspace.into(), cx);
+        // Nothing outside of the window is painted, and Feather's rows are too high for all of
+        // this file to fit into the usual one.
+        visual_cx.simulate_resize(size(px(1920.), px(2400.)));
+        visual_cx.run_until_parked();
         let code_block_center = bounds_for(visual_cx, code_block_selector).center();
         visual_cx.simulate_mouse_move(point(px(0.), px(0.)), None, Modifiers::default());
         visual_cx.simulate_mouse_move(code_block_center, None, Modifiers::default());
