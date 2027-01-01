@@ -3,6 +3,8 @@
 #[cfg(target_os = "windows")]
 mod dialog;
 #[cfg(target_os = "windows")]
+mod sign_in;
+#[cfg(target_os = "windows")]
 mod updater;
 
 #[cfg(target_os = "windows")]
@@ -24,7 +26,8 @@ mod windows_impl {
     };
 
     use super::dialog::create_dialog_window;
-    use super::updater::{perform_update, user_message};
+    use super::sign_in::{SignInRepair, is_start_at_sign_in};
+    use super::updater::{PROGRAM, perform_update, user_message};
     use anyhow::{Context as _, Result};
     use windows::{
         Win32::{
@@ -49,7 +52,8 @@ mod windows_impl {
     }
 
     pub(crate) fn run() -> Result<()> {
-        let helper_dir = std::env::current_exe()?
+        let helper = std::env::current_exe()?;
+        let helper_dir = helper
             .parent()
             .context("No parent directory")?
             .to_path_buf();
@@ -59,17 +63,33 @@ mod windows_impl {
             .context("No parent directory")?
             .to_path_buf();
 
+        let args = parse_args(std::env::args_os().skip(1));
+        let program = app_dir.join(PROGRAM);
+        let is_at_sign_in = is_start_at_sign_in(&args.launch_arguments);
+        // Feather can be open already, and the update is done when it ends.
+        if is_at_sign_in && program.try_exists()? {
+            log::info!("The update does not have to be finished, Feather has its program");
+            return Ok(());
+        }
+
         log::info!("======= Starting Feather update =======");
         let (tx, rx) = std::sync::mpsc::channel();
         let hwnd = create_dialog_window(rx)?.0 as isize;
-        let args = parse_args(std::env::args_os().skip(1));
         std::thread::spawn(move || {
-            let result = perform_update(
-                app_dir.as_path(),
-                Some(hwnd),
-                args.launch,
-                &args.launch_arguments,
-            );
+            let update = || {
+                perform_update(
+                    app_dir.as_path(),
+                    Some(hwnd),
+                    args.launch,
+                    &args.launch_arguments,
+                )
+            };
+            // A program that Windows starts from this key must not write to it meanwhile.
+            let result = if is_at_sign_in {
+                update()
+            } else {
+                SignInRepair::new().cover(&helper, &program, update)
+            };
             tx.send(result).ok();
             unsafe { PostMessageW(Some(HWND(hwnd as _)), WM_TERMINATE, WPARAM(0), LPARAM(0)) }.ok();
         });

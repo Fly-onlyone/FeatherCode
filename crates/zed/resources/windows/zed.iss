@@ -1284,6 +1284,8 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 
 ; Feather: only deletes the value when the program is uninstalled. ApplyTrayLoginStart writes it.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "FeatherCodeTray"; Flags: dontcreatekey uninsdeletevalue
+; Feather: the update helper asks Windows here to finish an update that is ended half way. An installation leaves nothing to finish.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\RunOnce"; ValueType: none; ValueName: "!FeatherCodeUpdate"; Flags: deletevalue dontcreatekey uninsdeletevalue
 
 ; URI Scheme
 Root: HKCU; Subkey: "Software\Classes\feathercode"; ValueType: "string"; ValueData: "URL:feathercode Protocol"; Flags: uninsdeletekey
