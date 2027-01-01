@@ -7289,7 +7289,7 @@ $graphics.Clear([System.Drawing.Color]::Tomato)
         $popup = Get-TrayPopupWindow
         if ($popup) { Set-TrayFocus $popup; Send-Keys "esc" }
         Wait-Settled "the popup closes" 2
-        Start-GuestExe -Exe $tray
+        Start-TrayByShortcut
         [void](Wait-Step "the popup's window" 15 { $script:popup = Get-TrayPopupWindow; $script:popup })
         Add-Picture "popup-second-at-once"
         Hold-For 6 -Reason "T51.10: a second request would have answered by now"
@@ -10613,6 +10613,232 @@ $global:LASTEXITCODE = 0
     Set-GuestSettings
 }
 
+# ---------------------------------------------------------------- T59, one entry in the Start menu, and the icon that comes back
+
+# The names of every entry of Feather in the Start menu, of the user and of the computer.
+function Get-StartEntries {
+    $code = @'
+foreach ($menu in [Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms')) {
+    Get-ChildItem $menu -Recurse -Filter 'Feather*.lnk' -ErrorAction SilentlyContinue | ForEach-Object { "entry=$($_.BaseName)" }
+}
+'listed'
+'@
+    $said = Invoke-GuestCode -Code $code -InProcess
+    if ($said -notmatch '(?m)^listed') { throw "the guest did not list the Start menu: $said" }
+    @([regex]::Matches($said, '(?m)^entry=(.*?)\s*$') | ForEach-Object { $_.Groups[1].Value } | Sort-Object)
+}
+
+function New-OneEntryCheck {
+    param([string]$When)
+    $entries = @(Get-StartEntries)
+    New-Check "only the entry 'Feather' $When" ($entries.Count -eq 1 -and $entries[0] -ceq "Feather") "entries: $($entries -join ', ')"
+}
+
+function Stop-GuestTray {
+    [void](Invoke-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe" -Arguments "--quit" -TimeoutSec 20)
+    if (@(Get-TrayProcesses).Count) { throw "the tray program did not end" }
+}
+
+# "Start with Windows" of the tray's settings.
+function Set-TrayLoginStart {
+    param([bool]$On)
+    $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+    $code = if ($On) { "Set-ItemProperty '$key' FeatherCodeTray '`"$($app.Target)\tools\feathercode-tray.exe`"'" }
+    else { "Remove-ItemProperty '$key' FeatherCodeTray -ErrorAction SilentlyContinue" }
+    [void](Invoke-GuestCode -Code $code -InProcess)
+}
+
+function Test-TrayLoginStart {
+    (Invoke-GuestCode -Code "`"on=`$([bool](Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).FeatherCodeTray)`"" -InProcess) -match "on=True"
+}
+
+# What the update helper leaves for the next sign-in.
+function Get-SignInCommand {
+    $code = @'
+$values = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -ErrorAction SilentlyContinue
+"command=$($values.'!FeatherCodeUpdate')"
+'@
+    $said = Invoke-GuestCode -Code $code -InProcess
+    if ($said -notmatch '(?m)^command=(.*?)\s*$') { throw "the guest did not read the registry: $said" }
+    $Matches[1]
+}
+
+# The icon runs, without its window, and the app has kept the front.
+function Get-IconChecks {
+    $tray = @(Get-TrayProcesses)
+    $front = Get-ForegroundName
+    @((New-Check "one tray process, without its window" ($tray.Count -eq 1 -and -not $tray[0].Popup) "$($tray.Count) processes, with a window: $(@($tray | Where-Object { $_.Popup }).Count)"),
+        (New-Check "Feather in front" ($front -eq "feathercode") $front))
+}
+
+# The app on the project with the icon beside the clock.
+function Start-WithIcon {
+    param([string]$Project)
+    Set-TrayLoginStart $true
+    Start-Feather $Project
+    if (-not (Wait-Step "the tray program" 20 { @(Get-TrayProcesses).Count })) { throw "Feather brought no icon" }
+}
+
+function Invoke-OneEntryGroup {
+    $project = "$guestHome\Documents\Feather t59"
+    $oldSetup = "$guestHome\Downloads\FeatherCode-before.exe"
+    Start-PackageGroup -Minutes 35
+
+    Invoke-Step -Id "T59.0" -Title "A project, and the installer of the version before" -Expect "the installer is given with -UpdateFrom" -LimitSec 150 -Setup {
+        [void](Invoke-GuestCode -Code "New-Item -ItemType Directory -Force '$project' | Out-Null; [IO.File]::WriteAllText('$project\notes.txt', 'notes')")
+        Set-GuestSettings
+        if ($UpdateFrom) {
+            New-Item -ItemType Directory -Force (Join-Path $logs "before") | Out-Null
+            $copy = Join-Path $logs "before\FeatherCode-before.exe"
+            Copy-Item -LiteralPath $UpdateFrom -Destination $copy -Force
+            Copy-ToGuest -Path $copy -GuestDirectory "$guestHome\Downloads"
+            Remove-Item -LiteralPath $copy -Force
+        }
+        Set-Check $true "version before: $(if ($UpdateFrom) { (Get-Item $UpdateFrom).VersionInfo.ProductVersion } else { 'none' })"
+    }
+
+    Invoke-Step -Id "T59.1" -Title "A new installation has one entry" -Expect "only 'Feather' in the Start menu" -LimitSec 300 {
+        Stop-App
+        $script:openProject = ""
+        $removed = Invoke-GuestSetup -Exe "$($app.Target)\unins000.exe" -LogName "uninstall-t59"
+        [void](Wait-Step "the program is uninstalled" 60 { -not (Test-GuestPath "$($app.Target)\unins000.exe") })
+        $left = @(Get-StartEntries)
+        $run = Invoke-GuestSetup -Exe $guestSetup -LogName "setup-t59-new"
+        Set-Checks @((New-Check "no entry after uninstalling" (-not $left.Count) ($left -join ', ')),
+            (New-Check "the setup ends well" ($run.Output -match 'setup exit: 0') $run.Output),
+            (New-OneEntryCheck "after a new installation")) -Output $removed.Output
+    }
+
+    Invoke-Step -Id "T59.2" -Title "'Start with Windows' on, no icon: Feather brings it back" -Expect "the tray program runs a moment after the window is there, and Feather keeps the front" -LimitSec 150 {
+        Set-TrayLoginStart $true
+        Stop-App
+        $script:openProject = ""
+        Stop-GuestTray
+        Start-Feather $project
+        [void](Wait-Step "the tray program" 20 { @(Get-TrayProcesses).Count })
+        Set-Checks (Get-IconChecks)
+        Add-Picture "icon-with-feather"
+    }
+
+    Invoke-Step -Id "T59.3" -Title "The icon runs already: Feather starts again, and Windows starts the tray program late" -Expect "the same tray process, and no tray window" -LimitSec 150 {
+        Start-WithIcon $project
+        $before = @(Get-TrayProcesses)
+        Stop-App
+        $script:openProject = ""
+        Start-Feather $project
+        Hold-For 8 -Reason "T59.3: a second tray program, or its window, would show"
+        # As Windows does it after the sign-in, when Feather was quicker.
+        Start-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe"
+        Hold-For 8 -Reason "T59.3: the tray window would show over Feather"
+        $after = @(Get-TrayProcesses)
+        Set-Checks (@(New-Check "the same process" ($before.Count -eq 1 -and $after.Count -eq 1 -and $before[0].Id -eq $after[0].Id) "before $($before.Id -join ', '), after $($after.Id -join ', ')") + (Get-IconChecks))
+    }
+
+    Invoke-Step -Id "T59.4" -Title "Exit in the tray, then Feather again" -Expect "both end and stay away; the next start of Feather brings the icon back" -LimitSec 240 {
+        Start-WithIcon $project
+        Select-TrayMenu "Exit"
+        $gone = Wait-FeatherAndTrayGone 40
+        Hold-For 15 -Reason "T59.4: an icon that comes back by itself would show"
+        $away = @(Get-TrayProcesses).Count
+        $script:openProject = ""
+        Start-Feather $project
+        [void](Wait-Step "the tray program" 20 { @(Get-TrayProcesses).Count })
+        Set-Checks (@((New-Check "Feather and the icon end" ($gone.App -ge 0 -and $gone.Tray -ge 0) "app $($gone.App) ms, tray $($gone.Tray) ms"),
+                (New-Check "no icon until Feather starts" ($away -eq 0) "$away processes")) + (Get-IconChecks))
+    }
+
+    Invoke-Step -Id "T59.5" -Title "'Start with Windows' off: only the command brings the icon" -Expect "no icon after a start; Show Tray Icon in the palette and under Help shows it and leaves the option off" -LimitSec 300 {
+        Set-TrayLoginStart $false
+        Stop-App
+        $script:openProject = ""
+        Stop-GuestTray
+        Start-Feather $project
+        Hold-For 15 -Reason "T59.5: an icon that Feather brings back would show"
+        $checks = @(New-Check "no icon after the start" (-not @(Get-TrayProcesses).Count) "a tray process")
+        Invoke-Palette "feather shell: show tray icon"
+        Add-Picture "icon-by-command"
+        [void](Wait-Step "the tray program" 15 { @(Get-TrayProcesses).Count })
+        $checks += Get-IconChecks
+        Stop-GuestTray
+        Send-Keys "f10", "left"
+        Wait-Settled "the menu Help" 2
+        Add-Picture "menu-help"
+        Select-MenuEntry "Show Tray Icon"
+        [void](Wait-Step "the tray program" 15 { @(Get-TrayProcesses).Count })
+        $checks += Get-IconChecks
+        $checks += New-Check "the option is still off" (-not (Test-TrayLoginStart)) "on"
+        Set-Checks $checks -Look "'Show Tray Icon' beside 'Check for Updates' in 'menu-help'; the note says where the icon is in 'icon-by-command'"
+        Set-TrayLoginStart $true
+    }
+
+    Invoke-Step -Id "T59.6" -Title "An update from the version before deletes the second entry" -Expect "two entries before; one after a silent setup, and one after the setup that Feather starts itself" -LimitSec 900 {
+        if (-not $UpdateFrom) { Set-Verdict -Status inconclusive -Observed "no -UpdateFrom installer"; return }
+        Stop-App
+        $script:openProject = ""
+        $old = Invoke-GuestSetup -Exe $oldSetup -LogName "setup-t59-old"
+        $before = @(Get-StartEntries)
+        $new = Invoke-GuestSetup -Exe $guestSetup -LogName "setup-t59-over-old"
+        $checks = @((New-Check "two entries of the version before" ($before.Count -eq 2) ($before -join ', ')),
+            (New-Check "both setups end well" ($old.Output -match 'setup exit: 0' -and $new.Output -match 'setup exit: 0') "$($old.Output) $($new.Output)"),
+            (New-OneEntryCheck "after a silent setup"))
+        $staged = Start-StagedUpdate $oldSetup
+        $checks += New-OneEntryCheck "after the setup of Feather's own update"
+        Set-Checks $checks -Output $staged
+    }
+
+    # The tray program does not run and does not start with Windows. The helper is ended while it waits for the program. That Windows refuses to
+    # replace the program in one move cannot be forced here, so the step makes the two moves itself.
+    Invoke-Step -Id "T59.7" -Title "An update that a shutdown ends while the program is moved away" -Expect "after the next sign-in Feather is there in the new version, without the tray program" -LimitSec 1200 {
+        if (-not $UpdateFrom) { Set-Verdict -Status inconclusive -Observed "no -UpdateFrom installer"; return }
+        [void](Start-StagedUpdate $oldSetup)
+        Set-TrayLoginStart $false
+        Stop-GuestTray
+        $holder = Start-FileLock "$($app.Target)\feathercode.exe" 900
+        $helper = Start-UpdateHelper
+        # Within the 10 seconds in which it retries the locked file.
+        Start-Sleep -Seconds 4
+        $alive = Stop-GuestProcess $helper
+        [void](Stop-GuestProcess $holder)
+        $command = Get-SignInCommand
+        $code = @'
+if (Test-Path '__TARGET__\old\feathercode.exe') { Remove-Item '__TARGET__\feathercode.exe' -Force }
+else { New-Item -ItemType Directory -Force '__TARGET__\old' | Out-Null; Move-Item '__TARGET__\feathercode.exe' '__TARGET__\old\feathercode.exe' }
+"program=$(Test-Path '__TARGET__\feathercode.exe')"
+'@.Replace('__TARGET__', $app.Target)
+        $moved = Invoke-GuestCode -Code $code -InProcess
+        $middle = Get-UpdateFiles
+        Restart-Guest
+        Wait-Guest -TimeoutSec 900
+        $back = Wait-Step "the program is back and the helper has ended" 180 {
+            (Test-GuestPath "$($app.Target)\feathercode.exe") -and -not (Test-GuestProcess "auto_update_helper")
+        }
+        $version = if ($back) { Get-ProgramVersion } else { "" }
+        $newVersion = "$((Get-Item $Installer).VersionInfo.ProductVersion)".Trim()
+        $tray = @(Get-TrayProcesses).Count
+        $left = Get-SignInCommand
+        $search = Start-FromStartMenu
+        Add-Picture "update-finished-at-sign-in"
+        $log = (Get-GuestText "$($app.Target)\tools\auto_update_helper.log") -split "`r?`n" | Select-Object -Last 40
+        Set-Checks @((New-Check "the helper was ended half way" $alive "it had ended before"),
+            (New-Check "the program is missing before the restart" ($moved -match 'program=False') $moved),
+            (New-Check "Windows was asked to finish it" ($command -like '*auto_update_helper.exe" --launch false --finish-update') $command),
+            (New-Check "no tray program took part" ($tray -eq 0) "$tray processes"),
+            (New-Check "version $newVersion" ($version -like "$newVersion*") "'$version'"),
+            (New-Check "nothing is left for the next sign-in" (-not $left) $left),
+            (New-Check "'Feather' in the Start menu starts it" $script:startSeen $script:startText)) -Look "$search" `
+            -Output "files before the restart: $middle`n$($log -join "`n")"
+    }
+
+    Stop-App
+    $script:openProject = ""
+    $script:stepProject = ""
+    # Also when a step above stopped half way.
+    $run = Invoke-GuestSetup -Exe $guestSetup -LogName "setup-t59-end"
+    if ($run.Output -notmatch 'setup exit: 0') { Write-Warning "the release under test was not installed again: $($run.Output)" }
+    Set-TrayLoginStart $true
+    Set-GuestSettings
+}
+
 $script:packageGroups = @(
     @{ Id = "T15"; Title = "Saving, stopping runs, status bar and tabs"; Body = { Invoke-QuickGroup } }
     @{ Id = "T16"; Title = "Commit window"; Body = { Invoke-CommitGroup } }
@@ -10658,4 +10884,5 @@ $script:packageGroups = @(
     @{ Id = "T56"; Title = "The code tools of agents and kept sessions"; Body = { Invoke-AgentToolsGroup } }
     @{ Id = "T57"; Title = "The code tools with real language servers"; Body = { Invoke-ServerToolsGroup } }
     @{ Id = "T58"; Title = "The usage limit of an agent, and no sleep while agents work"; Body = { Invoke-LimitGroup } }
+    @{ Id = "T59"; Title = "One entry in the Start menu, and the icon that comes back"; Body = { Invoke-OneEntryGroup } }
 )

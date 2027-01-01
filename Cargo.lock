@@ -1521,6 +1521,7 @@ dependencies = [
  "simplelog",
  "tempfile",
  "windows 0.62.2",
+ "windows-registry 0.6.1",
  "windows_resources",
 ]
 
@@ -7251,6 +7252,7 @@ dependencies = [
  "command_palette_hooks",
  "db",
  "editor",
+ "feather_background",
  "feather_run",
  "feather_run_window",
  "file_icons",
@@ -7259,6 +7261,7 @@ dependencies = [
  "language",
  "log",
  "menu",
+ "notifications",
  "project",
  "serde_json",
  "settings",

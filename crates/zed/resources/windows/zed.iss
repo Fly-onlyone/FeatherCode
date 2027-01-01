@@ -55,6 +55,8 @@ Type: filesandordirs; Name: "{app}\install"; Check: not IsUpdating
 Type: files; Name: "{autoprograms}\Feather IDE\Feather IDE.lnk"
 Type: dirifempty; Name: "{autoprograms}\Feather IDE"
 Type: files; Name: "{autodesktop}\Feather IDE.lnk"
+; Feather: versions up to 1.0.1 had a second entry, for the tray application. Every update deletes it.
+Type: files; Name: "{group}\{#AppName} Tray.lnk"
 ; Feather: an archive's name changes with its content, so the old ones go first.
 #ifexist ResourcesDir + "\extensions\index.json"
 Type: filesandordirs; Name: "{app}\extensions"
@@ -102,8 +104,7 @@ Source: "{#ResourcesDir}\extensions\*"; DestDir: "{app}\extensions"; Flags: igno
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}.exe"; AppUserModelID: "{#AppUserId}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}.exe"; Tasks: desktopicon; AppUserModelID: "{#AppUserId}"
-; Feather: the way back to the tray application after its "Exit".
-Name: "{group}\{#AppName} Tray"; Filename: "{app}\tools\feathercode-tray.exe"
+; Feather: the tray application has no entry of its own. Feather starts it.
 
 [Run]
 Filename: "{app}\{#AppExeName}.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall; Check: WizardNotSilent
@@ -1284,6 +1285,8 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 
 ; Feather: only deletes the value when the program is uninstalled. ApplyTrayLoginStart writes it.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "FeatherCodeTray"; Flags: dontcreatekey uninsdeletevalue
+; Feather: the update helper asks Windows here to finish an update that is ended half way. An installation leaves nothing to finish.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\RunOnce"; ValueType: none; ValueName: "!FeatherCodeUpdate"; Flags: deletevalue dontcreatekey uninsdeletevalue
 
 ; URI Scheme
 Root: HKCU; Subkey: "Software\Classes\feathercode"; ValueType: "string"; ValueData: "URL:feathercode Protocol"; Flags: uninsdeletekey

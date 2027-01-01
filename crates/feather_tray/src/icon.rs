@@ -57,7 +57,7 @@ use crate::{
     popup::Page,
     processes::{self, SingleInstance, allow_foreground},
     releases::CHECK_INTERVAL,
-    tray_settings::TraySettings,
+    tray_settings::{LoginStart, TraySettings},
 };
 
 pub const ICON_WINDOW_CLASS: &str = "FeatherCode.Tray.Icon";
@@ -93,10 +93,91 @@ const POPUP_CLOSED_BY_CLICK: Duration = Duration::from_millis(500);
 const FIRST_INSTANCE_LIMIT: Duration = Duration::from_secs(5);
 const FIRST_INSTANCE_INTERVAL: Duration = Duration::from_millis(100);
 
-pub fn run() -> Result<()> {
-    let Some(_instance) = SingleInstance::acquire(ICON_MUTEX)? else {
-        return show_popup_of_first_instance();
-    };
+/// Who starts the icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconStart {
+    /// Windows at the sign-in, the installer, or the user with the program itself.
+    Direct,
+    /// The IDE, each time it has started.
+    WithIde,
+    /// The user, with the command of the IDE that shows the icon.
+    ByCommand,
+}
+
+/// What the start of the icon depends on.
+#[derive(Clone, Copy, Debug, Default)]
+struct IconSituation {
+    is_running: bool,
+    /// The option "Start with Windows".
+    starts_with_windows: bool,
+    /// Only a user starts a shortcut, for example one in the taskbar.
+    from_shortcut: bool,
+    /// The installer has ended the icon, replaces its program, and starts it again.
+    setup_is_running: bool,
+    /// The icon would stay when Feather ends, and start it as administrator from then on.
+    is_administrator: bool,
+}
+
+impl IconSituation {
+    fn now(is_running: bool) -> Self {
+        Self {
+            is_running,
+            starts_with_windows: LoginStart::new().is_on(),
+            from_shortcut: processes::is_started_by_shortcut(),
+            setup_is_running: SingleInstance::is_held(&setup_mutex()),
+            is_administrator: processes::runs_as_administrator()
+                .context("failed to find out whether this is an administrator")
+                .log_err()
+                .unwrap_or(false),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum IconStep {
+    ShowIcon,
+    OpenPopup,
+    Nothing,
+    Refuse(&'static str),
+}
+
+impl IconStart {
+    fn step(self, situation: IconSituation) -> IconStep {
+        let obstacle = if situation.setup_is_running {
+            Some("Feather is being installed")
+        } else if situation.is_administrator {
+            Some("Feather runs as administrator")
+        } else {
+            None
+        };
+        match self {
+            // Windows starts its programs some time after the sign-in. Feather can be open by then
+            // and have brought the icon, and a popup would take the focus from it.
+            Self::Direct if situation.is_running && situation.from_shortcut => IconStep::OpenPopup,
+            _ if situation.is_running => IconStep::Nothing,
+            Self::Direct => IconStep::ShowIcon,
+            Self::WithIde if !situation.starts_with_windows || obstacle.is_some() => {
+                IconStep::Nothing
+            }
+            Self::WithIde => IconStep::ShowIcon,
+            Self::ByCommand => obstacle.map_or(IconStep::ShowIcon, IconStep::Refuse),
+        }
+    }
+}
+
+/// `SetupMutex` in `crates/zed/resources/windows/zed.iss`.
+fn setup_mutex() -> String {
+    format!("{}-Instance-MutexSetup", release_channel::app_identifier())
+}
+
+pub fn run(start: IconStart) -> Result<()> {
+    let instance = SingleInstance::acquire(ICON_MUTEX)?;
+    match start.step(IconSituation::now(instance.is_none())) {
+        IconStep::ShowIcon => {}
+        IconStep::OpenPopup => return show_popup_of_first_instance(),
+        IconStep::Nothing => return Ok(()),
+        IconStep::Refuse(reason) => bail!("the icon is not shown: {reason}"),
+    }
     let class_name = HSTRING::from(ICON_WINDOW_CLASS);
     // SAFETY: asks for the module of this process, which is never unloaded.
     let instance = HINSTANCE::from(unsafe { GetModuleHandleW(None) }?);
@@ -759,6 +840,78 @@ fn follow_dark_mode() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const STARTS: [IconStart; 3] = [IconStart::Direct, IconStart::WithIde, IconStart::ByCommand];
+
+    #[test]
+    fn the_icon_comes_back_with_the_ide_when_it_starts_with_windows() {
+        let off = IconSituation::default();
+        let on = IconSituation {
+            starts_with_windows: true,
+            ..off
+        };
+        assert_eq!(IconStart::WithIde.step(on), IconStep::ShowIcon);
+        assert_eq!(IconStart::WithIde.step(off), IconStep::Nothing);
+        for situation in [on, off] {
+            assert_eq!(IconStart::ByCommand.step(situation), IconStep::ShowIcon);
+            assert_eq!(IconStart::Direct.step(situation), IconStep::ShowIcon);
+        }
+    }
+
+    #[test]
+    fn a_second_start_opens_the_popup_only_for_a_shortcut() {
+        for starts_with_windows in [true, false] {
+            let running = IconSituation {
+                is_running: true,
+                starts_with_windows,
+                ..IconSituation::default()
+            };
+            for start in STARTS {
+                assert_eq!(start.step(running), IconStep::Nothing, "{start:?}");
+            }
+            let from_shortcut = IconSituation {
+                from_shortcut: true,
+                ..running
+            };
+            assert_eq!(IconStart::Direct.step(from_shortcut), IconStep::OpenPopup);
+        }
+    }
+
+    #[test]
+    fn the_ide_brings_no_icon_during_an_installation_or_as_administrator() {
+        let free = IconSituation {
+            starts_with_windows: true,
+            ..IconSituation::default()
+        };
+        for situation in [
+            IconSituation {
+                setup_is_running: true,
+                ..free
+            },
+            IconSituation {
+                is_administrator: true,
+                ..free
+            },
+        ] {
+            assert_eq!(IconStart::WithIde.step(situation), IconStep::Nothing);
+            assert!(matches!(
+                IconStart::ByCommand.step(situation),
+                IconStep::Refuse(_)
+            ));
+            // The installer itself starts the icon at its end.
+            assert_eq!(IconStart::Direct.step(situation), IconStep::ShowIcon);
+        }
+    }
+
+    #[test]
+    fn the_installer_holds_the_mutex_that_is_looked_for() -> Result<()> {
+        let script = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../zed/resources/windows/zed.iss"),
+        )?;
+        assert!(script.contains("SetupMutex={#AppMutex}Setup"));
+        assert!(setup_mutex().ends_with("-Instance-MutexSetup"));
+        Ok(())
+    }
 
     #[test]
     fn windows_has_the_functions_for_a_dark_menu() {

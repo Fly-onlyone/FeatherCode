@@ -4,7 +4,7 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
-# The groups T5 to T14 are in feature-groups.ps1, T15 to T58 in
+# The groups T5 to T14 are in feature-groups.ps1, T15 to T59 in
 # package-groups.ps1. Each installs the app when it is missing and starts it by
 # itself, so each can be chosen alone, as -Only T9. The minutes are estimates for
 # one run, on top of about 3.5 minutes for the restored guest with A1, C1b, E1 and
@@ -94,6 +94,9 @@
 #        needs the internet, as T45, and waits 10 minutes for a server to end.
 #   T58  limit 45, not measured: the pause of an agent at its usage limit, with the
 #        made-up claude, and what Windows lists as the reason not to sleep.
+#   T59  limit 35, not measured: one entry in the Start menu after a new installation
+#        and after an update, the tray icon that comes back with Feather, and an
+#        update that a restart of Windows finishes. Needs -UpdateFrom for the last two.
 #   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a
 #        terminal tab: New Session in the toolbar, its states in the list at the
 #        left, a closed tab, Alt+F4 while it works, the conversation continued, a
@@ -335,7 +338,7 @@ $system32 = Join-Path $env:WINDIR 'System32'
 $userPath = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ })
 $shell = New-Object -ComObject WScript.Shell
 $shortcuts = @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue |
-        Where-Object { $_.BaseName -in 'Feather', 'Feather IDE' } | ForEach-Object { [ordered]@{ path = $_.FullName; target = $shell.CreateShortcut($_.FullName).TargetPath } })
+        Where-Object { $_.BaseName -like 'Feather*' } | ForEach-Object { [ordered]@{ path = $_.FullName; target = $shell.CreateShortcut($_.FullName).TargetPath } })
 $processes = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'feathercode.exe' -or ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($target + '\', [System.StringComparison]::OrdinalIgnoreCase)) } | ForEach-Object {
         $process = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
         [ordered]@{ name = $_.Name; id = $_.ProcessId; path = $_.ExecutablePath
@@ -867,6 +870,7 @@ if ((Test-Path '__TARGET__\unins000.dat') -and $shortcut -and -not $busy) { 'set
         }
         if ($facts.onUserPath -ne 1) { $problems += "PATH entry $($facts.onUserPath) times" }
         if (-not ($facts.shortcuts | Where-Object { $_.target -eq "$($app.Target)\feathercode.exe" })) { $problems += "no Start menu shortcut to the program" }
+        if (@($facts.shortcuts).Count -ne 1) { $problems += "Start menu entries: $(@($facts.shortcuts.path) -join ', ')" }
         if ($facts.urlCommand -notlike "*$($app.Target)\feathercode.exe*") { $problems += "feathercode:// not registered" }
         Add-Result -Id "C3" -Title "Installed files and registrations" -Expect "program, command-line program, PATH entry, shortcut and feathercode:// as promised" `
             -Status $(if ($problems) { "fail" } else { "pass" }) -Output (@($facts.files) -join "`n") `

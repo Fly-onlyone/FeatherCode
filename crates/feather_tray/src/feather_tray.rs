@@ -18,8 +18,10 @@ mod tray_settings;
 use std::{ffi::OsString, fs, path::PathBuf, process::ExitCode};
 
 use anyhow::{Context as _, Result, bail};
+use feather_background::{TRAY_SHOW_ICON, TRAY_WITH_IDE};
 use gpui::Application;
 
+use icon::IconStart;
 use popup::Page;
 
 /// The installer checks this name to know whether to start the icon again. Keep it equal to
@@ -32,8 +34,8 @@ const LARGEST_LOG_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {
-    /// Shows the icon until the session ends. A second start opens the popup of the first.
-    Icon,
+    /// Shows the icon until the session ends.
+    Icon(IconStart),
     Popup(Page),
     /// Ends every other process of this program, and returns when they are gone.
     Quit,
@@ -47,11 +49,13 @@ impl Mode {
     fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Self> {
         let mut arguments = arguments.into_iter();
         let Some(first) = arguments.next() else {
-            return Ok(Self::Icon);
+            return Ok(Self::Icon(IconStart::Direct));
         };
         let second = arguments.next();
         anyhow::ensure!(arguments.next().is_none(), "too many arguments");
         match (first.to_str(), second) {
+            (Some(TRAY_WITH_IDE), None) => Ok(Self::Icon(IconStart::WithIde)),
+            (Some(TRAY_SHOW_ICON), None) => Ok(Self::Icon(IconStart::ByCommand)),
             (Some("--popup"), None) => Ok(Self::Popup(Page::Tools)),
             (Some("--popup"), Some(page)) if page == "settings" => Ok(Self::Popup(Page::Settings)),
             (Some("--quit"), None) => Ok(Self::Quit),
@@ -63,7 +67,7 @@ impl Mode {
 
     fn writes_log(&self) -> bool {
         match self {
-            Self::Icon | Self::Popup(_) | Self::Install(_) => true,
+            Self::Icon(_) | Self::Popup(_) | Self::Install(_) => true,
             // The uninstaller runs `--quit`, and the output of `--check` is read by the icon.
             Self::Quit | Self::Check => false,
         }
@@ -90,7 +94,7 @@ fn run_mode(application: impl FnOnce() -> Application) -> Result<()> {
         eprintln!("failed to start the log: {error:#}");
     }
     match mode {
-        Mode::Icon => icon::run(),
+        Mode::Icon(start) => icon::run(start),
         Mode::Popup(page) => popup::run(application(), page),
         Mode::Quit => processes::quit_other_instances(),
         Mode::Check => releases::print_newer_version(),
@@ -133,7 +137,9 @@ mod tests {
 
     #[test]
     fn the_arguments_choose_the_mode() -> Result<()> {
-        assert_eq!(parse(&[])?, Mode::Icon);
+        assert_eq!(parse(&[])?, Mode::Icon(IconStart::Direct));
+        assert_eq!(parse(&["--with-ide"])?, Mode::Icon(IconStart::WithIde));
+        assert_eq!(parse(&["--show-icon"])?, Mode::Icon(IconStart::ByCommand));
         assert_eq!(parse(&["--popup"])?, Mode::Popup(Page::Tools));
         assert_eq!(
             parse(&["--popup", "settings"])?,
@@ -149,6 +155,7 @@ mod tests {
             &["--install"][..],
             &["--popup", "other"],
             &["--quit", "now"],
+            &["--with-ide", "now"],
             &["C:\\project"],
             &["--install", "a", "b"],
         ] {
@@ -167,7 +174,7 @@ mod tests {
             ICON_MUTEX,
             tray_settings::RUN_KEY,
             tray_settings::RUN_VALUE,
-            installation::TRAY_PROGRAM,
+            feather_background::TRAY_PROGRAM,
         ] {
             assert!(script.contains(name), "{name}");
         }
