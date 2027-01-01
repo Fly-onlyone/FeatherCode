@@ -53,6 +53,8 @@ Click such a session to go on with it. Claude Code opens in the chat view if it 
 
 **Open elsewhere** in a row means that another program has the session open right now. Feather then asks before it opens the session, because messages can get lost when two programs write to one session. A tab that comes back after a restart stays closed to such a session until you press **Continue Anyway**.
 
+**In background** in a row means that Claude Code itself runs the session, as `claude --bg` starts it. A click opens it in a terminal with `claude attach`, without a question: you see the same running session and can answer it. Closing the tab or the window leaves it at work. Such a session has no [code tools](code-tools.md) of Feather, and the tray window does not list it. Once it has ended, a click continues its conversation as usual.
+
 **Delete…** only takes such a session off the list. No file of the agent is deleted, and Claude Code can still resume it. The list has no command that brings it back.
 
 To see only the sessions of Feather, turn off **View Options > Sessions of Other Programs**, or set `agent.show_outside_sessions` to `false`.
