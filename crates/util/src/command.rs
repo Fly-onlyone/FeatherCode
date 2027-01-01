@@ -159,6 +159,8 @@ impl Command {
     /// Feather: like [`Command::spawn`], for a program that has to go on when Feather ends, such as
     /// the installer of an update.
     pub fn spawn_independent(&mut self) -> std::io::Result<Child> {
+        #[cfg(target_os = "windows")]
+        stop_inheriting_standard_handles();
         self.0.spawn()
     }
 
@@ -185,6 +187,39 @@ impl Command {
     }
 }
 
+/// Feather: a child gets every handle that can be inherited, also when its own streams are others.
+/// Who reads the output of Feather through a pipe would then wait until a program ends that goes on
+/// without Feather. A child that shall have the streams of Feather still gets copies of them.
+#[cfg(target_os = "windows")]
+fn stop_inheriting_standard_handles() {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::{
+        HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation,
+    };
+
+    for handle in [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ] {
+        // A program with a window mostly has none.
+        if handle.is_null() {
+            continue;
+        }
+        // SAFETY: only changes a flag, and fails for a handle that is not valid.
+        let result = unsafe {
+            SetHandleInformation(
+                HANDLE(handle),
+                HANDLE_FLAG_INHERIT.0,
+                HANDLE_FLAGS::default(),
+            )
+        };
+        if let Err(error) = result {
+            log::debug!("a standard handle stays inheritable: {error}");
+        }
+    }
+}
+
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
@@ -204,5 +239,28 @@ mod windows_tests {
         let output = smol::block_on(command.output()).expect("failed to run cmd");
         assert!(output.stdout.is_empty());
         assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "failed");
+    }
+
+    #[test]
+    fn test_an_independent_program_does_not_get_the_standard_output() {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows::Win32::Foundation::{GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
+
+        let mut child = new_command("cmd.exe")
+            .args(["/C", "exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn_independent()
+            .expect("failed to start a program");
+        smol::block_on(child.status()).expect("failed to wait for the program");
+
+        let mut flags = 0;
+        // SAFETY: the pointer is valid for writes.
+        let result =
+            unsafe { GetHandleInformation(HANDLE(std::io::stdout().as_raw_handle()), &mut flags) };
+        if result.is_ok() {
+            assert_eq!(flags & HANDLE_FLAG_INHERIT.0, 0);
+        }
     }
 }
