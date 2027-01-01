@@ -2034,9 +2034,9 @@
   "auto_update": true,
   // Efficiency mode (Windows only). While none of Feather's windows is active
   // and no task, debug session, terminal command or language server work is
-  // running, Windows runs Feather and its idle language servers at low priority
-  // with power throttling. An agent that is working does not keep Feather out
-  // of efficiency mode.
+  // running, Windows runs Feather and its idle language servers with power
+  // throttling, at their usual priority. An agent that is working does not keep
+  // Feather out of efficiency mode.
   "efficiency_mode": {
     // Whether to enter efficiency mode.
     "enabled": true,

@@ -125,8 +125,9 @@ pub fn user_asked(cx: &mut App) {
     }
 }
 
-/// Gives another Feather process its usual priority back. One that rests in efficiency mode hardly
-/// gets any time on a busy computer, so it would notice a request only after a long while.
+/// Gives another Feather process its usual speed back. A version before 1.1.0 that rests in
+/// efficiency mode has idle priority, so on a busy computer it would notice a request only after a
+/// long while.
 #[cfg(windows)]
 pub fn end_efficiency_mode_of(process_id: u32) -> anyhow::Result<()> {
     windows_throttling::set_process_efficiency(process_id, false)
@@ -547,7 +548,7 @@ mod windows_throttling {
     use windows::Win32::{
         Foundation::{CloseHandle, HANDLE},
         System::Threading::{
-            GetCurrentProcess, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess,
+            GetCurrentProcess, NORMAL_PRIORITY_CLASS, OpenProcess,
             PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
             PROCESS_POWER_THROTTLING_STATE, PROCESS_SET_INFORMATION, ProcessPowerThrottling,
             SetPriorityClass, SetProcessInformation,
@@ -586,11 +587,6 @@ mod windows_throttling {
             ControlMask: throttling_mask,
             StateMask: throttling_mask,
         };
-        let priority_class = if efficient {
-            IDLE_PRIORITY_CLASS
-        } else {
-            NORMAL_PRIORITY_CLASS
-        };
         // SAFETY: process has PROCESS_SET_INFORMATION access, and state outlives this
         // synchronous call with the size passed.
         let throttling_result = unsafe {
@@ -602,8 +598,15 @@ mod windows_throttling {
             )
         }
         .context("failed to set power throttling");
+        // The priority class is never lowered, here or for another process: once every processor
+        // has other work, a process at idle or below-normal priority waits many seconds for its
+        // turn, and it cannot raise itself before that. It is still raised, for a process that an
+        // older version of Feather lowered.
+        if efficient {
+            return throttling_result;
+        }
         // SAFETY: process has PROCESS_SET_INFORMATION access.
-        let priority_result = unsafe { SetPriorityClass(process, priority_class) }
+        let priority_result = unsafe { SetPriorityClass(process, NORMAL_PRIORITY_CLASS) }
             .context("failed to set the priority class");
         throttling_result.and(priority_result)
     }

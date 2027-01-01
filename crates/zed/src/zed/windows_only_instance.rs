@@ -247,7 +247,7 @@ fn write_message_to_instance_pipe(message: &[u8]) -> anyhow::Result<()> {
             FILE_FLAGS_AND_ATTRIBUTES::default(),
             None,
         )?;
-        // Feather: an instance without a visible window rests with the lowest priority.
+        // Feather: an instance without a visible window rests in efficiency mode.
         let mut process_id = 0;
         GetNamedPipeServerProcessId(pipe, &mut process_id)
             .context("failed to find the running instance")
