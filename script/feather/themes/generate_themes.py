@@ -1,11 +1,14 @@
 """Writes assets/themes/material/material.json from material-theme-ui-lite.
 
     python -I script/feather/themes/generate_themes.py <checkout of the pinned commit>
+    python -I script/feather/themes/generate_themes.py --repair <theme family>...
 
-A new version of the plugin is a new PINNED_COMMIT, one run, and a look at what it changed.
+The second form gives the same repairs of readability (`repair`) to themes that are written by
+hand. A new version of the plugin is a new PINNED_COMMIT, one run, and a look at what it changed.
 Only the Python standard library is used.
 """
 
+import colorsys
 import itertools
 import json
 import re
@@ -533,7 +536,149 @@ def raise_contrast(style):
     style["accents"] = spread(style["accents"], style["editor.background"])
 
 
+# The opacity of the layer over a hovered row, as in `crates/ui/src/styles/material.rs`.
+HOVER_OPACITY = 0.13
+# What comments and hints reach on every line they can be on, with room for rounding.
+NOTE_CONTRAST = 4.55
+# How far a fill has to be from what is under it to be seen (CIELAB).
+LINE_DIFFERENCE = {"dark": 10, "light": 9}
+WORD_DIFFERENCE = {"dark": 6, "light": 5}
+DEBUGGER_DIFFERENCE = {"dark": 18, "light": 12}
+# Blue first, as in JetBrains IDEs; the others where a theme's selection is already that blue.
+DEBUGGER_HUES = {
+    "dark": ("#1459d9ff", "#7b2fc9ff", "#8a5a00ff"),
+    "light": ("#5c9dffff", "#b97ee0ff", "#ffc233ff"),
+}
+
+
+def difference(first, second):
+    return sum((a - b) ** 2 for a, b in zip(lab(first), lab(second))) ** 0.5
+
+
+def with_opacity(color, opacity):
+    return with_alpha(color, f"{int(opacity * 255 + 0.5):02x}")
+
+
+def deepened(color, is_dark):
+    """The hue of `color`, dark enough in a dark theme that a tint of it barely lightens a line."""
+    red, green, blue = (channel / 255 for channel in channels(color))
+    hue, _, _ = colorsys.rgb_to_hls(red, green, blue)
+    mixed = colorsys.hls_to_rgb(hue, 0.28 if is_dark else 0.80, 0.85)
+    return "#" + "".join(f"{int(channel * 255 + 0.5):02x}" for channel in mixed) + "ff"
+
+
+def tint(color, under, needed):
+    """`color` with the least opacity that shows on `under`."""
+    for percent in range(3, 90):
+        candidate = with_opacity(color, percent / 100)
+        if difference(under, over(candidate, under)) >= needed:
+            return candidate
+    return with_opacity(color, 0.9)
+
+
+def repair(style, appearance):
+    """Comments and hints that can be read on every line, and rows under the pointer, selected
+    rows and the line of the debugger that can be told apart."""
+    is_dark = appearance == "dark"
+    editor = over(style["editor.background"], "#000000ff")
+    text = style["text"]
+    accent = style.get("text.accent") or text
+
+    added = deepened(
+        style.get("version_control.added") or style.get("created") or "#2ea043ff", is_dark)
+    deleted = deepened(
+        style.get("version_control.deleted") or style.get("deleted") or "#d1242fff", is_dark)
+    lines = [editor]
+    for key, color in (("added", added), ("deleted", deleted)):
+        fill = tint(color, editor, LINE_DIFFERENCE[appearance])
+        line = over(fill, editor)
+        word = tint(color, line, WORD_DIFFERENCE[appearance])
+        style[f"editor.diff_hunk.{key}.background"] = fill
+        style[f"version_control.word_{key}"] = word
+        lines += [line, over(word, line)]
+    lines.append(over(style["editor.active_line.background"], editor))
+
+    surfaces = [
+        over(style[key], editor)
+        for key in ("panel.background", "editor.background", "elevated_surface.background")
+    ]
+    hovers = [over(with_opacity(text, HOVER_OPACITY), surface) for surface in surfaces]
+
+    def stands_out(selected):
+        return all(
+            difference(surface, over(selected, surface)) >= difference(surface, hover) + 4
+            and difference(hover, over(selected, surface)) >= 4
+            for surface, hover in zip(surfaces, hovers)
+        )
+
+    current = over(style["ghost_element.selected"], surfaces[0])
+    needed = min(4.5, contrast(over(text, current), current))
+    extreme, opposite = ("#ffffffff", "#000000ff") if is_dark else ("#000000ff", "#ffffffff")
+    candidates = []
+    targets = (accent, mix(accent, opposite, 0.4), text, mix(accent, extreme, 0.4))
+    for order, target in enumerate(targets):
+        for step in range(0, 61):
+            candidate = mix(current, with_alpha(target, "ff"), step / 100)
+            if stands_out(candidate):
+                is_unreadable = contrast(over(text, candidate), candidate) < needed - 0.3
+                candidates.append((is_unreadable, step, order, candidate))
+                break
+    selected = min(candidates)[3] if candidates else current
+
+    foreground = over(style.get("editor.foreground") or text, editor)
+    readable = min(4.5, contrast(foreground, editor) * 0.75)
+
+    def debugger_line():
+        for hue in DEBUGGER_HUES[appearance]:
+            for percent in range(12, 75):
+                fill = with_opacity(hue, percent / 100)
+                line = over(fill, editor)
+                if (
+                    difference(editor, line) >= DEBUGGER_DIFFERENCE[appearance]
+                    and difference(over(selected, editor), line) >= 12
+                    and difference(hovers[1], line) >= 12
+                ):
+                    if contrast(foreground, line) >= readable:
+                        return fill
+                    break
+        raise ValueError("no color for the line of the debugger")
+
+    debugger = debugger_line()
+    lines.append(over(debugger, editor))
+
+    style["editor.debugger_active_line.background"] = debugger
+    for key in ("ghost_element.selected", "element.selected"):
+        style[key] = selected
+    # For the few lists that take the theme's color instead of the shared layer.
+    for key in ("ghost_element.hover", "element.hover"):
+        style[key] = hovers[0]
+
+    target = "#ffffffff" if is_dark else "#000000ff"
+    for name in ("comment", "comment.doc", "hint"):
+        entry = style["syntax"][name]
+        note = over(entry["color"], editor)
+        for percent in range(0, 101):
+            candidate = mix(note, target, percent / 100)
+            if all(contrast(candidate, line) >= NOTE_CONTRAST for line in lines):
+                break
+        style["syntax"][name] = {**entry, "color": candidate}
+    style["hint"] = style["syntax"]["hint"]["color"]
+
+
+def repair_families(paths):
+    for path in paths:
+        family = json.loads(path.read_text(encoding="utf-8"))
+        for theme in family["themes"]:
+            repair(theme["style"], theme["appearance"])
+        with open(path, "w", encoding="utf-8", newline="\n") as output:
+            output.write(json.dumps(family, indent=2, ensure_ascii=False) + "\n")
+        print(f"repaired {len(family['themes'])} themes in {path}")
+
+
 def main():
+    if len(sys.argv) > 2 and sys.argv[1] == "--repair":
+        repair_families([Path(argument) for argument in sys.argv[2:]])
+        return
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     checkout = Path(sys.argv[1])
@@ -573,6 +718,10 @@ def main():
                 "appearance": "dark" if content["dark"] else "light",
                 "style": style,
             })
+
+    # Last, so that the comparison above stays between the palettes of the plugin.
+    for theme in themes:
+        repair(theme["style"], theme["appearance"])
 
     family = {
         "$schema": "https://zed.dev/schema/themes/v0.2.0.json",

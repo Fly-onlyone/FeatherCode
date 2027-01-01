@@ -52,6 +52,114 @@ fn are_distinct(colors: [Hsla; 3]) -> bool {
         && distance(first, third) >= 60.0
 }
 
+/// Every theme that Feather ships, also the ones it did not write.
+fn shipped_themes() -> Result<Vec<Theme>> {
+    let mut themes = bundled_material_themes()?;
+    for family in ["one/one", "ayu/ayu", "gruvbox/gruvbox"] {
+        let path = assets().join(format!("themes/{family}.json"));
+        let json = std::fs::read(&path).with_context(|| format!("reading {path:?}"))?;
+        themes.extend(refine_theme_family(deserialize_user_theme(&json)?).themes);
+    }
+    Ok(themes)
+}
+
+#[test]
+fn comments_and_hints_can_be_read_on_every_line() -> Result<()> {
+    let mut failures = Vec::new();
+    for theme in shipped_themes()? {
+        let colors = theme.colors();
+        let editor = colors.editor_background;
+        let added = over(colors.editor_diff_hunk_added_background, editor);
+        let deleted = over(colors.editor_diff_hunk_deleted_background, editor);
+        let lines = [
+            ("plain", editor),
+            ("added", added),
+            ("added word", over(colors.version_control_word_added, added)),
+            ("deleted", deleted),
+            (
+                "deleted word",
+                over(colors.version_control_word_deleted, deleted),
+            ),
+            (
+                "current",
+                over(colors.editor_active_line_background, editor),
+            ),
+            (
+                "debugger",
+                over(colors.editor_debugger_active_line_background, editor),
+            ),
+        ];
+        for name in ["comment", "comment.doc", "hint"] {
+            let color = theme
+                .syntax()
+                .style_for_name(name)
+                .and_then(|style| style.color)
+                .with_context(|| format!("{}: no color for {name}", theme.name))?;
+            for (line, background) in lines {
+                let ratio = contrast(over(color, background), background);
+                if ratio < 4.5 {
+                    failures.push(format!(
+                        "{}: {name} on the {line} line: {ratio}",
+                        theme.name
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}
+
+#[test]
+fn hover_selection_and_the_line_of_the_debugger_can_be_told_apart() -> Result<()> {
+    /// The layer over a hovered row, as `ui` draws it.
+    const HOVER_OPACITY: f32 = 0.13;
+
+    let mut failures = Vec::new();
+    for theme in shipped_themes()? {
+        let colors = theme.colors();
+        let editor = colors.editor_background;
+        let selected = colors.ghost_element_selected;
+        let debugger = over(colors.editor_debugger_active_line_background, editor);
+        let mut pairs = vec![
+            ("editor and debugger line", editor, debugger, 30.0),
+            (
+                "selection and debugger line",
+                over(selected, editor),
+                debugger,
+                20.0,
+            ),
+            (
+                "hover and debugger line",
+                over(colors.text.opacity(HOVER_OPACITY), editor),
+                debugger,
+                20.0,
+            ),
+        ];
+        for background in [
+            colors.panel_background,
+            editor,
+            colors.elevated_surface_background,
+        ] {
+            let hover = over(colors.text.opacity(HOVER_OPACITY), background);
+            let selection = over(selected, background);
+            pairs.extend([
+                ("background and hover", background, hover, 20.0),
+                ("background and selection", background, selection, 28.0),
+                ("hover and selection", hover, selection, 10.0),
+            ]);
+        }
+        for (pair, first, second, needed) in pairs {
+            let apart = distance(first, second);
+            if apart < needed {
+                failures.push(format!("{}: {pair}: {apart}", theme.name));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}
+
 #[test]
 fn every_bundled_theme_can_be_read() -> Result<()> {
     let themes = bundled_material_themes()?;

@@ -4,19 +4,19 @@ use gpui::{App, BoxShadow, Hsla, Rgba, Styled, px};
 use gpui_mui::{contrast, tokens};
 use theme::ActiveTheme;
 
+// Material's own hover, 8 % over a dark theme and 4 % over a light one, hardly shows over the
+// backgrounds of the themes. `script/feather/themes/generate_themes.py` counts with these.
+const HOVER_OPACITY: f32 = 0.13;
+const PRESSED_OPACITY: f32 = 0.18;
+
 /// `base` with the Material layer of a hovered control over it.
 pub fn hover_state_layer(base: Hsla, cx: &App) -> Hsla {
-    state_layer(base, state_opacities(cx).hover, cx)
+    state_layer(base, HOVER_OPACITY, cx)
 }
 
 /// `base` with the Material layer of a pressed control over it.
-// gpui-mui has no pressed token. Its focus step is Material 3's pressed opacity.
 pub fn pressed_state_layer(base: Hsla, cx: &App) -> Hsla {
-    state_layer(base, state_opacities(cx).focus, cx)
-}
-
-fn state_opacities(cx: &App) -> tokens::StateOpacity {
-    tokens::states(!cx.theme().appearance().is_light())
+    state_layer(base, PRESSED_OPACITY, cx)
 }
 
 fn state_layer(base: Hsla, opacity: f32, cx: &App) -> Hsla {
