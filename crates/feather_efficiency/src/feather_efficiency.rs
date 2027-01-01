@@ -1074,20 +1074,25 @@ mod tests {
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
-    use anyhow::Result;
-    use std::process::Stdio;
+    use anyhow::{Context as _, Result};
+    use std::{
+        io::{BufRead as _, BufReader, Write as _},
+        process::Stdio,
+        time::Instant,
+    };
     use windows::Win32::{
         Foundation::CloseHandle,
         System::Threading::{
             GetCurrentProcess, GetPriorityClass, GetProcessInformation, IDLE_PRIORITY_CLASS,
             NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
             PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
-            PROCESS_QUERY_LIMITED_INFORMATION, ProcessPowerThrottling,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, ProcessPowerThrottling,
+            SetPriorityClass,
         },
     };
 
     #[test]
-    fn test_children_start_at_normal_priority_in_efficiency_mode() -> Result<()> {
+    fn test_efficiency_mode_keeps_normal_priority_and_throttles_power() -> Result<()> {
         let throttling = SystemProcessThrottling;
         throttling.set_current_process_efficiency(true)?;
         let result = check_efficiency_mode_and_children();
@@ -1099,8 +1104,8 @@ mod windows_tests {
 
     fn check_efficiency_mode_and_children() -> Result<()> {
         anyhow::ensure!(
-            priority_class(std::process::id())? == IDLE_PRIORITY_CLASS.0,
-            "the test process is not at idle priority"
+            priority_class(std::process::id())? == NORMAL_PRIORITY_CLASS.0,
+            "the test process does not keep normal priority"
         );
         anyhow::ensure!(
             current_process_is_throttled()?,
@@ -1133,6 +1138,106 @@ mod windows_tests {
             "a child started through new_std_command is not at normal priority"
         );
         Ok(())
+    }
+
+    #[test]
+    fn test_ending_efficiency_mode_raises_a_process_of_an_older_version() -> Result<()> {
+        let mut command = util::command::new_command("ping.exe");
+        command
+            .args(["-n", "30", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let child = command.spawn()?;
+        set_idle_priority(child.id())?;
+
+        end_efficiency_mode_of(child.id())?;
+
+        assert_eq!(priority_class(child.id())?, NORMAL_PRIORITY_CLASS.0);
+        Ok(())
+    }
+
+    /// Once every processor has other work, a process at idle or below-normal priority runs only
+    /// with the boost that Windows gives a thread which has waited for seconds.
+    #[test]
+    // The answer is read with a time limit on a thread of its own, which needs blocking pipes.
+    #[allow(clippy::disallowed_methods)]
+    fn test_a_process_in_efficiency_mode_answers_while_every_processor_is_busy() -> Result<()> {
+        let mut command = util::command::new_std_command("cmd.exe");
+        command
+            .args(["/d", "/q"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut answering = command.spawn()?;
+        let waited = time_an_answer_while_busy(&mut answering);
+        answering.kill()?;
+        answering.wait()?;
+
+        let waited = waited?;
+        assert!(
+            waited < Duration::from_secs(1),
+            "the answer took {waited:?}"
+        );
+        Ok(())
+    }
+
+    fn time_an_answer_while_busy(answering: &mut std::process::Child) -> Result<Duration> {
+        let mut input = answering.stdin.take().context("no input pipe")?;
+        let output = answering.stdout.take().context("no output pipe")?;
+        let (line_sender, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output)
+                .lines()
+                .map_while(std::io::Result::ok)
+            {
+                if line_sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut ask = |word: &str| -> Result<Duration> {
+            let limit = Duration::from_secs(60);
+            let asked_at = Instant::now();
+            input.write_all(format!("echo {word}\r\n").as_bytes())?;
+            loop {
+                let line = lines
+                    .recv_timeout(limit.saturating_sub(asked_at.elapsed()))
+                    .with_context(|| format!("no answer within {limit:?}"))?;
+                if line.ends_with(word) {
+                    return Ok(asked_at.elapsed());
+                }
+            }
+        };
+        ask("started")?;
+        SystemProcessThrottling.set_process_efficiency(answering.id(), true)?;
+
+        let _busy_processes = (0..std::thread::available_parallelism()?.get())
+            .map(|_| {
+                util::command::new_command("cmd.exe")
+                    .args(["/d", "/q", "/c", "for /l %i in (1,0,2) do @rem"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true)
+                    .spawn()
+            })
+            .collect::<std::io::Result<Vec<_>>>()?;
+        std::thread::sleep(Duration::from_secs(2));
+
+        ask("answered")
+    }
+
+    fn set_idle_priority(process_id: u32) -> Result<()> {
+        // SAFETY: OpenProcess has no memory-safety preconditions; failure is returned as an
+        // error.
+        let process = unsafe { OpenProcess(PROCESS_SET_INFORMATION, false, process_id) }?;
+        // SAFETY: process is a valid handle with the access this call needs.
+        let result = unsafe { SetPriorityClass(process, IDLE_PRIORITY_CLASS) };
+        // SAFETY: process was opened above and is closed exactly once.
+        unsafe { CloseHandle(process) }?;
+        Ok(result?)
     }
 
     fn priority_class(process_id: u32) -> Result<u32> {
