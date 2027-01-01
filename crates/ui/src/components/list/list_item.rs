@@ -318,6 +318,13 @@ impl RenderOnce for ListItem {
         // Feather: the row height of a JetBrains IDE. A minimum, because a row can hold two lines.
         let has_row_height = self.spacing != ListItemSpacing::ExtraDense;
 
+        // Feather: the arrow of a tree is drawn left of the box that takes the click of the row,
+        // so an arrow without a handler of its own needs the one of the row.
+        let on_click: Option<Arc<dyn Fn(&ClickEvent, &mut Window, &mut App)>> =
+            self.on_click.filter(|_| !self.disabled).map(Arc::from);
+        let on_toggle = self.on_toggle.or_else(|| on_click.clone());
+        let toggle_id = self.id.clone();
+
         h_flex()
             .id(self.id)
             .when_some(self.group_name, |this, group| this.group(group))
@@ -428,10 +435,10 @@ impl RenderOnce for ListItem {
                                 })
                         })
                     })
-                    .when_some(
-                        self.on_click.filter(|_| !self.disabled),
-                        |this, on_click| this.cursor_pointer().on_click(on_click),
-                    )
+                    .when_some(on_click, |this, on_click| {
+                        this.cursor_pointer()
+                            .on_click(move |event, window, cx| on_click(event, window, cx))
+                    })
                     .when(self.outlined, |this| {
                         this.border_1()
                             .border_color(cx.theme().colors().border)
@@ -457,13 +464,11 @@ impl RenderOnce for ListItem {
                             .flex()
                             .absolute()
                             .left(rems(-1.))
+                            .debug_selector(|| format!("toggle-{toggle_id}"))
                             .when(is_open && !self.always_show_disclosure_icon, |this| {
                                 this.visible_on_hover("")
                             })
-                            .child(
-                                Disclosure::new("toggle", is_open)
-                                    .on_toggle_expanded(self.on_toggle),
-                            )
+                            .child(Disclosure::new("toggle", is_open).on_toggle_expanded(on_toggle))
                     }))
                     .child(
                         h_flex()
@@ -623,5 +628,72 @@ impl Component for ListItem {
                 ),
             ])
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+
+    // Not `super::*`: with `Borrow` in scope, the expansion of `gpui::test` does not compile.
+    use super::ListItem;
+    use crate::prelude::*;
+
+    struct Rows {
+        row_clicks: Rc<Cell<usize>>,
+        arrow_clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            // Indented as in a tree, where the arrow is left of the box of the row.
+            let row = |id: &'static str| {
+                let row_clicks = self.row_clicks.clone();
+                ListItem::new(id)
+                    .indent_level(2)
+                    .indent_step_size(px(20.))
+                    .toggle(true)
+                    .on_click(move |_, _, _| row_clicks.set(row_clicks.get() + 1))
+                    .child(Label::new(id))
+            };
+            let arrow_clicks = self.arrow_clicks.clone();
+            v_flex().w(px(300.)).child(row("without-handler")).child(
+                row("with-handler")
+                    .on_toggle(move |_, _, _| arrow_clicks.set(arrow_clicks.get() + 1)),
+            )
+        }
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx.debug_bounds(selector).expect("the arrow is drawn");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+    }
+
+    #[gpui::test]
+    fn a_click_on_the_arrow_reaches_one_handler_once(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let row_clicks = Rc::new(Cell::new(0));
+        let arrow_clicks = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let row_clicks = row_clicks.clone();
+            let arrow_clicks = arrow_clicks.clone();
+            |_, _| Rows {
+                row_clicks,
+                arrow_clicks,
+            }
+        });
+        cx.run_until_parked();
+
+        click("toggle-without-handler", cx);
+        assert_eq!((row_clicks.get(), arrow_clicks.get()), (1, 0));
+
+        click("toggle-with-handler", cx);
+        assert_eq!((row_clicks.get(), arrow_clicks.get()), (1, 1));
     }
 }

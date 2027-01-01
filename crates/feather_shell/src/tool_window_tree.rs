@@ -220,6 +220,7 @@ pub fn file_label(project: &Project, path: &ProjectPath, cx: &App) -> (SharedStr
 /// free, as a row draws its arrow to its left.
 pub fn tree_row(item: ListItem, depth: usize, cx: &App) -> ListItem {
     item.indent_level(depth + 1)
+        .always_show_disclosure_icon(true)
         .indent_step_size(Metrics::get(cx).tree_indent.pixels())
 }
 

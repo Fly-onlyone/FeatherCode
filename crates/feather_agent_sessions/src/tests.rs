@@ -13,7 +13,8 @@ use feather_schedules::ScheduledJob;
 use feather_terminal_agents::ReportedState;
 use fs::{FakeFs, Fs};
 use gpui::{
-    AppContext as _, Entity, Focusable as _, SharedString, TestAppContext, VisualTestContext, px,
+    AppContext as _, Entity, Focusable as _, Modifiers, SharedString, TestAppContext,
+    VisualTestContext, px,
 };
 use project::{AgentId, Project as FolderProject, WorktreePaths};
 use serde_json::json;
@@ -868,4 +869,21 @@ async fn a_session_of_a_deleted_folder_is_listed_and_does_not_open(cx: &mut Test
     window.workspace.read_with(cx, |workspace, _| {
         assert!(!workspace.notification_ids().is_empty());
     });
+}
+
+#[gpui::test]
+async fn the_arrow_of_a_project_opens_and_closes_it(cx: &mut TestAppContext) {
+    let (window, cx) = open_window(cx).await;
+    save_thread("Folded", path!("/alpha"), 1, cx);
+    settle(cx);
+    assert_eq!(row_count(&window, cx), 2);
+
+    for rows_after_click in [1, 2] {
+        let arrow = cx
+            .debug_bounds("toggle-agent-session-row-0")
+            .expect("the project has an arrow");
+        cx.simulate_click(arrow.center(), Modifiers::none());
+        settle(cx);
+        assert_eq!(row_count(&window, cx), rows_after_click);
+    }
 }
