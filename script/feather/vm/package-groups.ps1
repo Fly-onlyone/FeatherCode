@@ -10613,7 +10613,7 @@ $global:LASTEXITCODE = 0
     Set-GuestSettings
 }
 
-# ---------------------------------------------------------------- T60, before and after pictures of small UI changes
+# ---------------------------------------------------------------- T61, before and after pictures of small UI changes
 
 # The group runs once with the installer without the changes and once with the new one, so a
 # control that one of them lacks is noted and its picture is taken all the same. A step has the
@@ -10864,7 +10864,7 @@ function Invoke-BeforeAfterGroup {
     Start-LookStep
     Start-PackageGroup -Minutes 45
 
-    Invoke-Step -Id "T60.0" -Title "A repository with comments, changed lines, folders and a wide Markdown file; the made-up claude" -Expect "the app opens it" -LimitSec 180 -Setup {
+    Invoke-Step -Id "T61.0" -Title "A repository with comments, changed lines, folders and a wide Markdown file; the made-up claude" -Expect "the app opens it" -LimitSec 180 -Setup {
         Stop-App
         $script:openProject = ""
         Install-MadeUpClaude
@@ -10916,7 +10916,7 @@ fn main() {
         Set-Check $true "project opened"
     }
 
-    Invoke-Step -Id "T60.2" -Title "Tabs of sessions that work, ask and are done (pictures 02 and 06)" -Expect "the state on each tab, and the names while the editor has the focus" -LimitSec 300 {
+    Invoke-Step -Id "T61.2" -Title "Tabs of sessions that work, ask and are done (pictures 02 and 06)" -Expect "the state on each tab, and the names while the editor has the focus" -LimitSec 300 {
         Start-LookStep
         Open-InApp $notes
         Start-LookSessions $project
@@ -10929,7 +10929,7 @@ fn main() {
         Set-LookVerdict "02: tabs 'vm builds' working, 'vm asks' waiting for an answer, 'vm done' done and not looked at; 06: their names with the caret in main.rs"
     }
 
-    Invoke-Step -Id "T60.3" -Title "A code file with comments, changed lines and the caret line (picture 03)" -Expect "unchanged, added and changed lines, and the line of the caret" -LimitSec 120 {
+    Invoke-Step -Id "T61.3" -Title "A code file with comments, changed lines and the caret line (picture 03)" -Expect "unchanged, added and changed lines, and the line of the caret" -LimitSec 120 {
         Start-LookStep
         Open-InApp $main
         Close-ZoomDocks
@@ -10939,7 +10939,7 @@ fn main() {
         Set-LookVerdict "marks in the gutter beside the changed and the added lines, none beside the others; the caret on line 11"
     }
 
-    Invoke-Step -Id "T60.9" -Title "Open groups of the tool windows with the mouse elsewhere (picture 09)" -Expect "Find, Problems, TODO, Bookmarks, Agent Sessions; an arrow closes and opens its row" -LimitSec 600 {
+    Invoke-Step -Id "T61.9" -Title "Open groups of the tool windows with the mouse elsewhere (picture 09)" -Expect "Find, Problems, TODO, Bookmarks, Agent Sessions; an arrow closes and opens its row" -LimitSec 600 {
         Start-LookStep
         $checks = @()
         Open-InApp $main
@@ -11013,7 +11013,7 @@ fn main() {
         Set-LookVerdict "each window with its groups open and no hover; Problems with rows of main.rs and shapes.rs; the closed rows" -Checks $checks
     }
 
-    Invoke-Step -Id "T60.10" -Title "The Project window: hover, folders and the selected file (pictures 10, 19, 26)" -Expect "a row and a button under the mouse; folders; the selection with and without the focus" -LimitSec 400 {
+    Invoke-Step -Id "T61.10" -Title "The Project window: hover, folders and the selected file (pictures 10, 19, 26)" -Expect "a row and a button under the mouse; folders; the selection with and without the focus" -LimitSec 400 {
         Start-LookStep
         Open-InApp $main
         Close-ZoomDocks
@@ -11052,7 +11052,7 @@ fn main() {
         Set-LookVerdict "10: the row and the button under the mouse; 19: open folders src, geometry and docs, a closed web; 26: main.rs selected, first with the focus in the Project window, then in the editor"
     }
 
-    Invoke-Step -Id "T60.29" -Title "The Terminal window while the editor has the focus (picture 29)" -Expect "plus and the list of shells in its header" -LimitSec 150 {
+    Invoke-Step -Id "T61.29" -Title "The Terminal window while the editor has the focus (picture 29)" -Expect "plus and the list of shells in its header" -LimitSec 150 {
         Start-LookStep
         Open-InApp $main
         Close-ZoomDocks
@@ -11068,7 +11068,7 @@ fn main() {
         Close-ZoomDocks
     }
 
-    Invoke-Step -Id "T60.30" -Title "A wide Markdown paragraph in the three views (picture 30-markdown)" -Expect "the buttons and the keys switch the view" -LimitSec 400 {
+    Invoke-Step -Id "T61.30" -Title "A wide Markdown paragraph in the three views (picture 30-markdown)" -Expect "the buttons and the keys switch the view" -LimitSec 400 {
         Start-LookStep
         Open-InApp $wide
         Close-ZoomDocks
@@ -11094,7 +11094,7 @@ fn main() {
         Set-LookVerdict "the code alone, the code beside the preview, the preview alone; then the preview after Ctrl+Shift+V and both after Ctrl+K V" -Checks $checks
     }
 
-    Invoke-Step -Id "T60.31" -Title "The Project window and the preview with a user's own settings (picture 31)" -Expect "folders with icons and no arrows; a narrow preview" -LimitSec 300 {
+    Invoke-Step -Id "T61.31" -Title "The Project window and the preview with a user's own settings (picture 31)" -Expect "folders with icons and no arrows; a narrow preview" -LimitSec 300 {
         Start-LookStep
         Open-InApp $main
         Close-ZoomDocks
@@ -11119,7 +11119,7 @@ fn main() {
     }
 
     # Last, and on a project of its own: Python and its debug adapter come from the internet.
-    Invoke-Step -Id "T60.4" -Title "The line where the debugger stands (picture 04; needs the internet)" -Expect "a stop with comments, inline values and the gutter" -LimitSec 900 {
+    Invoke-Step -Id "T61.4" -Title "The line where the debugger stands (picture 04; needs the internet)" -Expect "a stop with comments, inline values and the gutter" -LimitSec 900 {
         Start-LookStep
         # A server and a debug adapter that are not there yet are logged as errors before the download.
         $app.ExpectedErrors = @($expected) + 'missing executable in directory', 'no cached binary', 'No selection history for undone transaction'
@@ -11209,5 +11209,5 @@ $script:packageGroups = @(
     @{ Id = "T56"; Title = "The code tools of agents and kept sessions"; Body = { Invoke-AgentToolsGroup } }
     @{ Id = "T57"; Title = "The code tools with real language servers"; Body = { Invoke-ServerToolsGroup } }
     @{ Id = "T58"; Title = "The usage limit of an agent, and no sleep while agents work"; Body = { Invoke-LimitGroup } }
-    @{ Id = "T60"; Title = "Before and after pictures of ten small UI changes"; Body = { Invoke-BeforeAfterGroup } }
+    @{ Id = "T61"; Title = "Before and after pictures of ten small UI changes"; Body = { Invoke-BeforeAfterGroup } }
 )
