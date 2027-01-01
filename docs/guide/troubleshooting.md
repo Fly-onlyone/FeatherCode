@@ -38,7 +38,9 @@ Open **Help**, then **Check for Updates**. GitHub limits how often one network c
 
 ## Feather does not start after an update
 
-Open the Start menu and choose **Feather Tray**. It finishes the update.
+Restart the computer. Feather finishes the update when you sign in to Windows. Then open Feather from the Start menu.
+
+If it still does not start, install the newest version from the [releases page](https://github.com/Fly-onlyone/FeatherCode/releases/latest). Your settings and projects stay.
 
 ## I lost changes
 
@@ -46,7 +48,9 @@ Open [Local History](editing/local-history.md).
 
 ## The tray icon is gone
 
-Open the Start menu and choose **Feather Tray**.
+Click the arrow beside the clock, because Windows hides new icons there. If the icon is not there either, open Feather and choose **Help**, then **Show Tray Icon**.
+
+With **Start with Windows** on, the icon also comes back each time you start Feather. The option is in the settings of the [tray application](tray.md).
 
 ## Report a problem
 
