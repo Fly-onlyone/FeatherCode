@@ -7379,7 +7379,7 @@ dependencies = [
 
 [[package]]
 name = "feather_tray"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "assets",
@@ -24911,7 +24911,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "acp_thread",
  "acp_tools",
