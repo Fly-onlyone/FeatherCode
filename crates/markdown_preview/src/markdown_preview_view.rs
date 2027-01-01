@@ -4154,6 +4154,13 @@ mod tests {
                 assert_eq!(border_colors, vec![preview_colors.border_variant]);
             }
 
+            for quad in quads.iter().filter(|quad| !quad.border_color.is_transparent()) {
+                eprintln!(
+                    "DIAGNOSE scale {scale_factor} widths {:?} bounds {:?} color {:?}",
+                    quad.border_widths, quad.bounds, quad.border_color
+                );
+            }
+
             // Alert blockquotes use the preview theme's status colors. Feather's GPUI draws the
             // borders of a block as one quad, so the bar of an alert is its border on the left.
             let alert_border_colors = quads
