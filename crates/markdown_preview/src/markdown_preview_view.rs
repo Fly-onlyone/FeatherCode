@@ -965,6 +965,8 @@ impl MarkdownPreviewView {
                 let Some(pane) = workspace.pane_for_item_id(preview_id) else {
                     return;
                 };
+                // Feather: the source is the code, whatever its tab showed last.
+                feather_file_views::show_code(&editor, window, cx);
                 if !workspace.activate_item(&editor, true, true, window, cx) {
                     let editor_entity_id = editor.entity_id();
                     // Re-adding the source emits `ItemAdded`; suppress its automatic preview for the editor's lifetime.
@@ -3386,17 +3388,30 @@ mod tests {
         click_tab_menu_target(cx, "TAB-1", MouseButton::Right, 1);
         click_tab_menu_target(cx, "MENU_ITEM-Open Markdown Preview", MouseButton::Left, 1);
         cx.run_until_parked();
-        let preview = cx.update(|_, cx| {
+        cx.update(|_, cx| {
             assert_eq!(workspace.read(cx).active_pane(), &pane);
-            let preview = pane
-                .read(cx)
-                .active_item()
-                .unwrap()
-                .downcast::<MarkdownPreviewView>()
-                .unwrap();
-            assert_eq!(preview.read(cx).source_editor().unwrap(), editor);
-            preview
+            assert_eq!(
+                pane.read(cx).active_item().unwrap().item_id(),
+                editor.entity_id()
+            );
+            assert_eq!(editor.read(cx).file_view_mode(), FileViewMode::Preview);
         });
+        // A preview in a tab of its own, as the follow command and the release notes open it.
+        let preview = cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                let preview = MarkdownPreviewView::create_markdown_view(
+                    workspace,
+                    editor.clone(),
+                    window,
+                    cx,
+                );
+                pane.update(cx, |pane, cx| {
+                    pane.add_item(Box::new(preview.clone()), true, true, None, window, cx);
+                });
+                preview
+            })
+        });
+        cx.run_until_parked();
         cx.update(|window, cx| {
             pane.update(cx, |pane, cx| {
                 pane.remove_item(editor.entity_id(), false, false, window, cx);
@@ -3413,6 +3428,7 @@ mod tests {
         assert_editor_is_active_and_focused(cx, &multi_workspace, &editor);
         assert_no_markdown_preview_items(cx, &multi_workspace);
         cx.update(|_, cx| {
+            assert_eq!(editor.read(cx).file_view_mode(), FileViewMode::Editor);
             assert_eq!(
                 workspace.read(cx).pane_for_item_id(editor.entity_id()),
                 Some(pane)
@@ -4485,9 +4501,14 @@ mod tests {
                         window,
                         cx,
                     );
-                    active_preview.focus_handle(cx).focus(window, cx);
                     (active_pane, other_pane)
                 })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        multi_workspace
+            .update(cx, |_, window, cx| {
+                active_preview.focus_handle(cx).focus(window, cx);
             })
             .unwrap();
         cx.run_until_parked();

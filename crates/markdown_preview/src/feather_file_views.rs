@@ -240,6 +240,8 @@ impl MarkdownPreviewView {
         } else {
             mode
         };
+        // The menu of a tab also asks this for a file behind others, which then comes to the front.
+        workspace.activate_item(&editor, true, true, window, cx);
         set_view_mode(workspace, &editor, mode, window, cx);
     }
 
