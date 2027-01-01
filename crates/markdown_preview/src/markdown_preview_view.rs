@@ -4135,7 +4135,8 @@ mod tests {
                 assert_eq!(visible_bg, Some(expected), "bounds={bounds:?}");
             }
 
-            // Identify each outer table border quad by its exact bounds.
+            // Identify each outer table border quad by its exact bounds. Feather draws the
+            // hairline of tables and code blocks in the quieter border color.
             for table_bounds in [md_table_bounds, html_table_bounds, metadata_table_bounds] {
                 let scaled_table = table_bounds.scale(scale_factor);
                 let mut border_colors = quads
@@ -4146,7 +4147,7 @@ mod tests {
                     .map(|quad| quad.border_color)
                     .collect::<Vec<_>>();
                 border_colors.dedup();
-                assert_eq!(border_colors, vec![preview_colors.border]);
+                assert_eq!(border_colors, vec![preview_colors.border_variant]);
             }
 
             // Alert blockquotes use the preview theme's status colors. Feather's GPUI draws the
