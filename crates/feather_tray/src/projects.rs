@@ -305,6 +305,28 @@ mod tests {
     }
 
     #[test]
+    fn a_project_that_the_user_opened_in_an_older_version_is_listed() -> Result<()> {
+        let database = TestDatabase::new()?;
+        database.connection.exec(ORIGINS)?()?;
+        let project = database.create_worktree(".claude/worktrees/first by session")?;
+        database.insert(&[&project], 1)?;
+        database.mark(
+            &project,
+            "INSERT INTO feather_project_origins VALUES (?, 0)",
+        )?;
+        assert!(load(&database.path(), &[])?.is_empty());
+
+        // Version 1.0.1 knows nothing of the table.
+        database.mark(
+            &project,
+            "UPDATE workspaces SET session_id = 'older' WHERE workspace_id = ?",
+        )?;
+
+        assert_eq!(folders(&load(&database.path(), &[])?), [vec![project]]);
+        Ok(())
+    }
+
+    #[test]
     fn worktrees_of_sessions_from_before_the_origins_are_left_out() -> Result<()> {
         let database = TestDatabase::new()?;
         let of_claude = database.create_worktree(".claude/worktrees/of claude")?;

@@ -20,23 +20,27 @@ pub enum ProjectOrigin {
 
 /// Only reads, so that the tray program can ask a database that an older version left behind.
 pub fn project_origin(connection: &Connection, workspace_id: i64) -> Result<ProjectOrigin> {
-    if has_table(connection, "feather_project_origins")? {
-        let opened_by_user = connection.select_row_bound::<i64, bool>(
+    let opened_by_user = if has_table(connection, "feather_project_origins")? {
+        connection.select_row_bound::<i64, bool>(
             "SELECT opened_by_user FROM feather_project_origins WHERE workspace_id = ?",
-        )?(workspace_id)?;
-        match opened_by_user {
-            Some(true) => return Ok(ProjectOrigin::User),
-            Some(false) => return Ok(ProjectOrigin::AgentSession),
-            None => {}
-        }
+        )?(workspace_id)?
+    } else {
+        None
+    };
+    // A project behind the window belongs to no session of the app. One that has one was opened by
+    // the user, also when Feather 1.0.1 opened it, which does not write to the table.
+    let belongs_to_session = connection.select_row_bound::<i64, i64>(
+        "SELECT 1 FROM workspaces WHERE workspace_id = ? AND session_id IS NOT NULL",
+    )?(workspace_id)?
+    .is_some();
+    if opened_by_user == Some(true) || belongs_to_session {
+        return Ok(ProjectOrigin::User);
     }
-    // A project behind the window belongs to no session of the app, and opens its files in the
-    // project on the screen.
+    if opened_by_user == Some(false) {
+        return Ok(ProjectOrigin::AgentSession);
+    }
+    // It opens its files in the project on the screen.
     for (table, query) in [
-        (
-            "workspaces",
-            "SELECT 1 FROM workspaces WHERE workspace_id = ? AND session_id IS NOT NULL",
-        ),
         (
             "items",
             "SELECT 1 FROM items WHERE workspace_id = ? LIMIT 1",
