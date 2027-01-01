@@ -1135,6 +1135,10 @@ impl AgentPanel {
         ) {
             self.agent_finished(terminal_id, window, cx);
         }
+        if report.state == ReportedState::Paused {
+            // It goes on, so the mark of an earlier turn would call it done.
+            set_unread(SessionConversation::Terminal(terminal_id), false, cx);
+        }
         let message = match report.state {
             ReportedState::Waiting if previous != state => Some("Waiting for your answer"),
             ReportedState::Answered => Some("Answered, background agents still work"),
@@ -1345,10 +1349,12 @@ async fn session_file(
     if claude_sessions::session_id_of(Path::new(&name)).as_deref() != Some(conversation) {
         return None;
     }
-    let mut entries = fs
-        .read_dir(&claude_folder.join("projects"))
-        .await
-        .log_err()?;
+    let projects = claude_folder.join("projects");
+    // Claude Code makes it with its first session.
+    if !fs.is_dir(&projects).await {
+        return None;
+    }
+    let mut entries = fs.read_dir(&projects).await.log_err()?;
     let mut folders = Vec::new();
     while let Some(folder) = entries.next().await {
         folders.extend(folder.log_err());

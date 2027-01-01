@@ -1516,11 +1516,15 @@ fn title_of_terminal(title: SharedString, agent: Option<&TerminalAgent>) -> Shar
 
 /// For a turn that ended while the user did not see its session.
 pub(crate) fn mark_unread(session: SessionConversation, cx: &mut App) {
+    set_unread(session, true, cx);
+}
+
+pub(crate) fn set_unread(session: SessionConversation, unread: bool, cx: &mut App) {
     if session_tabs_enabled(cx)
         && let Some(store) = SessionStore::try_global(cx)
     {
         store.update(cx, |store, cx| {
-            store.update_extras(session, |extras| extras.unread = true, cx);
+            store.update_extras(session, |extras| extras.unread = unread, cx);
         });
     }
 }

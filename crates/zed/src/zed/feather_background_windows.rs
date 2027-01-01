@@ -1651,6 +1651,12 @@ fn show_closing_toast(closes_app: bool, works_and_is_kept: bool, cx: &mut App) {
     let (title, body) = if paused == agents.len() && kept == 0 {
         let title = paused_agents(paused);
         (title, closing_toast(paused, closes_app, false).1)
+    } else if paused > 0 && paused + waiting == agents.len() && kept == 0 {
+        let title = paused_or_waiting_agents(agents.len());
+        (
+            title,
+            "Feather stays for scheduled jobs until you stop them.",
+        )
     } else if kept > 0 {
         closing_toast_with_kept(agents.len(), kept)
     } else if waiting > 0 || unknown > 0 {
@@ -1712,6 +1718,11 @@ fn paused_agents(count: usize) -> String {
         1 => "1 agent is paused until its usage limit resets.".to_string(),
         _ => format!("{count} agents are paused until their usage limits reset."),
     }
+}
+
+/// For more than one, and some of each.
+fn paused_or_waiting_agents(count: usize) -> String {
+    format!("{count} agents are paused at their usage limit or have scheduled jobs.")
 }
 
 /// Whether the agent waits for a job that it has named.
@@ -2207,6 +2218,7 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
         1 if waiting == 1 => "1 agent waits for its next scheduled run.".to_string(),
         _ if waiting == count => format!("{count} agents wait for their next scheduled runs."),
         _ if paused == count => paused_agents(paused),
+        _ if paused > 0 && paused + waiting == count => paused_or_waiting_agents(count),
         1 => "1 agent is still working.".to_string(),
         _ => format!("{count} agents are still working."),
     };

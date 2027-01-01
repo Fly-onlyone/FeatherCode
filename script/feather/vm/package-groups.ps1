@@ -9890,7 +9890,7 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
 # administrator may ask.
 function Test-KeptAwake {
     param([Parameter(Mandatory)][string]$When)
-    $said = (Invoke-InGuest -ScriptBlock { powercfg /requests | Out-String }) -join "`n"
+    $said = (Invoke-InGuest -Reuse -TimeoutSec 30 -ScriptBlock { powercfg /requests | Out-String }).Output -join "`n"
     if ($said -notmatch 'SYSTEM:') { throw "powercfg did not answer: $said" }
     Add-Content (Join-Path $logs "power-requests.txt") "=== $When, $(Get-GuestTime)`n$said"
     $said -match 'feathercode\.exe[^\[]*Agents work'
@@ -9963,6 +9963,7 @@ function Invoke-LimitGroup {
         Show-SessionList
         $row = Invoke-NamedControl $pausedRow -NoClick -TimeoutSec 8
         $names = @($script:seenNames | Where-Object { $_ -like $pausedRow })
+        $done = @($names | Where-Object { $_ -like "*done, not read*" })
         Add-Picture "limit-list"
         Hold-For 75 -Reason "T58.2: past the minute after the turn"
         $open = Test-KeptAwake "paused, window open"
@@ -9983,6 +9984,7 @@ function Invoke-LimitGroup {
         $script:openProject = ""
         Set-Checks @(
             (New-Check "the row names the reset at $resets" ($row -and "$names" -match [regex]::Escape($resets)) "$names"),
+            (New-Check "the row does not call it done" ($names -and -not $done) "$names"),
             (New-Check "awake with the window open" $open "not listed"),
             (New-Check "no window after Alt+F4, and no question" $closed "a window stayed"),
             (New-Check "Feather and the agent still run after 100 s" ($runs.Feather -and $runs.Claude) "Feather $($runs.Feather), claude $($runs.Claude)"),
@@ -9998,6 +10000,7 @@ function Invoke-LimitGroup {
         $script:stepProject = ""
         $session = Start-ToolSession $own "s58 cancel"
         Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Show-SessionList
         Select-SessionRow "s58 cancel*"
         [void](Send-LimitLine $session.Agent "limit 40" " limit resets=")
         $paused = Invoke-NamedControl $pausedRow -NoClick -TimeoutSec 8

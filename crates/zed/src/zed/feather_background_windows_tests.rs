@@ -1220,6 +1220,24 @@ async fn test_an_exit_says_that_an_agent_is_paused(cx: &mut TestAppContext) {
     assert!(project.is_hidden(cx));
 }
 
+#[gpui::test]
+async fn test_paused_and_waiting_agents_are_not_said_to_work(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let paused = project.open_agent_terminal(Some(ReportedState::Working), cx);
+    project.pause(paused, TimeDelta::hours(2), cx);
+    let waiting = project.open_agent_terminal(Some(ReportedState::Working), cx);
+    project.report_jobs(waiting, vec![hourly_job()], cx);
+    let expected = "2 agents are paused at their usage limit or have scheduled jobs.";
+
+    exit(project.window, cx);
+    assert_eq!(cx.pending_prompt().unwrap().0, expected);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    project.close(cx);
+    assert!(toast(expected, cx).is_some());
+}
+
 /// As `wait`, and the computer stays awake all the time.
 fn wait_awake(time: Duration, cx: &mut TestAppContext) {
     let mut waited = Duration::ZERO;
