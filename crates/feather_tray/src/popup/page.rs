@@ -1,4 +1,4 @@
-use feather_background::{BackgroundAgentState, BackgroundRequest, UNKNOWN_JOBS};
+use feather_background::{BackgroundAgentState, BackgroundRequest, UNKNOWN_JOBS, is_limit_pause};
 use feather_update::AvailableRelease;
 use gpui::{
     Action, Anchor, Entity, FocusHandle, FontWeight, Hsla, Role, Stateful, WeakEntity, img, point,
@@ -1143,12 +1143,13 @@ pub(super) fn state_in_words(state: &BackgroundAgentState) -> String {
             if !commands.is_empty() {
                 parts.push(format!("Still running: {}", commands.join(", ")));
             }
-            let named = jobs
+            let (pauses, named) = jobs
                 .iter()
                 .filter(|job| !kept.contains(job))
                 .map(String::as_str)
                 .filter(|job| *job != UNKNOWN_JOBS)
-                .collect::<Vec<_>>();
+                .partition::<Vec<_>, _>(|job| is_limit_pause(job));
+            parts.extend(pauses.into_iter().map(str::to_string));
             if !named.is_empty() {
                 parts.push(format!(
                     "Waits for its next scheduled run: {}",

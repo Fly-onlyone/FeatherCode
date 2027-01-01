@@ -8,6 +8,7 @@ use super::{
 use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
 use project::FakeFs;
 use serde_json::json;
+use std::{cell::Cell, rc::Rc};
 use util::path;
 
 fn program(name: &str) -> String {
@@ -235,6 +236,7 @@ async fn test_the_jobs_of_an_agent_are_known_until_it_ends_and_come_back_with_it
         prompt: "Check the build".into(),
         runs_at: None,
         planned_at: None,
+        after_limit: false,
     };
     let past = ScheduledJob {
         recurring: false,
@@ -434,6 +436,7 @@ async fn test_what_ends_the_keep_of_an_agent(cx: &mut TestAppContext) {
                 total_cost_usd: None,
                 jobs: Some(Vec::new()),
                 conversation_began,
+                limit_resets_at: None,
             };
             panel.apply_report(terminal_id, report, window, cx);
         });
@@ -466,6 +469,7 @@ async fn test_what_ends_the_keep_of_an_agent(cx: &mut TestAppContext) {
             total_cost_usd: None,
             jobs: Some(Vec::new()),
             conversation_began: session.conversation_began,
+            limit_resets_at: None,
         };
         panel.apply_report(terminal_id, report, window, cx);
     });
@@ -800,6 +804,7 @@ async fn continue_with_file(
                 total_cost_usd: None,
                 jobs: None,
                 conversation_began: None,
+                limit_resets_at: None,
             };
             panel.apply_report(terminal_id, report, window, cx);
         });
@@ -881,6 +886,7 @@ async fn test_a_continued_session_has_the_job_that_its_file_names(cx: &mut TestA
             total_cost_usd: None,
             jobs: None,
             conversation_began: None,
+            limit_resets_at: None,
         };
         let other = "0b7f1c5e-3a52-4d0e-9d0a-2f6f1f8f6a11";
         panel.apply_report(terminal_id, report(other, 2), window, cx);
@@ -889,6 +895,184 @@ async fn test_a_continued_session_has_the_job_that_its_file_names(cx: &mut TestA
     cx.run_until_parked();
     // It has no file, so its jobs stay unknown.
     assert_eq!(known_jobs(&panel, cx), (true, Vec::new()));
+}
+
+fn pause(
+    panel: &Entity<AgentPanel>,
+    terminal_id: TerminalId,
+    hours: i64,
+    cx: &mut VisualTestContext,
+) {
+    panel.update_in(cx, |panel, window, cx| {
+        let resets_at = now() + chrono::TimeDelta::hours(hours);
+        panel.report_test_pause(terminal_id, resets_at, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn is_paused(
+    panel: &Entity<AgentPanel>,
+    terminal_id: TerminalId,
+    cx: &mut VisualTestContext,
+) -> bool {
+    panel.read_with(cx, |panel, _| panel.pause_of_agent(terminal_id).is_some())
+}
+
+#[gpui::test]
+async fn test_an_agent_is_paused_until_it_says_something_else(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    for state in [
+        ReportedState::Working,
+        ReportedState::Waiting,
+        ReportedState::Failed,
+        ReportedState::Ready,
+        ReportedState::Ended,
+    ] {
+        report(&panel, terminal_id, ReportedState::Working, cx);
+        pause(&panel, terminal_id, 2, cx);
+        assert!(is_paused(&panel, terminal_id, cx));
+        assert_eq!(
+            prompts(&panel, cx),
+            ["Goes on when the usage limit resets"],
+            "before {state:?}"
+        );
+        report(&panel, terminal_id, state, cx);
+        assert!(!is_paused(&panel, terminal_id, cx), "{state:?}");
+        assert!(prompts(&panel, cx).is_empty(), "{state:?}");
+    }
+}
+
+#[gpui::test]
+async fn test_a_pause_passes_without_a_sign_of_the_agent(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    pause(&panel, terminal_id, 2, cx);
+    let changes = Rc::new(Cell::new(0));
+    cx.update(|_, cx| {
+        let changes = changes.clone();
+        cx.subscribe(&panel, move |_, event: &AgentPanelEvent, _| {
+            if matches!(event, AgentPanelEvent::EntryChanged) {
+                changes.set(changes.get() + 1);
+            }
+        })
+        .detach();
+    });
+    cx.executor().advance_clock(PAUSE_CHECK_INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(changes.get(), 0);
+    // The clock of the computer goes on, which a test cannot turn.
+    panel.update(cx, |panel, _| {
+        let session = panel.terminal_agents.sessions.get_mut(&terminal_id);
+        let limit = session.unwrap().limit.as_mut().unwrap();
+        limit.resets_at = now() - chrono::TimeDelta::minutes(16);
+    });
+    cx.executor().advance_clock(PAUSE_CHECK_INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(changes.get(), 1);
+    assert!(!is_paused(&panel, terminal_id, cx));
+    cx.executor().advance_clock(PAUSE_CHECK_INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(changes.get(), 1);
+}
+
+#[gpui::test]
+async fn test_a_pause_ends_when_the_user_cancels_the_wait(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    let terminal = terminal(&panel, terminal_id, cx);
+    let write = |output: &str, cx: &mut VisualTestContext| {
+        terminal.update(cx, |terminal, cx| {
+            terminal.write_output(output.as_bytes(), cx);
+        });
+        panel.update_in(cx, |panel, window, cx| {
+            panel.agent_checked(terminal_id, true, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let waits = "Continuing automatically at 3:45pm\r\n";
+    // The wait for an earlier limit was cancelled in the same terminal.
+    write("Automatic continue cancelled\r\n", cx);
+    pause(&panel, terminal_id, 2, cx);
+    write("The list is closed\r\n", cx);
+    assert!(is_paused(&panel, terminal_id, cx));
+
+    write(waits, cx);
+    assert!(is_paused(&panel, terminal_id, cx));
+    write(
+        &format!(
+            "Automatic continue cancelled\r\n{}",
+            "hint\r\n".repeat(BOTTOM_LINES)
+        ),
+        cx,
+    );
+    assert!(!is_paused(&panel, terminal_id, cx));
+    // The user chooses in `/rate-limit-options` to wait all the same.
+    write(waits, cx);
+    assert!(is_paused(&panel, terminal_id, cx));
+}
+
+#[gpui::test]
+async fn test_a_turn_that_the_limit_cut_can_have_planned_a_job(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let (terminal_id, conversation) = continue_with_file(&panel, &[], cx).await;
+    assert_eq!(known_jobs(&panel, cx), (false, Vec::new()));
+    let prompt = "The usage limit was reset. Go on.";
+    let planned = json!({
+        "type": "assistant",
+        "timestamp": Utc::now().to_rfc3339(),
+        "message": { "content": [{
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "CronCreate",
+            "input": { "cron": "23 * * * *", "prompt": prompt, "recurring": false },
+        }] },
+    });
+    let answered = json!({
+        "type": "user",
+        "message": { "content": [{ "type": "tool_result", "tool_use_id": "toolu_1" }] },
+        "toolUseResult": { "id": "1a2b3c4d" },
+    });
+    let fs = panel.read_with(cx, |panel, _| panel.fs.clone());
+    let file =
+        Path::new(path!("/claude/projects/-elsewhere")).join(format!("{conversation}.jsonl"));
+    let content = format!("{planned}\n{answered}\n");
+    fs.atomic_write(file, content).await.unwrap();
+
+    let mut time = 10;
+    let mut say = |state, limit_resets_at, cx: &mut VisualTestContext| {
+        time += 1;
+        panel.update_in(cx, |panel, window, cx| {
+            let report = AgentReport {
+                state,
+                conversation: Some(conversation.clone()),
+                time,
+                total_cost_usd: None,
+                jobs: None,
+                conversation_began: None,
+                limit_resets_at,
+            };
+            panel.apply_report(terminal_id, report, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let resets_at = now() + chrono::TimeDelta::minutes(30);
+    say(ReportedState::Paused, Some(resets_at), cx);
+    assert_eq!(
+        prompts(&panel, cx),
+        ["Goes on when the usage limit resets", prompt]
+    );
+    // Claude Code does not wait itself, and goes on with its job all the same.
+    say(ReportedState::Ready, None, cx);
+    assert_eq!(prompts(&panel, cx), [prompt]);
+    assert!(is_paused(&panel, terminal_id, cx));
 }
 
 #[gpui::test]
@@ -902,6 +1086,7 @@ async fn test_a_remembered_job_ends_with_its_age(cx: &mut TestAppContext) {
         prompt: format!("Planned {days} days ago"),
         runs_at: None,
         planned_at: Some(now() - chrono::TimeDelta::days(days)),
+        after_limit: false,
     };
     cx.update(|_, cx| remember_jobs("conversation-1", &[job(40), job(20)], cx));
     cx.run_until_parked();

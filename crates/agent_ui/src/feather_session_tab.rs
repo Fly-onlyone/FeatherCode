@@ -6,10 +6,12 @@ mod background_projects;
 
 use super::*;
 use crate::{
-    ThreadWork,
+    ScheduledJob, ThreadWork,
     feather_outside_sessions::is_claude,
     feather_session_store::{CostSource, SESSION_TABS_TABLE, SessionStore, StoredCost},
+    time_of_jobs,
 };
+use ::feather_schedules::pause_among;
 use acp_thread::SessionCost;
 use background_projects::{unload_when_unused, window_of_project};
 use feather_terminal_agents::TerminalAgent;
@@ -92,6 +94,8 @@ struct SessionLook {
     icon: IconName,
     icon_from_external_svg: Option<SharedString>,
     work: ThreadWork,
+    /// What an idle agent waits for that its usage limit has stopped.
+    pause: Option<ScheduledJob>,
     is_unread: bool,
 }
 
@@ -418,6 +422,7 @@ impl AgentSessionTab {
         self.panel = WeakEntity::new_invalid();
         self._panel_subscriptions.clear();
         self.look.work = ThreadWork::Idle;
+        self.look.pause = None;
         cx.emit(ItemEvent::UpdateTab);
         cx.notify();
     }
@@ -868,6 +873,9 @@ impl Item for AgentSessionTab {
         let icon = match self.look.work {
             ThreadWork::Working => Icon::new(IconName::Ellipsis).color(Color::Accent),
             ThreadWork::WaitingForAnswer => Icon::new(IconName::Warning).color(Color::Warning),
+            ThreadWork::Idle if self.look.pause.is_some() => {
+                Icon::new(IconName::Clock).color(Color::Muted)
+            }
             ThreadWork::Idle => {
                 let icon = match &self.look.icon_from_external_svg {
                     Some(svg) => Icon::from_external_svg(svg.clone()),
@@ -884,11 +892,12 @@ impl Item for AgentSessionTab {
     }
 
     fn tab_tooltip_text(&self, _: &App) -> Option<SharedString> {
-        let state = match self.look.work {
-            ThreadWork::Working => " · Working",
-            ThreadWork::WaitingForAnswer => " · Waiting for your answer",
-            ThreadWork::Idle if self.look.is_unread => " · Finished",
-            ThreadWork::Idle => "",
+        let state = match (self.look.work, &self.look.pause) {
+            (ThreadWork::Working, _) => " · Working".to_string(),
+            (ThreadWork::WaitingForAnswer, _) => " · Waiting for your answer".to_string(),
+            (ThreadWork::Idle, Some(pause)) => format!(" · {}", pause.label(time_of_jobs())),
+            (ThreadWork::Idle, None) if self.look.is_unread => " · Finished".to_string(),
+            (ThreadWork::Idle, None) => String::new(),
         };
         Some(format!("{} · {}{state}", self.look.title, self.project_name()).into())
     }
@@ -1485,6 +1494,7 @@ fn look_of_saved_session(session: SessionConversation, cx: &App) -> SessionLook 
         icon,
         icon_from_external_svg: None,
         work: ThreadWork::Idle,
+        pause: None,
         is_unread: is_unread(session, cx),
     }
 }
@@ -1506,11 +1516,15 @@ fn title_of_terminal(title: SharedString, agent: Option<&TerminalAgent>) -> Shar
 
 /// For a turn that ended while the user did not see its session.
 pub(crate) fn mark_unread(session: SessionConversation, cx: &mut App) {
+    set_unread(session, true, cx);
+}
+
+pub(crate) fn set_unread(session: SessionConversation, unread: bool, cx: &mut App) {
     if session_tabs_enabled(cx)
         && let Some(store) = SessionStore::try_global(cx)
     {
         store.update(cx, |store, cx| {
-            store.update_extras(session, |extras| extras.unread = true, cx);
+            store.update_extras(session, |extras| extras.unread = unread, cx);
         });
     }
 }
@@ -1658,6 +1672,9 @@ impl AgentPanel {
                     icon: thread_icon(agent),
                     icon_from_external_svg,
                     work: view.work(cx),
+                    pause: view
+                        .root_thread(cx)
+                        .and_then(|thread| pause_among(&thread.read(cx).scheduled_jobs()).cloned()),
                     is_unread,
                 })
             }
@@ -1673,6 +1690,7 @@ impl AgentPanel {
                     work: self
                         .agent_state(terminal_id)
                         .map_or(ThreadWork::Idle, TerminalAgentState::work),
+                    pause: self.pause_of_agent(terminal_id),
                     is_unread,
                 })
             }

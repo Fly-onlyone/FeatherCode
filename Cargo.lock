@@ -24979,6 +24979,7 @@ dependencies = [
  "feather_problems",
  "feather_run",
  "feather_run_window",
+ "feather_schedules",
  "feather_search",
  "feather_sessions",
  "feather_shell",

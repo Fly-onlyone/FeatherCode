@@ -7,6 +7,8 @@ pub(crate) mod feather_background_windows;
 // Feather: tasks in `.idea/feather.xml`.
 mod feather_component;
 pub(crate) mod feather_efficiency_signals;
+// Feather: no sleep while agents work.
+mod feather_keep_awake;
 // Feather: tabs that are dragged out of their window.
 #[cfg(target_os = "windows")]
 pub(crate) mod feather_side_windows;

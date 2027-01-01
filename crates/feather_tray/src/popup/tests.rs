@@ -955,6 +955,18 @@ fn an_idle_session_with_unknown_jobs_is_not_said_to_wait_for_a_run() {
         in_words(&[], &["Check the build, every hour at :23"]),
         "Waits for its next scheduled run: Check the build, every hour at :23"
     );
+    let pause = "Goes on when the usage limit resets, today at 23:45";
+    assert_eq!(in_words(&[], &[pause]), pause);
+    assert_eq!(
+        in_words(
+            &["npm run dev"],
+            &["Check the build, every hour at :23", pause]
+        ),
+        format!(
+            "Still running: npm run dev. {pause}. Waits for its next scheduled run: Check the \
+             build, every hour at :23"
+        )
+    );
 }
 
 #[test]

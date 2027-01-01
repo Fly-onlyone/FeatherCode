@@ -9884,6 +9884,222 @@ Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
     Set-GuestSettings
 }
 
+# ---------------------------------------------------------------- T58, the pause at the usage limit, and no sleep
+
+# Whether Windows lists Feather among the programs that keep the computer awake. Only an
+# administrator may ask.
+function Test-KeptAwake {
+    param([Parameter(Mandatory)][string]$When)
+    $said = (Invoke-InGuest -Reuse -TimeoutSec 30 -ScriptBlock { powercfg /requests | Out-String }).Output -join "`n"
+    if ($said -notmatch 'SYSTEM:') { throw "powercfg did not answer: $said" }
+    Add-Content (Join-Path $logs "power-requests.txt") "=== $When, $(Get-GuestTime)`n$said"
+    $said -match 'feathercode\.exe[^\[]*Agents work'
+}
+
+function Wait-Awake {
+    param([Parameter(Mandatory)][string]$When, [bool]$Expected, [int]$Within = 20)
+    [bool](Wait-Step $When $Within { (Test-KeptAwake $When) -eq $Expected })
+}
+
+# A line for the session, and what the made-up claude logs once Feather has been told.
+function Send-LimitLine {
+    param([int]$Agent, [string]$Line, [string]$Until = " hook Stop ")
+    Skip-ClaudeLines
+    Send-ClaudeMessage $Agent $Line
+    Wait-ClaudeLine " pid=$Agent$Until" 40 "the made-up claude after '$Line'"
+}
+
+function Invoke-LimitGroup {
+    $keymap = "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
+    $keys = '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus","ctrl-alt-shift-k":["zed::OpenSettingsAt",{"path":"agent.prevent_idle_sleep"}]}}]'
+    $pausedRow = "s58 *, goes on when the usage limit resets, *"
+    $script:toolEvidence = [System.Collections.Generic.List[string]]::new()
+    $script:toolCalls = "t58-calls.log"
+    Start-PackageGroup -Minutes 45
+
+    Invoke-Step -Id "T58.0" -Title "The made-up claude, the tray, and a computer that may sleep" -Expect "Feather runs without a request to Windows" -LimitSec 240 -Setup {
+        Stop-App
+        $script:openProject = ""
+        Install-MadeUpClaude
+        Set-GuestFile $keymap $keys
+        Set-GuestSettings
+        Restart-GuestTray
+        $script:t58 = Start-ToolProject "limit"
+        $script:stepProject = $script:t58
+        Set-Check (Wait-Awake "no agent" $false 80) "a request without an agent"
+    }
+
+    Invoke-Step -Id "T58.1" -Title "A turn keeps the computer awake, and no gap follows it" -Expect "listed in the turn and 30 s after it, not 90 s after it" -LimitSec 300 {
+        $session = Start-ToolSession $script:t58 "s58 turn"
+        [void](Wait-Awake "before the turn" $false 90)
+        Skip-ClaudeLines
+        Send-ClaudeMessage $session.Agent "work 25"
+        $during = Wait-Awake "in the turn" $true 15
+        [void](Wait-ClaudeLine " pid=$($session.Agent) hook Stop " 60 "the end of the turn")
+        Hold-For 30 -Reason "T58.1: the minute after the work"
+        $lingers = Test-KeptAwake "30 s after the turn"
+        $after = Wait-Awake "after the turn" $false 70
+        [void](Send-LimitLine $session.Agent "plan")
+        Hold-For 75 -Reason "T58.1: past the minute after the turn that planned a job"
+        $job = Test-KeptAwake "a scheduled job waits"
+        Send-ClaudeMessage $session.Agent "ask"
+        Hold-For 75 -Reason "T58.1: past the minute after the question began"
+        $question = Test-KeptAwake "the agent waits for an answer"
+        Send-ClaudeMessage $session.Agent "yes"
+        Set-Checks @(
+            (New-Check "listed in the turn" $during "not listed"),
+            (New-Check "listed 30 s after it" $lingers "not listed"),
+            (New-Check "not listed soon after" $after "still listed"),
+            (New-Check "not for a scheduled job" (-not $job) "listed"),
+            (New-Check "not for a question" (-not $question) "listed")) -Look "logs\power-requests.txt"
+    }
+
+    Invoke-Step -Id "T58.2" -Title "A limit pauses the session, with the window open and closed" -Expect "the list, the tab and the tray say when it goes on; the computer stays awake; it works on without the window and ends" -LimitSec 500 {
+        $own = Start-ToolProject "limit closed"
+        $script:stepProject = ""
+        $session = Start-ToolSession $own "s58 closed"
+        $resets = [regex]::Match((Send-LimitLine $session.Agent "limit 40" " limit resets="), 'resets=(\d\d:\d\d)').Groups[1].Value
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Show-SessionList
+        $row = Invoke-NamedControl $pausedRow -NoClick -TimeoutSec 8
+        $names = @($script:seenNames | Where-Object { $_ -like $pausedRow })
+        $done = @($names | Where-Object { $_ -like "*done, not read*" })
+        Add-Picture "limit-list"
+        Hold-For 75 -Reason "T58.2: past the minute after the turn"
+        $open = Test-KeptAwake "paused, window open"
+        $closed = Close-AgentWindow
+        Add-ToastPicture "limit-toast"
+        Hold-For 100 -Reason "T58.2: past the quiet minute after which a done session ends"
+        $runs = Test-SessionRuns $session.Agent
+        $hidden = Test-KeptAwake "paused, window closed"
+        $tray = Get-TrayWindowNames "limit-tray" "Stop s58 closed*"
+        Close-TrayWindow
+        $processes = @(Get-AppProcesses)
+        Skip-ClaudeLines
+        Send-ClaudeMessage $session.Agent "resume"
+        [void](Wait-ClaudeLine " pid=$($session.Agent) hook Notification " 20 "the notification that it goes on")
+        $works = Test-KeptAwake "it goes on"
+        $gone = Wait-ProcessesGone $processes 150
+        $after = Wait-Awake "Feather has ended" $false 10
+        $script:openProject = ""
+        Set-Checks @(
+            (New-Check "the row names the reset at $resets" ($row -and "$names" -match [regex]::Escape($resets)) "$names"),
+            (New-Check "the row does not call it done" ($names -and -not $done) "$names"),
+            (New-Check "awake with the window open" $open "not listed"),
+            (New-Check "no window after Alt+F4, and no question" $closed "a window stayed"),
+            (New-Check "Feather and the agent still run after 100 s" ($runs.Feather -and $runs.Claude) "Feather $($runs.Feather), claude $($runs.Claude)"),
+            (New-Check "awake with the window closed" $hidden "not listed"),
+            (New-Check "the tray says when it goes on" (@($tray | Where-Object { $_ -like "*Goes on when the usage limit resets, *$resets*" }).Count -ge 1) ($tray -join " | ")),
+            (New-Check "awake when it goes on" $works "not listed"),
+            (New-Check "it ends after its work, as any other" ($gone.Left.Count -eq 0) ($gone.Left -join " ; ")),
+            (New-Check "no request is left" $after "listed")) -Look "a clock with the time in the row; 'Paused until the usage limit resets'; the tray's window" -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T58.3" -Title "Escape cancels the wait, and the user's own timer is a pause too" -Expect "the row is idle after Escape; with the timer, the time is back and the computer stays awake" -LimitSec 400 {
+        $own = Start-ToolProject "limit cancel"
+        $script:stepProject = ""
+        $session = Start-ToolSession $own "s58 cancel"
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Show-SessionList
+        Select-SessionRow "s58 cancel*"
+        [void](Send-LimitLine $session.Agent "limit 40" " limit resets=")
+        $paused = Invoke-NamedControl $pausedRow -NoClick -TimeoutSec 8
+        Skip-ClaudeLines
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Send-Keys "esc"
+        [void](Wait-ClaudeLine ' the wait is cancelled' 10 "Escape at the made-up claude")
+        $ended = Wait-Step "the row is idle" 30 { -not (Invoke-NamedControl $pausedRow -NoClick -TimeoutSec 1) }
+        $sleeps = Wait-Awake "cancelled" $false 90
+        $own = [regex]::Match((Send-LimitLine $session.Agent "own 40" " own timer="), 'timer=(\d\d:\d\d)').Groups[1].Value
+        Hold-For 75 -Reason "T58.3: past the minute after the turn"
+        $timer = Test-KeptAwake "the agent's own timer, at $own"
+        Add-Picture "limit-own-timer"
+        Set-Checks @(
+            (New-Check "paused before" $paused "no such row"),
+            (New-Check "not paused after Escape" $ended "still paused"),
+            (New-Check "the computer may sleep then" $sleeps "still listed"),
+            (New-Check "awake for its own timer" $timer "not listed")) -Look "the time $own beside the clock in the row"
+    }
+
+    Invoke-Step -Id "T58.4" -Title "The setting lets the computer sleep" -Expect "with 'prevent_idle_sleep' off, a turn makes no request" -LimitSec 200 {
+        $session = Start-ToolSession $script:t58 "s58 setting"
+        Set-GuestSettings @{ agent = @{ prevent_idle_sleep = $false } }
+        Send-ClaudeMessage $session.Agent "work 30"
+        Hold-For 10 -Reason "T58.4: the turn runs"
+        $off = Test-KeptAwake "a turn, and the setting is off"
+        Set-GuestSettings
+        $on = Wait-Awake "the setting is on again" $true 15
+        Set-Checks @(
+            (New-Check "not listed while it is off" (-not $off) "listed"),
+            (New-Check "listed again in the same turn" $on "not listed"))
+    }
+
+    Invoke-Step -Id "T58.5" -Title "Pictures for the finish check, dark and light" -Expect "the list with its tooltip, a narrow list, the tab, the setting, the question of Exit and the tray" -LimitSec 900 {
+        $script:hand = @{ X = 600; Y = 400 }
+        $own = Start-ToolProject "limit look"
+        $script:stepProject = ""
+        $job = Start-ToolSession $own "s58 look job"
+        [void](Send-LimitLine $job.Agent "plan")
+        $session = Start-ToolSession $own "s58 look limit"
+        [void](Send-LimitLine $session.Agent "limit 90" " limit resets=")
+        $checks = @()
+        foreach ($mode in "dark", "light") {
+            Set-GuestSettings @{ theme = @{ mode = $mode; light = "Material Lighter Contrast"; dark = "Material Oceanic Contrast" } }
+            Set-GuestLightMode $(if ($mode -eq "light") { 1 } else { 0 })
+            Show-GuestWindow -ProcessName $app.Process | Out-Null
+            Show-SessionList
+            Select-SessionRow "s58 look limit*"
+            Wait-Settled "the $mode theme" 3
+            $row = Get-ControlArea "s58 look limit*goes on when the usage limit resets*"
+            Move-PointerByHand -X ($row.Right - 60) -Y ([int](($row.Top + $row.Bottom) / 2))
+            Hold-For 2 -Reason "the tooltip of the clock opens"
+            Add-GuidePicture "limit-1-list-$mode"
+            Move-PointerByHand -X 600 -Y 400
+            $before = @(Get-AppWindows).Count
+            Send-Keys "ctrl+alt+shift+k"
+            [void](Wait-Step "the settings window" 20 { @(Get-AppWindows).Count -gt $before })
+            Wait-Settled "the settings" 4
+            Add-GuidePicture "limit-2-setting-$mode"
+            $setting = Invoke-NamedControl "Prevent Idle Sleep*" -NoClick -TimeoutSec 6
+            if (@(Get-AppWindows).Count -gt $before -and -not (Invoke-NamedControl "Cancel" -TimeoutSec 5)) { Send-Keys "esc" }
+            [void](Wait-Step "the settings are closed" 10 { @(Get-AppWindows).Count -le $before })
+            Show-GuestWindow -ProcessName $app.Process | Out-Null
+            Invoke-Palette "feather: quit"
+            $question = Wait-Question "usage limit" 12
+            Add-GuidePicture "limit-3-exit-$mode"
+            if ($question.Asked) { Send-Answer "Cancel" }
+            $closed = Close-AgentWindow
+            Hold-For 8 -Reason "the notifications are gone from the middle of the picture"
+            $names = Get-TrayWindowNames "limit-tray-$mode" "Stop s58 look limit*"
+            Add-GuidePicture "limit-4-tray-$mode"
+            Close-TrayWindow
+            [void](Invoke-GuestCode -Code "`$env:ZED_EXPERIMENTAL_A11Y = '1'; Start-Process -FilePath '$($app.Target)\feathercode.exe' -ArgumentList '`"$own`"'")
+            [void](Wait-Step "the window is back" 40 { @(Get-AppWindows).Count -ge 1 })
+            Wait-Settled "the window again" 4
+            $checks += @(
+                (New-Check "${mode}: the setting is shown" $setting "not found"),
+                (New-Check "${mode}: Exit names the pause" ($question.Asked -and $question.Text -match 'Goes on when the usage limit resets') $question.Text),
+                (New-Check "${mode}: the window closed" $closed "it stayed"),
+                (New-Check "${mode}: the tray names the pause" (@($names | Where-Object { $_ -like "*Goes on when the usage limit resets*" }).Count -ge 1) ($names -join " | ")))
+        }
+        Set-GuestLightMode 0
+        Set-GuestSettings
+        $script:openProject = ""
+        Set-Checks $checks -Look "every 'limit-<number>-<part>-<mode>' against the look standards"
+    }
+
+    Stop-App
+    $script:openProject = ""
+    $script:stepProject = ""
+    $script:guestExtraPath = ""
+    $log = Get-GuestText $script:claudeLog
+    if ($log) { Set-Content (Join-Path $logs "claude-limit.log") $log -NoNewline }
+    $numbers = @(Get-ClaudeProcesses | ForEach-Object { $_.Id }) -join ","
+    if ($numbers) { [void](Invoke-GuestCode -Code "Stop-Process -Id $numbers -Force -ErrorAction SilentlyContinue" -InProcess) }
+    [void](Invoke-GuestCode -Code "Get-Process feathercode-tray -ErrorAction SilentlyContinue | Stop-Process -Force; Remove-Item '$keymap' -Force -ErrorAction SilentlyContinue" -InProcess)
+    Set-GuestSettings
+}
+
 # ---------------------------------------------------------------- T57, the code tools with real language servers
 # The guest needs the internet, as for T45: rustup, Python and the servers are downloaded.
 # T57.2 to T57.7 use the session of T57.1: choose them together with it.
@@ -10441,4 +10657,5 @@ $script:packageGroups = @(
     @{ Id = "T55"; Title = "The projects and the size of the toolbox, and the zoom keys"; Body = { Invoke-ToolboxGroup } }
     @{ Id = "T56"; Title = "The code tools of agents and kept sessions"; Body = { Invoke-AgentToolsGroup } }
     @{ Id = "T57"; Title = "The code tools with real language servers"; Body = { Invoke-ServerToolsGroup } }
+    @{ Id = "T58"; Title = "The usage limit of an agent, and no sleep while agents work"; Body = { Invoke-LimitGroup } }
 )

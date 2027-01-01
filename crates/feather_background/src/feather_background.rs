@@ -27,6 +27,14 @@ const READ_PAUSE: Duration = Duration::from_millis(40);
 /// as it is, and a newer one knows it from an older IDE, so the text does not change.
 pub const UNKNOWN_JOBS: &str = "Scheduled jobs that are not known yet";
 
+/// How the pause of an agent at its usage limit begins, with the time after it. It stands among the
+/// jobs, where an older tray shows it as it is.
+const LIMIT_PAUSE: &str = "Goes on when the usage limit resets";
+
+pub fn is_limit_pause(job: &str) -> bool {
+    job.starts_with(LIMIT_PAUSE)
+}
+
 /// The sessions that work, wait for an answer, or left something running. The IDE and the tray are
 /// not always of the same version, so what a field means does not change.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
