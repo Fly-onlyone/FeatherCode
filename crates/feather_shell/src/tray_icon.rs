@@ -12,7 +12,10 @@ use feather_background::{TRAY_PROGRAM, TRAY_SHOW_ICON, TRAY_WITH_IDE};
 use gpui::{App, BackgroundExecutor, Context, Entity, FutureExt as _, Task, TaskExt as _, actions};
 use notifications::status_toast::StatusToast;
 use ui::prelude::*;
-use util::command::{Child, Stdio, new_command};
+use util::{
+    ResultExt as _,
+    command::{Child, Stdio, new_command},
+};
 use workspace::{MultiWorkspace, Workspace};
 
 actions!(
@@ -120,6 +123,10 @@ fn tray_program() -> Result<PathBuf> {
 
 fn start(program: &Path, argument: &str) -> Result<Child> {
     let mut command = new_command(program);
+    // It stays until the user signs out, and hands its variables on to each Feather that it starts.
+    // Those of a terminal or of an agent in which Feather was started do not belong there.
+    #[cfg(target_os = "windows")]
+    command.use_environment_of_user().log_err();
     command
         .arg(argument)
         .stdin(Stdio::null())

@@ -66,6 +66,7 @@ which.workspace = true
 which.workspace = true
 windows = { workspace = true, features = [
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_Environment",
     "Win32_System_JobObjects",
 ] }
 
