@@ -2276,6 +2276,7 @@ mod persistence {
 #[cfg(test)]
 mod tests {
     use crate::CloseAndReturnToEditor;
+    use crate::markdown_preview_settings::MarkdownPreviewSettings;
     use crate::markdown_preview_view::ImageSource;
     use crate::markdown_preview_view::Resource;
     use crate::markdown_preview_view::resolve_preview_image;
@@ -2292,6 +2293,7 @@ mod tests {
     use language::{Buffer, DiskState, Point};
     use project::{Project, ProjectPath};
     use serde_json::json;
+    use settings::Settings as _;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
@@ -4576,6 +4578,29 @@ mod tests {
             .unwrap();
         preview.read_with(cx, |preview, _| {
             assert_eq!(preview.active_source_index, Some(source_index));
+        });
+    }
+
+    #[gpui::test]
+    fn the_width_is_limited_only_if_the_user_says_so(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| {
+            assert_eq!(MarkdownPreviewSettings::get_global(cx).max_width, None);
+
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                let result = store.set_user_settings(
+                    r#"{ "markdown_preview": { "limit_content_width": true, "max_width": 640 } }"#,
+                    cx,
+                );
+                assert!(
+                    result.parse_status == settings::ParseStatus::Success,
+                    "{result:?}"
+                );
+            });
+            assert_eq!(
+                MarkdownPreviewSettings::get_global(cx).max_width,
+                Some(px(640.))
+            );
         });
     }
 
