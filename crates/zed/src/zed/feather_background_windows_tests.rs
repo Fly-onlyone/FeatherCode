@@ -1168,7 +1168,7 @@ async fn closed_in_a_pause(cx: &mut TestAppContext) -> (TestProject, TerminalId)
 }
 
 #[gpui::test]
-async fn test_a_window_closes_when_a_pause_is_cancelled(cx: &mut TestAppContext) {
+async fn test_a_window_closes_when_an_error_ends_a_pause(cx: &mut TestAppContext) {
     let (project, terminal_id) = closed_in_a_pause(cx).await;
     project.report(terminal_id, ReportedState::Failed, cx);
     wait(Duration::from_secs(70), cx);
@@ -1176,12 +1176,33 @@ async fn test_a_window_closes_when_a_pause_is_cancelled(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-async fn test_a_window_closes_when_a_pause_passes_without_a_sign(cx: &mut TestAppContext) {
+async fn test_a_window_closes_when_the_time_of_a_pause_has_passed(cx: &mut TestAppContext) {
     let (project, terminal_id) = closed_in_a_pause(cx).await;
     // A test cannot turn the clock of the computer.
     project.pause(terminal_id, TimeDelta::minutes(-16), cx);
     wait(Duration::from_secs(70), cx);
     assert!(!project.is_open(cx));
+}
+
+#[gpui::test]
+async fn test_an_exit_asks_about_a_paused_agent_whose_jobs_are_not_known(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(None, cx);
+    cx.update_window(project.window.into(), |_, window, cx| {
+        project.panel.update(cx, |panel, cx| {
+            panel.report_test_jobs(terminal_id, ReportedState::Ready, None, window, cx);
+            let resets_at = agent_ui::time_of_jobs() + TimeDelta::hours(2);
+            panel.report_test_pause(terminal_id, resets_at, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    exit(project.window, cx);
+    let (message, _) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "1 agent is paused until its usage limit resets.");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
 }
 
 #[gpui::test]

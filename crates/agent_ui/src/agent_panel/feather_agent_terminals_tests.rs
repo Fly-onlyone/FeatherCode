@@ -968,7 +968,8 @@ async fn test_a_pause_passes_without_a_sign_of_the_agent(cx: &mut TestAppContext
     // The clock of the computer goes on, which a test cannot turn.
     panel.update(cx, |panel, _| {
         let session = panel.terminal_agents.sessions.get_mut(&terminal_id);
-        session.unwrap().limit_resets_at = Some(now() - chrono::TimeDelta::minutes(16));
+        let limit = session.unwrap().limit.as_mut().unwrap();
+        limit.resets_at = now() - chrono::TimeDelta::minutes(16);
     });
     cx.executor().advance_clock(PAUSE_CHECK_INTERVAL);
     cx.run_until_parked();
@@ -985,11 +986,9 @@ async fn test_a_pause_ends_when_the_user_cancels_the_wait(cx: &mut TestAppContex
     let cx = &mut cx;
     install(&panel, &["claude"], cx).await;
     let terminal_id = insert(&panel, "claude", "Fix it", cx);
-    pause(&panel, terminal_id, 2, cx);
     let terminal = terminal(&panel, terminal_id, cx);
-    let press_escape = |output: &str, cx: &mut VisualTestContext| {
+    let write = |output: &str, cx: &mut VisualTestContext| {
         terminal.update(cx, |terminal, cx| {
-            terminal.input(b"\x1b".as_slice());
             terminal.write_output(output.as_bytes(), cx);
         });
         panel.update_in(cx, |panel, window, cx| {
@@ -997,11 +996,26 @@ async fn test_a_pause_ends_when_the_user_cancels_the_wait(cx: &mut TestAppContex
         });
         cx.run_until_parked();
     };
-    // The same key closes a list of Claude Code.
-    press_escape("Continuing automatically at 3:45pm\r\n", cx);
+    let waits = "Continuing automatically at 3:45pm\r\n";
+    // The wait for an earlier limit was cancelled in the same terminal.
+    write("Automatic continue cancelled\r\n", cx);
+    pause(&panel, terminal_id, 2, cx);
+    write("The list is closed\r\n", cx);
     assert!(is_paused(&panel, terminal_id, cx));
-    press_escape("Automatic continue cancelled\r\n", cx);
+
+    write(waits, cx);
+    assert!(is_paused(&panel, terminal_id, cx));
+    write(
+        &format!(
+            "Automatic continue cancelled\r\n{}",
+            "hint\r\n".repeat(BOTTOM_LINES)
+        ),
+        cx,
+    );
     assert!(!is_paused(&panel, terminal_id, cx));
+    // The user chooses in `/rate-limit-options` to wait all the same.
+    write(waits, cx);
+    assert!(is_paused(&panel, terminal_id, cx));
 }
 
 #[gpui::test]

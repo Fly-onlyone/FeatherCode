@@ -2128,12 +2128,12 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
     for window in cx.update(|cx| all_workspace_windows(cx)) {
         for observed in observe(window, cx).await {
             // Also one that goes on in the background for no other reason.
-            let is_unknown = observed.may_have_jobs()
-                && observed.commands.is_empty()
-                && !observed.is_idle_and_kept();
+            let goes_on_anyway = observed.is_idle_and_kept() || !observed.jobs().is_empty();
+            let is_unknown =
+                observed.may_have_jobs() && observed.commands.is_empty() && !goes_on_anyway;
             if is_unknown {
                 unknown.push(observed.session.conversation);
-            } else if observed.may_have_jobs() && observed.is_idle_and_kept() {
+            } else if observed.may_have_jobs() && goes_on_anyway {
                 kept_with_unknown_jobs.push(observed.session.conversation);
             }
             let is_asked_about = if is_unknown {

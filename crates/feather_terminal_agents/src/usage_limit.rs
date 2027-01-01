@@ -16,9 +16,16 @@ const LONGEST_WAIT: TimeDelta = TimeDelta::hours(24);
 /// A time that has just passed is that of today: the last request can reach the limit at the minute
 /// of the reset.
 const JUST_PASSED: TimeDelta = TimeDelta::minutes(30);
-/// Somebody has to raise these limits, and no time does.
-const LIMITS_WITHOUT_RESET: [&str; 4] =
-    ["spend limit", "shared budget", "ask your admin", "raise it"];
+/// Somebody has to raise these limits, and no time does. The last two are errors of the server, which
+/// the same kind of event can tell.
+const LIMITS_WITHOUT_RESET: [&str; 6] = [
+    "spend limit",
+    "shared budget",
+    "ask your admin",
+    "raise it",
+    "not your usage limit",
+    "request rejected",
+];
 
 /// When the agent can go on. `None` when it does not by itself: the limit is one that somebody has to
 /// raise, or its reset is too far away.
@@ -76,12 +83,13 @@ fn parse_time(text: &str, now: Time) -> Option<Time> {
         (Some((Some(year), month, day)), _) => {
             Some(NaiveDate::from_ymd_opt(year, month, day)?.and_time(time))
         }
-        (Some((None, month, day)), _) => [now.year(), now.year() + 1]
+        (Some((None, month, day)), _) => [now.year() - 1, now.year(), now.year() + 1]
             .into_iter()
             .filter_map(|year| Some(NaiveDate::from_ymd_opt(year, month, day)?.and_time(time)))
             .find(is_ahead),
-        (None, weekday) => (0..=7)
-            .filter_map(|days| now.date().checked_add_days(Days::new(days)))
+        // From yesterday on: its last minutes can have just passed.
+        (None, weekday) => (0..=8)
+            .filter_map(|days| now.date().pred_opt()?.checked_add_days(Days::new(days)))
             .filter(|date| weekday.is_none_or(|weekday| date.weekday() == weekday))
             .map(|date| date.and_time(time))
             .find(is_ahead),
@@ -177,6 +185,13 @@ mod tests {
             "2026-12-31 22:00",
             Some("2027-01-01 01:00"),
         );
+        for time in ["11:50pm", "Dec 31, 11:50pm"] {
+            check(
+                &format!("You've hit your session limit · resets {time}"),
+                "2027-01-01 00:05",
+                Some("2026-12-31 23:50"),
+            );
+        }
     }
 
     #[test]
@@ -205,6 +220,8 @@ mod tests {
             "You've hit your monthly spend limit · raise it at https://claude.ai/settings/usage",
             "You've hit your team's shared budget · ask your admin to raise it",
             "You've hit your individual usage limit · ask your admin for a higher limit",
+            "API Error: Server is temporarily limiting requests (not your usage limit)",
+            "API Error: Request rejected (429)",
         ] {
             check(message, now, None);
         }

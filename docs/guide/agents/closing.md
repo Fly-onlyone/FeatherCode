@@ -95,7 +95,7 @@ When Claude Code in a terminal reaches the usage limit of your plan, it waits an
 You can close the window during the pause. The pause ends:
 
 * when Claude Code goes on, or you send a prompt,
-* when you cancel the wait with `Esc`,
+* when you cancel the wait of Claude Code, with `Esc` or `/rate-limit-options`,
 * 15 minutes after the reset, when Claude Code has given no sign. The session then counts as done.
 
 If Feather cannot read the time of the reset, the pause counts as 5 hours. A limit that resets more than 24 hours later, or that somebody has to raise, is no pause: Claude Code does not go on by itself.
