@@ -450,6 +450,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("View Dependency Licenses", zed_actions::OpenLicenses),
                 MenuItem::separator(),
                 MenuItem::action("Check for Updates", auto_update::Check),
+                MenuItem::action("Show Tray Icon", feather_shell::ShowTrayIcon),
                 MenuItem::action("About Feather", zed_actions::About),
             ],
         },

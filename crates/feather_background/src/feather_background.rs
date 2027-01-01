@@ -15,6 +15,14 @@ use std::{
 /// the others, which take such a window along.
 pub const SIDE_WINDOW_PROPERTY: &str = "FeatherSideWindow";
 
+/// The tray program, in the folder `tools` of an installation.
+pub const TRAY_PROGRAM: &str = "feathercode-tray.exe";
+/// The IDE starts the tray program with this each time it has started itself. The tray program
+/// decides whether the icon comes back.
+pub const TRAY_WITH_IDE: &str = "--with-ide";
+/// The user wants the icon now.
+pub const TRAY_SHOW_ICON: &str = "--show-icon";
+
 const STATUS_FILE: &str = "background_agents.json";
 /// Windows knows no program for this kind of link, so a web page cannot send it.
 const REQUEST_PREFIX: &str = "feathercode-background://";

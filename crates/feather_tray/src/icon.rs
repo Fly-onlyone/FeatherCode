@@ -57,7 +57,7 @@ use crate::{
     popup::Page,
     processes::{self, SingleInstance, allow_foreground},
     releases::CHECK_INTERVAL,
-    tray_settings::TraySettings,
+    tray_settings::{LoginStart, TraySettings},
 };
 
 pub const ICON_WINDOW_CLASS: &str = "FeatherCode.Tray.Icon";
@@ -93,10 +93,43 @@ const POPUP_CLOSED_BY_CLICK: Duration = Duration::from_millis(500);
 const FIRST_INSTANCE_LIMIT: Duration = Duration::from_secs(5);
 const FIRST_INSTANCE_INTERVAL: Duration = Duration::from_millis(100);
 
-pub fn run() -> Result<()> {
-    let Some(_instance) = SingleInstance::acquire(ICON_MUTEX)? else {
-        return show_popup_of_first_instance();
-    };
+/// Who starts the icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconStart {
+    /// Windows at the sign-in, the installer, or the user with the program itself.
+    Direct,
+    /// The IDE, each time it has started.
+    WithIde,
+    /// The user, with the command of the IDE that shows the icon.
+    ByCommand,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum IconStep {
+    ShowIcon,
+    OpenPopup,
+    Nothing,
+}
+
+impl IconStart {
+    fn step(self, starts_with_windows: bool, is_running: bool) -> IconStep {
+        match self {
+            Self::Direct if is_running => IconStep::OpenPopup,
+            Self::WithIde if !starts_with_windows => IconStep::Nothing,
+            // The popup would take the focus from the window of the IDE.
+            Self::WithIde | Self::ByCommand if is_running => IconStep::Nothing,
+            Self::Direct | Self::WithIde | Self::ByCommand => IconStep::ShowIcon,
+        }
+    }
+}
+
+pub fn run(start: IconStart) -> Result<()> {
+    let instance = SingleInstance::acquire(ICON_MUTEX)?;
+    match start.step(LoginStart::new().is_on(), instance.is_none()) {
+        IconStep::ShowIcon => {}
+        IconStep::OpenPopup => return show_popup_of_first_instance(),
+        IconStep::Nothing => return Ok(()),
+    }
     let class_name = HSTRING::from(ICON_WINDOW_CLASS);
     // SAFETY: asks for the module of this process, which is never unloaded.
     let instance = HINSTANCE::from(unsafe { GetModuleHandleW(None) }?);
@@ -759,6 +792,30 @@ fn follow_dark_mode() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_icon_comes_back_with_the_ide_when_it_starts_with_windows() {
+        for (start, starts_with_windows, is_running, expected) in [
+            (IconStart::WithIde, true, false, IconStep::ShowIcon),
+            (IconStart::WithIde, true, true, IconStep::Nothing),
+            (IconStart::WithIde, false, false, IconStep::Nothing),
+            (IconStart::WithIde, false, true, IconStep::Nothing),
+            (IconStart::ByCommand, true, false, IconStep::ShowIcon),
+            (IconStart::ByCommand, false, false, IconStep::ShowIcon),
+            (IconStart::ByCommand, true, true, IconStep::Nothing),
+            (IconStart::ByCommand, false, true, IconStep::Nothing),
+            (IconStart::Direct, true, false, IconStep::ShowIcon),
+            (IconStart::Direct, false, false, IconStep::ShowIcon),
+            (IconStart::Direct, true, true, IconStep::OpenPopup),
+            (IconStart::Direct, false, true, IconStep::OpenPopup),
+        ] {
+            assert_eq!(
+                start.step(starts_with_windows, is_running),
+                expected,
+                "{start:?}, starts with Windows: {starts_with_windows}, running: {is_running}"
+            );
+        }
+    }
 
     #[test]
     fn windows_has_the_functions_for_a_dark_menu() {

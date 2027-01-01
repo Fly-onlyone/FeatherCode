@@ -9,6 +9,7 @@ mod side_title_bar;
 mod stop;
 mod tool_window_stripe;
 mod tool_window_tree;
+mod tray_icon;
 mod zed_import;
 
 use gpui::{App, AppContext as _, actions};
@@ -27,6 +28,7 @@ pub use tool_window_tree::{
     FileTree, FocusFilter, PreviewSelectedEntry, empty_state, file_label, file_row, filter_field,
     tree_row, tree_side_padding,
 };
+pub use tray_icon::ShowTrayIcon;
 
 actions!(
     feather_shell,
@@ -39,9 +41,11 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    tray_icon::init(cx);
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         stop::register(workspace);
         customize_toolbar::register(workspace);
+        tray_icon::register(workspace);
         workspace.register_action(|workspace, _: &FocusNavigationBar, window, cx| {
             if let Some(navigation_bar) = workspace
                 .status_bar()
