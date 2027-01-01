@@ -1,5 +1,5 @@
 use editor::{Editor, MultiBuffer};
-use gpui::{AnyElement, Entity, Modifiers, Stateful};
+use gpui::{AnyElement, Entity, Modifiers};
 use markdown_preview::markdown_preview_view::MarkdownPreviewView;
 use svg_preview::svg_preview_view::SvgPreviewView;
 use tabular_data_preview::TabularDataPreviewPane;
@@ -8,55 +8,11 @@ use ui::{Tooltip, prelude::*, text_for_keystroke};
 use super::QuickActionBar;
 
 enum PreviewTarget {
-    Markdown(Entity<Editor>),
     Svg(Entity<MultiBuffer>),
     TabularData(Entity<Editor>),
 }
 
 impl QuickActionBar {
-    /// Feather: "Editor and Preview" and "Preview" at the top right of a Markdown file, as in
-    /// JetBrains IDEs. The editor alone is the tab itself.
-    pub fn render_markdown_modes(
-        &self,
-        editor: &Entity<Editor>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let bar = h_flex()
-            .id("markdown preview modes")
-            .gap(DynamicSpacing::Base01.rems(cx));
-        if !MarkdownPreviewView::is_markdown_file(editor, cx) {
-            return bar;
-        }
-        let workspace = self.workspace.clone();
-        let split = IconButton::new("markdown-editor-and-preview", IconName::Split)
-            .icon_size(IconSize::Small)
-            .style(ButtonStyle::Subtle)
-            .tab_index(0isize)
-            .aria_label("Editor and Preview")
-            .tooltip(Tooltip::text("Editor and Preview"))
-            .on_click({
-                let editor = editor.clone();
-                move |_, window, cx| {
-                    let Some(workspace) = workspace.upgrade() else {
-                        return;
-                    };
-                    workspace.update(cx, |workspace, cx| {
-                        let Some(pane) = workspace.pane_for(&editor) else {
-                            return;
-                        };
-                        MarkdownPreviewView::open_preview_to_the_side_of_pane(
-                            workspace,
-                            editor.clone(),
-                            pane,
-                            window,
-                            cx,
-                        );
-                    });
-                }
-            });
-        bar.child(split).children(self.render_preview_button(cx))
-    }
-
     pub fn render_preview_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Resolve against this toolbar's own pane item rather than the
         // workspace's focused item, so each pane's button reflects and
@@ -64,10 +20,11 @@ impl QuickActionBar {
         let active_item = self.active_item.as_ref()?;
         let editor = active_item.act_as::<Editor>(cx);
 
+        // Feather: a Markdown file has its views at the right of the tab row.
         let preview_target = if let Some(editor) = &editor
             && MarkdownPreviewView::is_markdown_file(editor, cx)
         {
-            PreviewTarget::Markdown(editor.clone())
+            return None;
         } else if let Some(buffer) = active_item.act_as::<MultiBuffer>(cx)
             && SvgPreviewView::is_svg_file(&buffer, cx)
         {
@@ -81,11 +38,6 @@ impl QuickActionBar {
         };
 
         let (button_id, tooltip_text, open_action_for_tooltip) = match &preview_target {
-            PreviewTarget::Markdown(_) => (
-                "toggle-markdown-preview",
-                "Preview Markdown",
-                &markdown_preview::OpenPreview as &dyn gpui::Action,
-            ),
             PreviewTarget::Svg(_) => (
                 "toggle-svg-preview",
                 "Preview SVG",
@@ -131,18 +83,6 @@ impl QuickActionBar {
                         };
                         let open_to_the_side = window.modifiers().alt;
                         match &preview_target {
-                            PreviewTarget::Markdown(editor) => {
-                                let editor = editor.clone();
-                                if open_to_the_side {
-                                    MarkdownPreviewView::open_preview_to_the_side_of_pane(
-                                        workspace, editor, pane, window, cx,
-                                    );
-                                } else {
-                                    MarkdownPreviewView::open_preview_in_pane(
-                                        workspace, editor, pane, window, cx,
-                                    );
-                                }
-                            }
                             PreviewTarget::Svg(buffer) => {
                                 let buffer = buffer.clone();
                                 if open_to_the_side {

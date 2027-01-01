@@ -1518,6 +1518,7 @@
       "cmd-up": "markdown::ScrollToTop",
       "cmd-down": "markdown::ScrollToBottom",
       "cmd-shift-v": "markdown::CloseAndReturnToEditor",
+      "cmd-k v": "markdown::OpenPreviewToTheSide",
       "cmd-f": "buffer_search::Deploy",
     },
   },

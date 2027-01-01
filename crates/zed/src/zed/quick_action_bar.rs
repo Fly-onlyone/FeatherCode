@@ -15,7 +15,6 @@ use gpui::{
     Focusable, InteractiveElement, ParentElement, Render, Styled, Subscription, WeakEntity, Window,
     anchored, deferred,
 };
-use markdown_preview::markdown_preview_view::MarkdownPreviewView;
 use project::{
     DisableAiSettings,
     project_settings::{DiagnosticSeverity, ProjectSettings},
@@ -99,11 +98,7 @@ impl QuickActionBar {
     }
 
     fn get_toolbar_item_location(&self, cx: &App) -> ToolbarItemLocation {
-        // Feather: a Markdown file has its preview buttons even with the bar switched off.
-        let is_markdown = self
-            .active_editor()
-            .is_some_and(|editor| MarkdownPreviewView::is_markdown_file(&editor, cx));
-        if (self.show && self.active_editor().is_some()) || is_markdown {
+        if self.show && self.active_editor().is_some() {
             ToolbarItemLocation::PrimaryRight
         } else {
             ToolbarItemLocation::Hidden
@@ -117,7 +112,7 @@ impl Render for QuickActionBar {
             return div().id("empty quick action bar");
         };
         if !self.show {
-            return self.render_markdown_modes(&editor, cx);
+            return div().id("empty quick action bar");
         }
 
         let supports_inlay_hints = editor.update(cx, |editor, cx| editor.supports_inlay_hints(cx));
@@ -806,17 +801,8 @@ impl ToolbarItemView for QuickActionBar {
                         editor.supports_semantic_tokens(cx),
                     )
                 });
-                // Feather: the language of a new file is found after the file is shown.
-                let mut is_markdown = MarkdownPreviewView::is_markdown_file(&editor, cx);
                 self._inlay_hints_enabled_subscription =
-                    Some(cx.observe(&editor, move |this, editor, cx| {
-                        let new_is_markdown = MarkdownPreviewView::is_markdown_file(&editor, cx);
-                        if is_markdown != new_is_markdown {
-                            is_markdown = new_is_markdown;
-                            cx.emit(ToolbarItemEvent::ChangeLocation(
-                                this.get_toolbar_item_location(cx),
-                            ));
-                        }
+                    Some(cx.observe(&editor, move |_, editor, cx| {
                         let (
                             new_inlay_hints_enabled,
                             new_supports_inlay_hints,

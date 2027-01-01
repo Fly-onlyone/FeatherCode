@@ -9,6 +9,7 @@ use gpui::{
     Subscription, Task, WeakEntity, Window,
 };
 use language::{Buffer, BufferEvent, BufferSnapshot, Point};
+use markdown_preview::markdown_preview_view::view_mode_buttons;
 use project::{
     Project, ProjectPath,
     lsp_store::FEATHER_LARGE_FILE_BYTES,
@@ -184,8 +185,21 @@ pub(crate) fn choose_level(editor: &Editor, level: HighlightLevel, cx: &mut App)
 /// What the pane of this editor shows at the right end of its tabs.
 pub(crate) fn tab_bar_end(pane: &Pane, _: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let editor = pane.active_item()?.downcast::<Editor>()?;
-    let widget = editor.read(cx).addon::<Inspections>()?.0.clone();
-    Some(widget.into_any_element())
+    let widget = editor
+        .read(cx)
+        .addon::<Inspections>()
+        .map(|inspections| inspections.0.clone());
+    let views = view_mode_buttons(&editor, cx);
+    if widget.is_none() && views.is_none() {
+        return None;
+    }
+    Some(
+        h_flex()
+            .gap(DynamicSpacing::Base04.rems(cx))
+            .children(widget)
+            .children(views)
+            .into_any_element(),
+    )
 }
 
 impl InspectionWidget {

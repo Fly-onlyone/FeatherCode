@@ -30,6 +30,7 @@ mod feather_bracket_scope;
 mod feather_breakpoint;
 // Feather: opens a component of `.idea/feather.xml`.
 mod feather_component;
+mod feather_file_view;
 pub mod feather_git_menu;
 mod feather_gutter_checks;
 mod feather_hooks;
@@ -128,6 +129,7 @@ pub use element::{
 };
 pub use feather_breakpoint::ToggleTemporaryBreakpoint;
 pub use feather_component::{ComponentEdit, open_feather_component, show_feather_component};
+pub use feather_file_view::FileViewMode;
 pub use feather_gutter_checks::GutterChecks;
 pub use feather_hooks::{
     DocumentationFontSize, FeatherBookmarkMnemonic, FeatherContextMenu, FeatherDocumentation,
@@ -1212,6 +1214,8 @@ pub struct Editor {
     gutter_hover_button: (Option<GutterHoverButton>, Option<Task<()>>),
     // Feather: a popup at a place of the text, and the row that offers "Run to Cursor".
     feather_popup: Option<feather_breakpoint::FeatherPopup>,
+    // Feather
+    file_view: Option<feather_file_view::FileView>,
     run_to_cursor_row: Option<DisplayRow>,
     // Feather: a press on a line number that has not become a click or a selection yet.
     line_number_press: Option<feather_breakpoint::LineNumberPress>,
@@ -2601,6 +2605,7 @@ impl Editor {
             gutter_hover_button: (None, None),
             // Feather
             feather_popup: None,
+            file_view: None,
             run_to_cursor_row: None,
             line_number_press: None,
             gutter_diff_review_indicator: (None, None),
@@ -13001,11 +13006,12 @@ impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let element = EditorElement::new(&cx.entity(), self.create_style(cx));
         // Feather: code in a tool window has the background of the editor there too.
-        if self.mode.is_full() {
+        let code = if self.mode.is_full() {
             theme::inner_backdrop_region(theme::BackdropArea::Editor, element).into_any_element()
         } else {
             element.into_any_element()
-        }
+        };
+        self.render_with_file_view(code, cx)
     }
 }
 

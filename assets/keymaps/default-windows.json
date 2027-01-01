@@ -1464,6 +1464,7 @@
       "ctrl-home": "markdown::ScrollToTop",
       "ctrl-end": "markdown::ScrollToBottom",
       "ctrl-shift-v": "markdown::CloseAndReturnToEditor",
+      "ctrl-k v": "markdown::OpenPreviewToTheSide",
       "find": "buffer_search::Deploy",
       "ctrl-f": "buffer_search::Deploy",
     },
