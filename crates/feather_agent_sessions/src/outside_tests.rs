@@ -9,8 +9,8 @@ use std::{
 use acp_thread::{AgentSessionInfo, StubAgentConnection};
 use agent_client_protocol::v2::schema as acp;
 use agent_ui::{
-    Agent, AgentPanel, AgentSessionTab, RunsElsewhere, SessionConversation, SessionStore,
-    TerminalId, ThreadId, ThreadWork,
+    Agent, AgentPanel, AgentSessionTab, RunsElsewhere, SessionConversation, SessionStore, ThreadId,
+    ThreadWork,
     feather_outside_sessions::{ContinueAs, outside_thread_id},
     terminal_thread_metadata_store::TerminalThreadMetadataStore,
     test_support::StubAgentServer,
@@ -597,7 +597,10 @@ async fn a_session_that_claude_code_runs_in_the_background_opens_without_a_quest
 async fn a_tab_can_ask_whether_its_session_runs_elsewhere(cx: &mut TestAppContext) {
     let (window, mut cx) = open_window(cx).await;
     let cx = &mut cx;
-    let terminal = SessionConversation::Terminal(TerminalId::new());
+    save(&window, SHOP, THIRD, "In a terminal", 10, cx).await;
+    open(&window, THIRD, None, cx);
+    let terminal = tabs(&window, cx)[0];
+    assert!(matches!(terminal, SessionConversation::Terminal(_)));
     let runs = async |conversation, id: &'static str, cx: &mut VisualTestContext| {
         let check = cx.update(|_, cx| {
             let check = cx.global::<RunsElsewhere>().0;
