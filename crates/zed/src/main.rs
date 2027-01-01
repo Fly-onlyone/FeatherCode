@@ -220,6 +220,11 @@ static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 fn main() {
     STARTUP_TIME.get_or_init(|| Instant::now());
 
+    // Feather: a process inherits idle priority from its parent, and a version before 1.1.0 gave
+    // that priority to itself and to other processes in efficiency mode.
+    #[cfg(windows)]
+    util::process::reset_to_normal_priority(std::process::id());
+
     // Feather: an agent in a terminal says through this program what it does, and waits for it.
     if feather_terminal_agents::run_if_invoked() {
         return;
