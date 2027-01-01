@@ -411,7 +411,8 @@
         "editor.diff_hunk.added.background": "#5c840b1a",
         "version_control.word_added": "#5c840b12",
         "editor.diff_hunk.deleted.background": "#840b102b",
-        "version_control.word_deleted": "#840b101a"
+        "version_control.word_deleted": "#840b101a",
+        "editor.debugger_active_line.background": "#1459d930"
       }
     },
     {
@@ -822,7 +823,8 @@
         "editor.diff_hunk.added.background": "#e1f7a136",
         "version_control.word_added": "#e1f7a126",
         "editor.diff_hunk.deleted.background": "#f7a1a13b",
-        "version_control.word_deleted": "#f7a1a12b"
+        "version_control.word_deleted": "#f7a1a12b",
+        "editor.debugger_active_line.background": "#5c9dff3b"
       }
     },
     {
@@ -1233,7 +1235,8 @@
         "editor.diff_hunk.added.background": "#5d840b1c",
         "version_control.word_added": "#5d840b12",
         "editor.diff_hunk.deleted.background": "#84190b30",
-        "version_control.word_deleted": "#84190b21"
+        "version_control.word_deleted": "#84190b21",
+        "editor.debugger_active_line.background": "#1459d93b"
       }
     }
   ]

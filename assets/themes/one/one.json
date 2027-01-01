@@ -421,7 +421,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#0b84391f",
-        "editor.diff_hunk.deleted.background": "#840b152b"
+        "editor.diff_hunk.deleted.background": "#840b152b",
+        "editor.debugger_active_line.background": "#1459d938"
       }
     },
     {
@@ -840,7 +841,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#a1f7c138",
-        "editor.diff_hunk.deleted.background": "#f7a1a83b"
+        "editor.diff_hunk.deleted.background": "#f7a1a83b",
+        "editor.debugger_active_line.background": "#5c9dff3b"
       }
     }
   ]

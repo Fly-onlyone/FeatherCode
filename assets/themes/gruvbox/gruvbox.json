@@ -434,7 +434,8 @@
         "editor.diff_hunk.added.background": "#81840b1f",
         "version_control.word_added": "#81840b17",
         "editor.diff_hunk.deleted.background": "#84180b2b",
-        "version_control.word_deleted": "#84180b1f"
+        "version_control.word_deleted": "#84180b1f",
+        "editor.debugger_active_line.background": "#1459d936"
       }
     },
     {
@@ -868,7 +869,8 @@
         "editor.diff_hunk.added.background": "#81840b1c",
         "version_control.word_added": "#81840b14",
         "editor.diff_hunk.deleted.background": "#84180b2e",
-        "version_control.word_deleted": "#84180b1f"
+        "version_control.word_deleted": "#84180b1f",
+        "editor.debugger_active_line.background": "#1459d933"
       }
     },
     {
@@ -1302,7 +1304,8 @@
         "editor.diff_hunk.added.background": "#81840b1f",
         "version_control.word_added": "#81840b14",
         "editor.diff_hunk.deleted.background": "#84180b30",
-        "version_control.word_deleted": "#84180b21"
+        "version_control.word_deleted": "#84180b21",
+        "editor.debugger_active_line.background": "#1459d933"
       }
     },
     {
@@ -1736,7 +1739,8 @@
         "editor.diff_hunk.added.background": "#f7f3a170",
         "version_control.word_added": "#f7f3a180",
         "editor.diff_hunk.deleted.background": "#f7a1a338",
-        "version_control.word_deleted": "#f7a1a329"
+        "version_control.word_deleted": "#f7a1a329",
+        "editor.debugger_active_line.background": "#5c9dff2e"
       }
     },
     {
@@ -2170,7 +2174,8 @@
         "editor.diff_hunk.added.background": "#f7f3a159",
         "version_control.word_added": "#f7f3a147",
         "editor.diff_hunk.deleted.background": "#f7a1a33b",
-        "version_control.word_deleted": "#f7a1a326"
+        "version_control.word_deleted": "#f7a1a326",
+        "editor.debugger_active_line.background": "#5c9dff30"
       }
     },
     {
@@ -2604,7 +2609,8 @@
         "editor.diff_hunk.added.background": "#f7f3a16e",
         "version_control.word_added": "#f7f3a170",
         "editor.diff_hunk.deleted.background": "#f7a1a33b",
-        "version_control.word_deleted": "#f7a1a32b"
+        "version_control.word_deleted": "#f7a1a32b",
+        "editor.debugger_active_line.background": "#5c9dff2e"
       }
     }
   ]

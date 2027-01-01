@@ -430,7 +430,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#53840b1c",
-        "editor.diff_hunk.deleted.background": "#840b112b"
+        "editor.diff_hunk.deleted.background": "#840b112b",
+        "editor.debugger_active_line.background": "#1459d93b"
       }
     },
     {
@@ -860,7 +861,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#53840b1c",
-        "editor.diff_hunk.deleted.background": "#840b112b"
+        "editor.diff_hunk.deleted.background": "#840b112b",
+        "editor.debugger_active_line.background": "#1459d93b"
       }
     },
     {
@@ -1290,7 +1292,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#53840b1c",
-        "editor.diff_hunk.deleted.background": "#840b1129"
+        "editor.diff_hunk.deleted.background": "#840b1129",
+        "editor.debugger_active_line.background": "#1459d933"
       }
     },
     {
@@ -1720,7 +1723,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#53840b1c",
-        "editor.diff_hunk.deleted.background": "#840b1129"
+        "editor.diff_hunk.deleted.background": "#840b1129",
+        "editor.debugger_active_line.background": "#1459d933"
       }
     },
     {
@@ -2150,7 +2154,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#a1f7bf38",
-        "editor.diff_hunk.deleted.background": "#f7a1af3b"
+        "editor.diff_hunk.deleted.background": "#f7a1af3b",
+        "editor.debugger_active_line.background": "#5c9dff3b"
       }
     },
     {
@@ -2580,7 +2585,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#a1f7bf38",
-        "editor.diff_hunk.deleted.background": "#f7a1af3b"
+        "editor.diff_hunk.deleted.background": "#f7a1af3b",
+        "editor.debugger_active_line.background": "#5c9dff3b"
       }
     },
     {
@@ -3010,7 +3016,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#53840b1a",
-        "editor.diff_hunk.deleted.background": "#840b1130"
+        "editor.diff_hunk.deleted.background": "#840b1130",
+        "editor.debugger_active_line.background": "#1459d94d"
       }
     },
     {
@@ -3440,7 +3447,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#53840b1a",
-        "editor.diff_hunk.deleted.background": "#840b1130"
+        "editor.diff_hunk.deleted.background": "#840b1130",
+        "editor.debugger_active_line.background": "#1459d94d"
       }
     },
     {
@@ -3870,7 +3878,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#53840b1a",
-        "editor.diff_hunk.deleted.background": "#840b1129"
+        "editor.diff_hunk.deleted.background": "#840b1129",
+        "editor.debugger_active_line.background": "#1459d933"
       }
     },
     {
@@ -4300,7 +4309,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#53840b1a",
-        "editor.diff_hunk.deleted.background": "#840b1129"
+        "editor.diff_hunk.deleted.background": "#840b1129",
+        "editor.debugger_active_line.background": "#1459d933"
       }
     },
     {
@@ -4730,7 +4740,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#53840b1c",
-        "editor.diff_hunk.deleted.background": "#840b1133"
+        "editor.diff_hunk.deleted.background": "#840b1133",
+        "editor.debugger_active_line.background": "#1459d930"
       }
     },
     {
@@ -5160,7 +5171,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#53840b1c",
-        "editor.diff_hunk.deleted.background": "#840b1133"
+        "editor.diff_hunk.deleted.background": "#840b1133",
+        "editor.debugger_active_line.background": "#1459d930"
       }
     },
     {
@@ -5590,7 +5602,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#a1f7bf3b",
-        "editor.diff_hunk.deleted.background": "#f7a1af36"
+        "editor.diff_hunk.deleted.background": "#f7a1af36",
+        "editor.debugger_active_line.background": "#5c9dff69"
       }
     },
     {
@@ -6020,7 +6033,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#a1f7bf3b",
-        "editor.diff_hunk.deleted.background": "#f7a1af36"
+        "editor.diff_hunk.deleted.background": "#f7a1af36",
+        "editor.debugger_active_line.background": "#5c9dff66"
       }
     },
     {
@@ -6450,7 +6464,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#a1f7bf38",
-        "editor.diff_hunk.deleted.background": "#f7a1af3b"
+        "editor.diff_hunk.deleted.background": "#f7a1af3b",
+        "editor.debugger_active_line.background": "#5c9dff3b"
       }
     },
     {
@@ -6880,7 +6895,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#a1f7bf38",
-        "editor.diff_hunk.deleted.background": "#f7a1af3b"
+        "editor.diff_hunk.deleted.background": "#f7a1af3b",
+        "editor.debugger_active_line.background": "#5c9dff3b"
       }
     },
     {
@@ -7310,7 +7326,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#53840b26",
-        "editor.diff_hunk.deleted.background": "#840b1124"
+        "editor.diff_hunk.deleted.background": "#840b1124",
+        "editor.debugger_active_line.background": "#1459d930"
       }
     },
     {
@@ -7740,7 +7757,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#53840b26",
-        "editor.diff_hunk.deleted.background": "#840b1124"
+        "editor.diff_hunk.deleted.background": "#840b1124",
+        "editor.debugger_active_line.background": "#1459d930"
       }
     },
     {
@@ -8170,7 +8188,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#53840b17",
-        "editor.diff_hunk.deleted.background": "#840b1133"
+        "editor.diff_hunk.deleted.background": "#840b1133",
+        "editor.debugger_active_line.background": "#1459d947"
       }
     },
     {
@@ -8600,7 +8619,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#53840b17",
-        "editor.diff_hunk.deleted.background": "#840b1133"
+        "editor.diff_hunk.deleted.background": "#840b1133",
+        "editor.debugger_active_line.background": "#1459d947"
       }
     },
     {
@@ -9029,7 +9049,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#a1f7f04d",
-        "editor.diff_hunk.deleted.background": "#f7a2a13b"
+        "editor.diff_hunk.deleted.background": "#f7a2a13b",
+        "editor.debugger_active_line.background": "#5c9dff3d"
       }
     },
     {
@@ -9459,7 +9480,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#4c840b14",
-        "editor.diff_hunk.deleted.background": "#840d0b33"
+        "editor.diff_hunk.deleted.background": "#840d0b33",
+        "editor.debugger_active_line.background": "#1459d936"
       }
     },
     {
@@ -9889,7 +9911,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#4c840b14",
-        "editor.diff_hunk.deleted.background": "#840d0b33"
+        "editor.diff_hunk.deleted.background": "#840d0b33",
+        "editor.debugger_active_line.background": "#1459d936"
       }
     },
     {
@@ -10319,7 +10342,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#0b845824",
-        "editor.diff_hunk.deleted.background": "#840b1f2e"
+        "editor.diff_hunk.deleted.background": "#840b1f2e",
+        "editor.debugger_active_line.background": "#1459d93b"
       }
     },
     {
@@ -10749,7 +10773,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#0b845824",
-        "editor.diff_hunk.deleted.background": "#840b1f2e"
+        "editor.diff_hunk.deleted.background": "#840b1f2e",
+        "editor.debugger_active_line.background": "#1459d93b"
       }
     },
     {
@@ -11178,7 +11203,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#74840b1a",
-        "editor.diff_hunk.deleted.background": "#840b0b3b"
+        "editor.diff_hunk.deleted.background": "#840b0b3b",
+        "editor.debugger_active_line.background": "#1459d936"
       }
     },
     {
@@ -11607,7 +11633,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#74840b1a",
-        "editor.diff_hunk.deleted.background": "#840b0b3b"
+        "editor.diff_hunk.deleted.background": "#840b0b3b",
+        "editor.debugger_active_line.background": "#1459d936"
       }
     },
     {
@@ -12037,7 +12064,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#ecf7a145",
-        "editor.diff_hunk.deleted.background": "#f7a1a13b"
+        "editor.diff_hunk.deleted.background": "#f7a1a13b",
+        "editor.debugger_active_line.background": "#5c9dff38"
       }
     },
     {
@@ -12467,7 +12495,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#ecf7a145",
-        "editor.diff_hunk.deleted.background": "#f7a1a13b"
+        "editor.diff_hunk.deleted.background": "#f7a1a13b",
+        "editor.debugger_active_line.background": "#5c9dff38"
       }
     },
     {
@@ -12896,7 +12925,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#0b844e1f",
-        "editor.diff_hunk.deleted.background": "#840b1330"
+        "editor.diff_hunk.deleted.background": "#840b1330",
+        "editor.debugger_active_line.background": "#1459d957"
       }
     },
     {
@@ -13325,7 +13355,8 @@
           }
         },
         "editor.diff_hunk.added.background": "#0b844e1f",
-        "editor.diff_hunk.deleted.background": "#840b1330"
+        "editor.diff_hunk.deleted.background": "#840b1330",
+        "editor.debugger_active_line.background": "#1459d957"
       }
     }
   ]

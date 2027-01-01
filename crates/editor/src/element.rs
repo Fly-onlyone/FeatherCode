@@ -9,14 +9,14 @@ pub use header::file_status_label_color;
 pub(crate) use header::{header_jump_data, render_buffer_header};
 
 use crate::{
-    BUFFER_HEADER_PADDING, BlockId, ChunkRendererContext, ChunkReplacement, CodeActionSource,
-    ConflictsOurs, ConflictsOursMarker, ConflictsOuter, ConflictsTheirs, ConflictsTheirsMarker,
-    ContextMenuPlacement, CursorShape, CustomBlockId, DisplayDiffHunk, DisplayPoint, DisplayRow,
-    EditDisplayMode, EditPrediction, Editor, EditorMode, EditorSettings, EditorSnapshot,
-    EditorStyle, FILE_HEADER_HEIGHT, FocusedBlock, GutterDimensions, HalfPageDown, HalfPageUp,
-    HandleInput, HoveredCursor, InlayHintRefreshReason, LineDown, LineHighlight, LineUp,
-    MAX_LINE_LEN, MINIMAP_FONT_SIZE, PageDown, PageUp, Point, RowExt, RowRangeExt, Selection,
-    SelectionDragState, SizingBehavior, SoftWrap, ToPoint,
+    ActiveDebugLine, BUFFER_HEADER_PADDING, BlockId, ChunkRendererContext, ChunkReplacement,
+    CodeActionSource, ConflictsOurs, ConflictsOursMarker, ConflictsOuter, ConflictsTheirs,
+    ConflictsTheirsMarker, ContextMenuPlacement, CursorShape, CustomBlockId, DisplayDiffHunk,
+    DisplayPoint, DisplayRow, EditDisplayMode, EditPrediction, Editor, EditorMode, EditorSettings,
+    EditorSnapshot, EditorStyle, FILE_HEADER_HEIGHT, FocusedBlock, GutterDimensions, HalfPageDown,
+    HalfPageUp, HandleInput, HoveredCursor, InlayHintRefreshReason, LineDown, LineHighlight,
+    LineUp, MAX_LINE_LEN, MINIMAP_FONT_SIZE, PageDown, PageUp, Point, RowExt, RowRangeExt,
+    Selection, SelectionDragState, SizingBehavior, SoftWrap, ToPoint,
     code_context_menus::{CodeActionsMenu, MENU_ASIDE_MAX_WIDTH, MENU_ASIDE_MIN_WIDTH, MENU_GAP},
     column_pixels,
     cursor_animation::{CursorViewport, LogicalCursorPosition, animated_corners_overlap_target},
@@ -1853,6 +1853,64 @@ impl EditorElement {
                 crease_toggle.prepaint_as_root(origin, available_space, window, cx);
             }
         }
+    }
+
+    /// Feather: an arrow beside the number of the line that the debugger stands on.
+    fn layout_execution_arrows(
+        &self,
+        crease_toggles: &mut [Option<AnyElement>],
+        line_height: Pixels,
+        gutter_dimensions: &GutterDimensions,
+        scroll_position: gpui::Point<ScrollOffset>,
+        rows: Range<DisplayRow>,
+        gutter_hitbox: &Hitbox,
+        snapshot: &EditorSnapshot,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        if self.split_side == Some(SplitSide::Left) {
+            return Vec::new();
+        }
+
+        let debug_rows = self
+            .editor
+            .read(cx)
+            .highlighted_rows::<ActiveDebugLine>(cx)
+            .map(|(range, _)| {
+                range
+                    .start
+                    .to_display_point(&snapshot.display_snapshot)
+                    .row()
+            })
+            .filter(|row| rows.contains(row))
+            .collect::<Vec<_>>();
+        debug_rows
+            .into_iter()
+            .map(|row| {
+                // The arrow is where the fold toggle of the line would be.
+                if let Some(crease_toggle) = crease_toggles.get_mut((row.0 - rows.start.0) as usize)
+                {
+                    *crease_toggle = None;
+                }
+                let mut arrow = div()
+                    .debug_selector(|| "execution-arrow".into())
+                    .child(
+                        Icon::new(IconName::ArrowRight)
+                            .size(IconSize::Small)
+                            .color(Color::Warning),
+                    )
+                    .into_any_element();
+                let arrow_size = arrow.layout_as_root(AvailableSpace::min_size(), window, cx);
+                let origin = gutter_hitbox.origin
+                    + point(
+                        gutter_dimensions.width - gutter_dimensions.right_padding + px(1.),
+                        line_height * (row.as_f64() - scroll_position.y) as f32
+                            + (line_height - arrow_size.height) / 2.,
+                    );
+                arrow.prepaint_as_root(origin, AvailableSpace::min_size(), window, cx);
+                arrow
+            })
+            .collect()
     }
 
     fn prepaint_expand_toggles(
@@ -5791,6 +5849,10 @@ impl EditorElement {
 
         for test_indicator in layout.test_indicators.iter_mut() {
             test_indicator.paint(window, cx);
+        }
+
+        for arrow in layout.execution_arrows.iter_mut() {
+            arrow.paint(window, cx);
         }
 
         if let Some(diff_review_button) = layout.diff_review_button.as_mut() {
@@ -10229,6 +10291,18 @@ impl Element for EditorElement {
                             self.layout_feather_popup(&snapshot, content_origin, window, cx)
                         });
 
+                    let execution_arrows = self.layout_execution_arrows(
+                        &mut crease_toggles,
+                        line_height,
+                        &gutter_dimensions,
+                        scroll_position,
+                        start_row..end_row,
+                        &gutter_hitbox,
+                        &snapshot,
+                        window,
+                        cx,
+                    );
+
                     window.with_element_namespace("crease_toggles", |window| {
                         self.prepaint_crease_toggles(
                             &mut crease_toggles,
@@ -10447,6 +10521,7 @@ impl Element for EditorElement {
                         breakpoints,
                         diff_review_button,
                         crease_toggles,
+                        execution_arrows,
                         crease_trailers,
                         tab_invisible,
                         space_invisible,
@@ -10661,6 +10736,7 @@ pub struct EditorLayout {
     breakpoints: Vec<AnyElement>,
     diff_review_button: Option<AnyElement>,
     crease_toggles: Vec<Option<AnyElement>>,
+    execution_arrows: Vec<AnyElement>,
     expand_toggles: Vec<Option<(AnyElement, gpui::Point<Pixels>)>>,
     diff_hunk_controls: Vec<AnyElement>,
     crease_trailers: Vec<Option<CreaseTrailerLayout>>,
@@ -11872,6 +11948,7 @@ mod tests {
         NavigationOverlayLabel, NavigationTargetOverlay, SelectionEffects,
         display_map::{BlockPlacement, BlockProperties, DisplayMap},
         editor_tests::{init_test, update_test_language_settings},
+        test::editor_test_context::EditorTestContext,
     };
     use buffer_diff::BufferDiff;
     use gpui::{
@@ -13448,6 +13525,31 @@ mod tests {
             narrow_label_origin.x < wide_label_origin.x,
             "expected inline label to recompute its horizontal position for the wrapped row"
         );
+    }
+
+    #[gpui::test]
+    async fn test_an_arrow_marks_the_line_of_the_debugger(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let mut cx = EditorTestContext::new(cx).await;
+        cx.set_state("fn main() {\n    ˇlet total = 1;\n}\n");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("execution-arrow").is_none());
+
+        cx.update_editor(|editor, window, cx| {
+            let position = editor
+                .buffer()
+                .read(cx)
+                .snapshot(cx)
+                .anchor_before(Point::new(1, 4));
+            editor.go_to_line::<ActiveDebugLine>(
+                position,
+                |cx| cx.theme().colors().editor_debugger_active_line_background,
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("execution-arrow").is_some());
     }
 
     #[gpui::test]
