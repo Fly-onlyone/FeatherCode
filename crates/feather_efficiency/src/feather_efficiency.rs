@@ -1096,6 +1096,8 @@ mod windows_tests {
 
     #[test]
     fn test_efficiency_mode_keeps_normal_priority_and_throttles_power() -> Result<()> {
+        // As at Feather's start. A test runner can give the tests another class than normal.
+        util::process::reset_to_normal_priority(std::process::id());
         let throttling = SystemProcessThrottling;
         throttling.set_current_process_efficiency(true)?;
         let result = check_efficiency_mode_and_children();
@@ -1106,9 +1108,10 @@ mod windows_tests {
     }
 
     fn check_efficiency_mode_and_children() -> Result<()> {
+        let own_priority_class = priority_class(std::process::id())?;
         anyhow::ensure!(
-            priority_class(std::process::id())? == NORMAL_PRIORITY_CLASS.0,
-            "the test process does not keep normal priority"
+            own_priority_class == NORMAL_PRIORITY_CLASS.0,
+            "the test process does not keep normal priority, its class is {own_priority_class:#x}"
         );
         anyhow::ensure!(
             current_process_is_throttled()?,
@@ -1173,6 +1176,8 @@ mod windows_tests {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        // The thread that takes the time must not wait for a processor itself.
+        util::process::reset_to_normal_priority(std::process::id());
         let mut answering = command.spawn()?;
         let waited = time_an_answer_while_busy(&mut answering);
         answering.kill()?;
