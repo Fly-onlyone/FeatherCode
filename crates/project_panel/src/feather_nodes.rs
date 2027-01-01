@@ -1007,13 +1007,14 @@ impl ProjectPanel {
         let id = row.node.id.clone();
         let is_selected = self.selected_node() == Some(&id);
         let colors = get_item_color(false, cx);
+        let selected_color = colors.selected(self.has_keyboard(window, cx));
         let background = if is_selected {
-            colors.marked
+            selected_color
         } else {
             colors.default
         };
         let hover = if is_selected {
-            colors.marked
+            selected_color
         } else {
             colors.hover
         };

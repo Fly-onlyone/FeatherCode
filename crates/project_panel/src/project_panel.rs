@@ -719,6 +719,8 @@ struct ItemColors {
     pressed: Hsla,
     drag_over: Hsla,
     marked: Hsla,
+    // Feather: the fill of a selected row while the panel has no focus.
+    unfocused: Hsla,
     focused: Hsla,
 }
 
@@ -732,19 +734,31 @@ fn get_item_color(is_sticky: bool, cx: &App) -> ItemColors {
 
     // Feather: the state layers, selected fill and focus color of `ListItem`. They are laid over
     // the row's own background, because a sticky row must stay opaque over the rows under it.
+    // The color of the theme, because `blend` keeps the alpha that a background image takes away.
+    let under_selection = if is_sticky {
+        default
+    } else {
+        cx.solid_theme().colors().panel_background
+    };
     ItemColors {
         default,
         hover: hover_state_layer(default, cx),
         pressed: pressed_state_layer(default, cx),
-        // The color of the theme, because `blend` keeps the alpha that a background image takes away.
-        marked: if is_sticky {
-            default
-        } else {
-            cx.solid_theme().colors().panel_background
-        }
-        .blend(colors.ghost_element_selected),
+        marked: under_selection.blend(colors.ghost_element_selected),
+        // Less, and it would look like the row under the pointer.
+        unfocused: under_selection.blend(colors.ghost_element_selected.opacity(0.75)),
         focused: focus_ring_color(cx),
         drag_over: colors.drop_target_background,
+    }
+}
+
+impl ItemColors {
+    fn selected(&self, has_focus: bool) -> Hsla {
+        if has_focus {
+            self.marked
+        } else {
+            self.unfocused
+        }
     }
 }
 
@@ -1222,6 +1236,11 @@ impl ProjectPanel {
         if !self.focus_handle.contains_focused(window, cx) {
             cx.emit(Event::Focus);
         }
+    }
+
+    /// Feather: whether the keys that are typed go to the panel.
+    fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        window.is_window_active() && self.contains_focus(window, cx)
     }
 
     /// Whether keyboard focus is within the panel, including a deployed context menu.
@@ -6286,20 +6305,25 @@ impl ProjectPanel {
         let depth = details.depth;
         let worktree_id = details.worktree_id;
 
-        let bg_color = if is_marked {
-            item_colors.marked
+        // Feather: the selected row is filled, also without a mark. While other rows are marked, a
+        // secondary click has just taken its mark away.
+        let is_filled = is_marked || (is_active && self.marked_entries.is_empty());
+        let selected_color = item_colors.selected(self.has_keyboard(window, cx));
+
+        let bg_color = if is_filled {
+            selected_color
         } else {
             item_colors.default
         };
 
-        let bg_hover_color = if is_marked {
-            item_colors.marked
+        let bg_hover_color = if is_filled {
+            selected_color
         } else {
             item_colors.hover
         };
 
-        let bg_pressed_color = if is_marked {
-            item_colors.marked
+        let bg_pressed_color = if is_filled {
+            selected_color
         } else {
             item_colors.pressed
         };
