@@ -8,9 +8,15 @@ use gpui::{App, Entity, EntityId, WeakEntity};
 use project::Project;
 use terminal::TaskStatus;
 use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
+#[cfg(windows)]
+use util::ResultExt as _;
 use workspace::MultiWorkspace;
 
 pub fn init(cx: &mut App) {
+    // Before the first window is made, which is what it covers.
+    #[cfg(windows)]
+    feather_efficiency::keep_windows_drawing().log_err();
+
     let agent_threads = Rc::new(RefCell::new(Vec::<WeakEntity<AcpThread>>::new()));
     cx.observe_new({
         let agent_threads = agent_threads.clone();

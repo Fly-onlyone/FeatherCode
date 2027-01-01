@@ -6741,7 +6741,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui",
+ "gpui_platform",
  "log",
+ "raw-window-handle",
  "settings",
  "sysinfo 0.39.6",
  "util",

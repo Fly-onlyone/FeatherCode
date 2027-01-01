@@ -1,3 +1,8 @@
+#[cfg(windows)]
+mod minimized_windows;
+#[cfg(windows)]
+pub use minimized_windows::{keep_windows_drawing, window_state};
+
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::Rc,
