@@ -1504,7 +1504,8 @@ if (Test-Path -LiteralPath '__PROJECT__\out\response.json') { "response=$([IO.Fi
 # ---------------------------------------------------------------- T6, the tray
 function Get-TrayProcesses {
     $code = @'
-Get-CimInstance Win32_Process -Filter "Name='feathercode-tray.exe'" | ForEach-Object {
+# A look for updates is a process of its own, which ends by itself.
+Get-CimInstance Win32_Process -Filter "Name='feathercode-tray.exe'" | Where-Object { "$($_.CommandLine)" -notmatch '--check' } | ForEach-Object {
     $memory = (Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$($_.ProcessId)").WorkingSetPrivate
     "tray=$($_.ProcessId);popup=$([bool]("$($_.CommandLine)" -match '--popup'));bytes=$memory"
 }
@@ -1563,12 +1564,20 @@ function Get-TrayLog {
     if ($text) { "tray.log:`n$text" } else { "tray.log is absent or empty" }
 }
 
+# The tray program by a shortcut, as a user who has pinned it to the taskbar starts it. When the icon
+# is there already, only such a start opens the popup.
+function Start-TrayByShortcut {
+    [void](Invoke-GuestCode -Code "`$link = (New-Object -ComObject WScript.Shell).CreateShortcut('C:\vmtest\tray.lnk'); `$link.TargetPath = '$($app.Target)\tools\feathercode-tray.exe'; `$link.Save()")
+    Start-GuestExe -Exe "C:\Windows\explorer.exe" -Arguments "C:\vmtest\tray.lnk"
+}
+
 # Start the program that shows the popup and wait for its window. The crash
 # entries are looked at only after it had time to fail.
 function Open-TrayPopup {
     param([string[]]$Arguments = @())
     $since = Get-GuestTime
-    Start-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe" -Arguments $Arguments
+    if ($Arguments) { Start-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe" -Arguments $Arguments }
+    else { Start-TrayByShortcut }
     $script:popup = $null
     [void](Wait-Step "the popup's window" 15 { $script:popup = Get-TrayPopupWindow; $script:popup })
     # The list of releases comes from GitHub after the window is there.
@@ -1643,7 +1652,7 @@ function Invoke-TrayGroup {
         Set-Check $ok "tray processes: $($processes.Count); private working set of the icon: $($icon.Megabytes -join ', ') MB (limit 30 MB)"
     }
 
-    Invoke-Step -Id "T6.2" -Title "A second start opens the popup" -Expect "a window that stays, with the project on its Projects page; Escape closes it" -LimitSec 75 {
+    Invoke-Step -Id "T6.2" -Title "A second start by a shortcut opens the popup" -Expect "a window that stays, with the project on its Projects page; Escape closes it" -LimitSec 75 {
         $popup = Open-TrayPopup
         Add-Picture "tray-popup"
         $closed = $false

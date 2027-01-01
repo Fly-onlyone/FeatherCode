@@ -7289,7 +7289,7 @@ $graphics.Clear([System.Drawing.Color]::Tomato)
         $popup = Get-TrayPopupWindow
         if ($popup) { Set-TrayFocus $popup; Send-Keys "esc" }
         Wait-Settled "the popup closes" 2
-        Start-GuestExe -Exe $tray
+        Start-TrayByShortcut
         [void](Wait-Step "the popup's window" 15 { $script:popup = Get-TrayPopupWindow; $script:popup })
         Add-Picture "popup-second-at-once"
         Hold-For 6 -Reason "T51.10: a second request would have answered by now"
@@ -10720,13 +10720,16 @@ function Invoke-OneEntryGroup {
         Add-Picture "icon-with-feather"
     }
 
-    Invoke-Step -Id "T59.3" -Title "The icon runs already: Feather starts again" -Expect "the same tray process, and no tray window" -LimitSec 150 {
+    Invoke-Step -Id "T59.3" -Title "The icon runs already: Feather starts again, and Windows starts the tray program late" -Expect "the same tray process, and no tray window" -LimitSec 150 {
         Start-WithIcon $project
         $before = @(Get-TrayProcesses)
         Stop-App
         $script:openProject = ""
         Start-Feather $project
         Hold-For 8 -Reason "T59.3: a second tray program, or its window, would show"
+        # As Windows does it after the sign-in, when Feather was quicker.
+        Start-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe"
+        Hold-For 8 -Reason "T59.3: the tray window would show over Feather"
         $after = @(Get-TrayProcesses)
         Set-Checks (@(New-Check "the same process" ($before.Count -eq 1 -and $after.Count -eq 1 -and $before[0].Id -eq $after[0].Id) "before $($before.Id -join ', '), after $($after.Id -join ', ')") + (Get-IconChecks))
     }

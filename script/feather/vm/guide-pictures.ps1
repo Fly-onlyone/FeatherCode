@@ -905,11 +905,11 @@ $parts["settings"] = {
 
 $parts["tray"] = {
     Close-Docks
-    Start-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe"
+    Start-TrayByShortcut
     Hold-For 8 -Reason "the tray's window and the list of releases"
     $popup = Get-TrayPopupWindow
     if (-not $popup) {
-        Start-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe"
+        Start-TrayByShortcut
         Hold-For 6 -Reason "the tray's window"
         $popup = Get-TrayPopupWindow
     }
@@ -919,7 +919,7 @@ $parts["tray"] = {
     Get-GuidePicture "tray-older-versions" 3
     Send-Keys "esc"
     if (-not (Get-TrayPopupWindow)) {
-        Start-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe"
+        Start-TrayByShortcut
         Hold-For 5 -Reason "the tray's window"
     }
     Show-TrayProjects (Get-TrayPopupWindow)
@@ -967,7 +967,7 @@ $parts["agents"] = {
     Send-Keys "alt+f4"
     Start-Sleep 3
     Get-GuidePicture "agents-still-working-notification" 1
-    Start-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe"
+    Start-TrayByShortcut
     Start-Sleep 6
     Get-GuidePicture "tray-agents" 2
     [void](Invoke-GuestCode -Code "Get-Process feathercode, feathercode-tray -ErrorAction SilentlyContinue | Stop-Process -Force; Get-CimInstance Win32_Process -Filter `"Name='powershell.exe'`" | Where-Object { `$_.CommandLine -match 'claude-impl' } | ForEach-Object { Stop-Process -Id `$_.ProcessId -Force }; Remove-Item `"`$env:LOCALAPPDATA\FeatherCode\background_agents.json`" -Force -ErrorAction SilentlyContinue" -InProcess)
