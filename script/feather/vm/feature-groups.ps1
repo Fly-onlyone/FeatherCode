@@ -1605,7 +1605,7 @@ function Show-TrayOlderVersions {
 function Initialize-TrayProject {
     Install-IfMissing
     if (-not $script:openedProjects.Count) {
-        $project = "$guestHome\Documents\Feather tray"
+        $project = "$guestHome\Documents\Feather icon"
         [void](Invoke-GuestCode -Code "New-Item -ItemType Directory -Force '$project' | Out-Null; [IO.File]::WriteAllText('$project\readme.txt', 'tray')")
         Set-GuestSettings
         $script:openProject = ""
@@ -1616,6 +1616,8 @@ function Initialize-TrayProject {
     if (@(Get-AppWindows).Count) { Close-AllWindows }
     Stop-App
     $script:openProject = ""
+    # Feather has brought the icon back, and the steps start the tray program themselves.
+    if (Test-GuestProcess "feathercode-tray") { [void](Invoke-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe" -Arguments "--quit" -TimeoutSec 20) }
 }
 
 function Invoke-TrayGroup {
