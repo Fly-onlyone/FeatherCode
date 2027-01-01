@@ -4572,7 +4572,7 @@ $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         } finally { $script:guestExtraPath = "" }
     }
 
-    Invoke-Step -Id "T40.6" -Title "A session that Claude Code runs in the background" -Expect "a click joins it with 'claude attach' and asks nothing; closing the window asks nothing and leaves it" -LimitSec 240 {
+    Invoke-Step -Id "T40.6" -Title "A session that Claude Code runs in the background" -Expect "a click joins it with 'claude attach' and asks nothing; one that ended in its open tab is resumed; closing the window asks nothing and leaves it" -LimitSec 420 {
         $code = @'
 $process = Start-Process powershell -ArgumentList '-NoProfile', '-NoExit' -WindowStyle Hidden -PassThru
 New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude\sessions" | Out-Null
@@ -4602,6 +4602,33 @@ $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             $line = @(Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' }) -join ' | '
             Wait-Settled "the terminal" 3
             Add-Picture "background-session-tab"
+            # It ends while its tab is open: the client and the process go, and the shell stays.
+            Skip-ClaudeLines
+            Send-Text "exit"
+            Send-Keys "enter"
+            [void](Invoke-GuestCode -Code "Move-Item `"`$env:USERPROFILE\.claude\sessions\$other.json`" C:\vmtest\background-session.json -Force" -InProcess)
+            Hold-For 6 -Reason "T40.6: Feather looks at the session again"
+            Add-Picture "background-session-ended"
+            Show-SessionList
+            Select-Named "Third made up, *"
+            [void](Wait-Step "the session is resumed" 30 { Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' } })
+            $resumed = @(Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' }) -join ' | '
+            Add-Picture "background-session-resumed"
+            # And it runs in the background again.
+            Send-Text "exit"
+            Send-Keys "enter"
+            Hold-For 12 -Reason "T40.6: the agent has ended"
+            [void](Invoke-GuestCode -Code "Move-Item C:\vmtest\background-session.json `"`$env:USERPROFILE\.claude\sessions\$other.json`" -Force" -InProcess)
+            Close-AllWindows
+            $script:openProject = ""
+            Start-Feather $project
+            Show-SessionList
+            [void](Get-ControlPoint "Third made up, *in the background*" 35)
+            Skip-ClaudeLines
+            Select-Named "Third made up, *"
+            [void](Wait-Step "it is joined again" 30 { Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' } })
+            $again = @(Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' }) -join ' | '
+            Wait-Settled "the terminal" 3
             Show-GuestWindow -ProcessName $app.Process | Out-Null
             Send-Keys "alt+f4"
             $closed = Wait-Step "no window and no question" 12 { -not @(Get-AppWindows).Count }
@@ -4616,6 +4643,8 @@ $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             (New-Check "'In background' on the row" $marked $seen),
             (New-Check "no question before it opens" (-not $asked) "a question"),
             (New-Check "claude attach 671f77ee, without other arguments" ($start -and $line -match 'start arguments=attach 671f77ee\s*$') $line),
+            (New-Check "resumed by a click after it ended in its open tab" ($resumed -match "--resume $thirdSession") $resumed),
+            (New-Check "joined again after a restart of Feather" ($again -match 'start arguments=attach 671f77ee\s*$') $again),
             (New-Check "the window closes without a question" $closed "a window stayed"),
             (New-Check "the session in the background still runs" $lives "it ended")) -Look "'In background' on the row in 'background-session-list'; the tab shows that the agent waits"
     }
