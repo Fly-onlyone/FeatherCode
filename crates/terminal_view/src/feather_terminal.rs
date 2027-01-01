@@ -238,6 +238,7 @@ fn open_shell_list(view: Entity<TerminalView>, window: &mut Window, cx: &mut App
 /// The arrow beside "+": a tab with another shell, which stays the choice of that tab only.
 pub(crate) fn new_session_menu(
     panel: WeakEntity<TerminalPanel>,
+    pane: Entity<Pane>,
     handle: PopoverMenuHandle<ContextMenu>,
     focus_handle: FocusHandle,
 ) -> impl IntoElement {
@@ -251,6 +252,10 @@ pub(crate) fn new_session_menu(
         .anchor(Anchor::TopRight)
         .with_handle(handle)
         .menu(move |window, cx| {
+            // The shell goes to this pane, also while another one had the focus last.
+            panel
+                .update(cx, |panel, _| panel.active_pane = pane.clone())
+                .log_err();
             // A shell of this computer is no shell of a remote project.
             let is_local = panel.upgrade().is_some_and(|panel| {
                 let workspace = panel.read(cx).workspace.upgrade();

@@ -148,6 +148,8 @@ impl TerminalPanel {
                 // Feather: "+" opens a tab at once, and the arrow beside it lists the shells.
                 // Both stay without the focus, at the place where they are with it.
                 let new_terminal_focus = focus_handle.clone();
+                let new_terminal_panel = terminal_panel.clone();
+                let new_terminal_pane = cx.entity();
                 let new_terminal_buttons = h_flex()
                     .gap(DynamicSpacing::Base02.rems(cx))
                     .child(
@@ -162,6 +164,14 @@ impl TerminalPanel {
                                 )
                             })
                             .on_click(move |_, window, cx| {
+                                // Without the focus, the new terminal would else go to the pane
+                                // that had it last, or to the editor area.
+                                new_terminal_panel
+                                    .update(cx, |panel, _| {
+                                        panel.active_pane = new_terminal_pane.clone();
+                                    })
+                                    .log_err();
+                                window.focus(&new_terminal_focus, cx);
                                 new_terminal_focus.dispatch_action(
                                     &workspace::NewTerminal::default(),
                                     window,
@@ -171,6 +181,7 @@ impl TerminalPanel {
                     )
                     .child(feather_terminal::new_session_menu(
                         terminal_panel.clone(),
+                        cx.entity(),
                         pane.new_item_context_menu_handle.clone(),
                         focus_handle,
                     ));
