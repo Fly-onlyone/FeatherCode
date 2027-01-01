@@ -43,18 +43,18 @@ The release page has the SHA-256 checksum, and [Building on Windows](#building-o
 - **Git:** commits of single lines, changelists, shelf and stash, one log for several repositories, interactive rebase, worktrees and conflicts in three panes. [Git](https://fly-3.gitbook.io/feather/git)
 - **Databases:** PostgreSQL, MySQL, MariaDB and SQLite with consoles, editable tables, import, export and diagrams. [Databases](https://fly-3.gitbook.io/feather/databases)
 - **HTTP client:** `.http` files with environments, scripts and tests, history, cookies, cURL and OpenAPI. [HTTP client](https://fly-3.gitbook.io/feather/http-client)
-- **AI agents:** sessions in a chat view or a terminal, each on a branch of its own if you like, with review of the changes. They finish their work after you close the window. [AI agents](https://fly-3.gitbook.io/feather/agents)
+- **AI agents:** sessions in a chat view or a terminal, each on a branch of its own if you like, with review of the changes. They finish their work after you close the window, and Claude Code in a terminal can check, format and rename code through Feather. [AI agents](https://fly-3.gitbook.io/feather/agents)
 - **Tray application:** recent projects, updates, the way back to an older version, and the agents that still work. [Tray application](https://fly-3.gitbook.io/feather/tray)
 - **Private by default:** no account, no usage tracking, crash reports off until you turn them on, and optional [Backup and Sync](https://fly-3.gitbook.io/feather/reference/backup-and-sync) through one file. [Privacy](https://fly-3.gitbook.io/feather/reference/privacy)
 
 ## Roadmap
 
-- After 1.0.1: [what is open for the next release](docs/next-release.md).
+- After 1.1.0: [what is open for the next release](docs/next-release.md).
 - Code-signed installers.
 
 ## Performance
 
-Feather is built to start quickly and stay light. While it sits in the background it lowers its own CPU priority and power use, and returns to full speed the moment its window is focused.
+Feather is built to start quickly and stay light. While it sits in the background it uses less power, and returns to full speed the moment its window is focused.
 
 ## Building on Windows
 

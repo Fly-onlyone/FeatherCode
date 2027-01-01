@@ -1,10 +1,10 @@
 # Plan for the next release
 
-What is still open after 1.0.1. Tick an item when its change is on `feather`, and move what does not fit to [Later](#later).
+What is still open after 1.1.0. Tick an item when its change is on `feather`, and move what does not fit to [Later](#later).
 
 What Feather does not do at all is in the guide, in [Known limits](guide/reference/known-limits.md).
 
-## First in 1.1.0: a Packages tool window
+## Planned after the agent features: a Packages tool window
 
 Feather only lists packages, under **External Libraries**, and completes versions in `package.json`. A tool window shall manage them, as Python Packages in PyCharm, NuGet in Rider and the Cargo window in RustRover do.
 
