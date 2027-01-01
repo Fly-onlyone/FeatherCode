@@ -7488,7 +7488,7 @@ function Invoke-OverOldGroup {
     $older = "$guestHome\Documents\Feather earlier"
     $settingsFile = "$guestHome\AppData\Roaming\FeatherCode\settings.json"
     $oldSetup = "$guestHome\Downloads\FeatherCode-published.exe"
-    Start-PackageGroup -Minutes 28
+    Start-PackageGroup -Minutes 36
 
     Invoke-Step -Id "T52.0" -Title "The published version alone in the guest" -Expect "the candidate is uninstalled, its data is removed, the published version is installed" -LimitSec 400 -Setup {
         if (-not $UpdateFrom) { Set-Verdict -Status inconclusive -Observed "no -UpdateFrom installer"; $script:groupEnd = Get-AwakeSeconds; return }
@@ -7583,9 +7583,22 @@ if ($file) {
         }
         Hold-For 10 -Reason "T52.3: the tray finishes its work"
         Add-Picture "back-installed"
-        Set-Checks (@((New-Check "the tray asks first" $asked $question),
-                (New-Check "version $oldVersion is installed" $done $script:backVersion)) + @(Get-KeptChecks "back")) `
+        $newVersion = "$((Get-Item $Installer).VersionInfo.ProductVersion)".Trim()
+        $copies = Invoke-GuestCode -Code "Get-ChildItem `"`$env:LOCALAPPDATA\FeatherCode\db\backups`" | ForEach-Object { `"copy=`$(`$_.Name) `$(`$_.Length)`" }; 'listed'" -InProcess
+        Set-Checks (@((New-Check "the tray asks first, and names the agent sessions" ($asked -and $question -like "*list of agent sessions*") $question),
+                (New-Check "version $oldVersion is installed" $done $script:backVersion),
+                (New-Check "the database of $newVersion is kept as a copy" ($copies -match "copy=$([regex]::Escape($newVersion))\.sqlite [1-9]") $copies)) + @(Get-KeptChecks "back")) `
             -Look "'back-after' has the tabs of 'kept-before' and the font size; the session in 'back-sessions'" -Output ((Get-TrayLog) -join "`n")
+    }
+
+    Invoke-Step -Id "T52.4" -Title "The candidate once more, after the way back" -Expect "it starts, and the settings, projects, tabs and session are there" -LimitSec 400 {
+        Close-AllWindows
+        Stop-App
+        $run = Invoke-GuestSetup -Exe $guestSetup -LogName "setup-again"
+        $newVersion = "$((Get-Item $Installer).VersionInfo.ProductVersion)".Trim()
+        $version = Get-ProgramVersion
+        Set-Checks (@(New-Check "the setup of the candidate ends well" ($run.Output -match 'setup exit: 0' -and $version -like "$newVersion*") "$($run.Output) $version") + @(Get-KeptChecks "again")) `
+            -Look "'again-after' has the tabs of 'kept-before' and the font size; the session in 'again-sessions'"
     }
 
     Stop-App
