@@ -21,6 +21,7 @@ sysinfo.workspace = true
 util.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6.2"
 windows.workspace = true
 
 [dev-dependencies]

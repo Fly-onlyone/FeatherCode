@@ -23,8 +23,9 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     UI::WindowsAndMessaging::{
         CallWindowProcW, GWLP_WNDPROC, GetClientRect, GetWindowPlacement, SIZE_MINIMIZED,
-        SIZE_RESTORED, SW_HIDE, SW_SHOW, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SendMessageW,
-        SetWindowLongPtrW, SetWindowPlacement, ShowWindow, WINDOWPLACEMENT, WM_SIZE, WNDPROC,
+        SIZE_RESTORED, SW_HIDE, SW_SHOW, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE,
+        SendMessageW, SetWindowLongPtrW, SetWindowPlacement, ShowWindow, WINDOWPLACEMENT, WM_SIZE,
+        WNDPROC,
     },
 };
 
@@ -44,6 +45,8 @@ struct FramesDrawn {
     /// The kinds of the `WM_SIZE` messages that Windows itself sent meanwhile.
     sizes_of_hide_and_show: Vec<u32>,
     after_two_minimized_messages: usize,
+    after_many_with_hiding_and_showing: usize,
+    state: String,
 }
 
 static SIZES: Mutex<Vec<u32>> = Mutex::new(Vec::new());
@@ -117,8 +120,16 @@ fn test_a_window_draws_after_it_was_told_twice_that_it_is_minimized() -> Result<
     assert!(
         drawn.at_first > 0
             && drawn.after_hide_and_show > 0
-            && drawn.after_two_minimized_messages > 0,
+            && drawn.after_two_minimized_messages > 0
+            && drawn.after_many_with_hiding_and_showing > 0,
         "the window stopped drawing: {drawn:?}"
+    );
+    // The report for the log has what was sent, also what GPUI never heard of.
+    assert!(
+        drawn.state.starts_with("minimized: false, visible: true")
+            && drawn.state.contains("minimized, minimized, minimized"),
+        "{}",
+        drawn.state
     );
     Ok(())
 }
@@ -168,22 +179,39 @@ async fn minimize_and_restore(
     // SAFETY: `client` is writable for the whole call.
     unsafe { GetClientRect(handle, &mut client) }?;
     let restored_size = LPARAM(((client.bottom << 16) | client.right) as isize);
-    for (kind, new_size) in [
-        (SIZE_MINIMIZED, LPARAM(0)),
-        (SIZE_MINIMIZED, LPARAM(0)),
-        (SIZE_RESTORED, restored_size),
-    ] {
-        // SAFETY: the window is this test's, and the message holds numbers only.
-        unsafe { SendMessageW(handle, WM_SIZE, Some(WPARAM(kind as usize)), Some(new_size)) };
-    }
+    send_size(handle, SIZE_MINIMIZED, LPARAM(0));
+    send_size(handle, SIZE_MINIMIZED, LPARAM(0));
+    send_size(handle, SIZE_RESTORED, restored_size);
     let after_two_minimized_messages = count_frames(window, frames, cx).await?;
+
+    // Several in a row, mixed with hiding and showing, as a screen that turns off and on again can
+    // send them while the user closes and opens the window.
+    // SAFETY: the window is this test's. The results are its visibility before each call.
+    unsafe {
+        let _ = ShowWindow(handle, SW_SHOWMINNOACTIVE);
+        for show in [SW_HIDE, SW_SHOWNA, SW_HIDE, SW_SHOWNA] {
+            send_size(handle, SIZE_MINIMIZED, LPARAM(0));
+            let _ = ShowWindow(handle, show);
+            send_size(handle, SIZE_MINIMIZED, LPARAM(0));
+        }
+        let _ = ShowWindow(handle, SW_SHOWNOACTIVATE);
+    }
+    let after_many_with_hiding_and_showing = count_frames(window, frames, cx).await?;
+    let state = window.update(cx, |_, window, _| feather_efficiency::window_state(window))??;
 
     Ok(FramesDrawn {
         at_first,
         after_hide_and_show,
         sizes_of_hide_and_show,
         after_two_minimized_messages,
+        after_many_with_hiding_and_showing,
+        state,
     })
+}
+
+fn send_size(window: HWND, kind: u32, new_size: LPARAM) {
+    // SAFETY: the window is this test's, and the message holds numbers only.
+    unsafe { SendMessageW(window, WM_SIZE, Some(WPARAM(kind as usize)), Some(new_size)) };
 }
 
 async fn count_frames(

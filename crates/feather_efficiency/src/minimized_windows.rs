@@ -8,15 +8,17 @@
 
 use std::ffi::c_void;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow, bail};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use util::ResultExt as _;
 use windows::{
     Win32::{
         Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM},
         System::Threading::GetCurrentThreadId,
         UI::WindowsAndMessaging::{
-            CallNextHookEx, CallWindowProcW, GWLP_WNDPROC, GetClassNameW, GetPropW, HCBT_CREATEWND,
-            RemovePropW, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SetPropW,
+            CallNextHookEx, CallWindowProcW, GWLP_WNDPROC, GetClassNameW, GetPropW,
+            GetSystemMetrics, HCBT_CREATEWND, IsIconic, IsWindowVisible, RemovePropW,
+            SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SM_CMONITORS, SetPropW,
             SetWindowLongPtrW, SetWindowsHookExW, WH_CBT, WM_NCDESTROY, WM_SIZE, WNDPROC,
         },
     },
@@ -28,6 +30,9 @@ const GPUI_WINDOW_CLASS: &str = "Zed::Window";
 const PROCEDURE_BEHIND: PCWSTR = w!("FeatherProcedureBehind");
 /// Present while the last size that GPUI was told is that of a minimized window.
 const TOLD_MINIMIZED: PCWSTR = w!("FeatherToldMinimized");
+/// The last `WM_SIZE` messages of a window, the newest in the lowest four bits, each as its kind
+/// plus one.
+const LAST_SIZES: PCWSTR = w!("FeatherLastSizes");
 
 /// Covers every GPUI window that the calling thread makes from now on.
 pub fn keep_windows_drawing() -> Result<()> {
@@ -36,6 +41,42 @@ pub fn keep_windows_drawing() -> Result<()> {
     unsafe { SetWindowsHookExW(WH_CBT, Some(watch_new_windows), None, GetCurrentThreadId()) }
         .context("failed to watch for new windows")?;
     Ok(())
+}
+
+/// What Windows knows of a window, for the log of one that stopped drawing.
+pub fn window_state(window: &gpui::Window) -> Result<String> {
+    // `gpui::Window` has a method of the same name.
+    let handle = HasWindowHandle::window_handle(window)
+        .map_err(|error| anyhow!("the window has no native handle: {error}"))?;
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        bail!("the window has no Win32 handle");
+    };
+    let window = HWND(handle.hwnd.get() as *mut c_void);
+    // SAFETY: the handle is that of a window which exists, and the calls only read.
+    let (is_minimized, is_visible, screens, mut history) = unsafe {
+        (
+            IsIconic(window).as_bool(),
+            IsWindowVisible(window).as_bool(),
+            GetSystemMetrics(SM_CMONITORS),
+            GetPropW(window, LAST_SIZES).0 as usize,
+        )
+    };
+    let mut sizes = Vec::new();
+    while history != 0 {
+        sizes.push(match (history & 0xf) as u32 - 1 {
+            SIZE_RESTORED => "restored",
+            SIZE_MINIMIZED => "minimized",
+            SIZE_MAXIMIZED => "maximized",
+            _ => "other",
+        });
+        history >>= 4;
+    }
+    sizes.reverse();
+    Ok(format!(
+        "minimized: {is_minimized}, visible: {is_visible}, screens: {screens}, last size \
+         messages: {}",
+        sizes.join(", ")
+    ))
 }
 
 unsafe extern "system" fn watch_new_windows(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -87,11 +128,13 @@ unsafe extern "system" fn window_procedure(
             std::mem::transmute::<*mut c_void, WNDPROC>(GetPropW(window, PROCEDURE_BEHIND).0);
         let mut times = 1;
         if message == WM_SIZE {
+            note_size(window, wparam.0 as u32);
             times = times_to_tell(window, wparam.0 as u32);
         } else if message == WM_NCDESTROY {
             // Windows asks for the properties of a window to be removed before it ends. Neither
             // call can fail in a way that matters then, and most windows were never minimized.
             let _ = RemovePropW(window, TOLD_MINIMIZED);
+            let _ = RemovePropW(window, LAST_SIZES);
             let _ = RemovePropW(window, PROCEDURE_BEHIND);
         }
         let mut answer = LRESULT(0);
@@ -99,6 +142,15 @@ unsafe extern "system" fn window_procedure(
             answer = CallWindowProcW(behind, window, message, wparam, lparam);
         }
         answer
+    }
+}
+
+fn note_size(window: HWND, kind: u32) {
+    // SAFETY: the window is the one whose procedure runs. The value is a number, never followed.
+    unsafe {
+        let history = GetPropW(window, LAST_SIZES).0 as usize;
+        let history = (history << 4) | ((kind as usize + 1) & 0xf);
+        SetPropW(window, LAST_SIZES, Some(HANDLE(history as *mut c_void))).log_err();
     }
 }
 
