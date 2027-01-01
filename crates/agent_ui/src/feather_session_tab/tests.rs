@@ -457,7 +457,7 @@ async fn test_a_restored_tab_leaves_a_session_alone_that_runs_elsewhere(cx: &mut
     let (window, mut cx) = open_window(cx).await;
     let cx = &mut cx;
     let session = save_terminal(path!("/shown"), "First", cx);
-    cx.update(|_, cx| cx.set_global(RunsElsewhere(|_, _| Task::ready(true))));
+    cx.update(|_, cx| cx.set_global(RunsElsewhere(|_, _, _| Task::ready(true))));
     let tab = cx.update(|window, cx| new_tab(session, project_at(path!("/shown")), window, cx));
     window.workspace.update_in(cx, |workspace, window, cx| {
         workspace.add_item_to_active_pane(Box::new(tab.clone()), None, true, window, cx);

@@ -45,8 +45,6 @@ const LATENCY: Duration = Duration::from_secs(2);
 const BATCH: usize = 100;
 const MOST_PAGES: usize = 40;
 const LONGEST_RUNNING_FILE: u64 = 64 * 1024;
-/// Claude Code writes its file a moment after its process began.
-const START_TOLERANCE: i64 = 60;
 
 #[derive(Clone, Copy, Debug, RegisterSetting)]
 pub(crate) struct OutsideSessionsSettings {
@@ -147,6 +145,9 @@ pub(crate) struct Running {
     pub state: RunningState,
     /// It runs in a terminal of Feather.
     pub is_below_feather: bool,
+    /// Claude Code runs it in the background. A terminal joins that one process, so there is no
+    /// second writer.
+    pub is_in_background: bool,
 }
 
 #[derive(Default)]
@@ -774,9 +775,18 @@ fn check_running(fs: Arc<dyn Fs>, session_id: SharedString, cx: &App) -> Task<Op
 }
 
 /// For the tabs of sessions, which can be there before any list.
-pub(crate) fn runs_elsewhere(session_id: SharedString, cx: &App) -> Task<bool> {
+pub(crate) fn runs_elsewhere(
+    conversation: SessionConversation,
+    session_id: SharedString,
+    cx: &App,
+) -> Task<bool> {
     let check = check_running(<dyn Fs>::global(cx), session_id, cx);
-    cx.background_spawn(async move { check.await.is_some() })
+    let joins = matches!(conversation, SessionConversation::Terminal(_));
+    cx.background_spawn(async move {
+        check
+            .await
+            .is_some_and(|running| !(joins && running.is_in_background))
+    })
 }
 
 async fn scan(fs: &dyn Fs, sessions_folder: &Path, listed: Vec<ListedFolder>) -> Scan {
@@ -909,12 +919,9 @@ async fn read_running(fs: &dyn Fs, folder: &Path) -> HashMap<String, Running> {
         let Some(process) = processes.get(&session.process_id) else {
             continue;
         };
-        let is_older_than_process = session.started_at.is_some_and(|started_at| {
-            process.started_at as i64 > started_at.timestamp() + START_TOLERANCE
-        });
         // An agent of Feather can keep its process for a while after its chat was closed.
         let is_own_agent = process.is_below_feather && session.is_driven;
-        if is_older_than_process || is_own_agent {
+        if !session.is_of_process(process.started_at) || is_own_agent {
             continue;
         }
         let says_more = running
@@ -926,6 +933,7 @@ async fn read_running(fs: &dyn Fs, folder: &Path) -> HashMap<String, Running> {
                 Running {
                     state: session.state,
                     is_below_feather: process.is_below_feather,
+                    is_in_background: session.job_id.is_some(),
                 },
             );
         }

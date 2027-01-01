@@ -223,12 +223,16 @@ impl AgentPanel {
         }
     }
 
-    /// The terminals that end with their window: all but those whose agent says what it does, and
-    /// those that the user keeps running. Such an agent goes on without the window, or is done.
+    /// The terminals whose work ends with their window: all but those whose agent says what it does,
+    /// those that the user keeps running, and those that have only joined a session. Such an agent
+    /// goes on without the window, or is done.
     pub fn terminals_without_reports(&self, cx: &App) -> Vec<Entity<TerminalView>> {
         self.terminals
             .iter()
-            .filter(|(terminal_id, _)| !self.is_agent_session(**terminal_id, cx))
+            .filter(|(terminal_id, _)| {
+                !self.is_agent_session(**terminal_id, cx)
+                    && self.work_of_joined_session(**terminal_id).is_none()
+            })
             .map(|(_, terminal)| terminal.view.clone())
             .collect()
     }

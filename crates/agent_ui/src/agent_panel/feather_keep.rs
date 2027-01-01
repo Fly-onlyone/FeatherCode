@@ -159,6 +159,12 @@ impl AgentPanel {
     pub(super) fn has_keep_entry(&self, session: SessionConversation, cx: &App) -> bool {
         let agent = match session {
             SessionConversation::Thread(_) => None,
+            // It goes on without Feather already.
+            SessionConversation::Terminal(terminal_id)
+                if self.work_of_joined_session(terminal_id).is_some() =>
+            {
+                return false;
+            }
             SessionConversation::Terminal(terminal_id) => self.terminal_agent(terminal_id),
         };
         can_keep_running(session, agent.map_or("", |agent| agent.id), cx)

@@ -9,8 +9,8 @@ use std::{
 use acp_thread::{AgentSessionInfo, StubAgentConnection};
 use agent_client_protocol::v2::schema as acp;
 use agent_ui::{
-    Agent, AgentPanel, AgentSessionTab, RunsElsewhere, SessionConversation, SessionStore, ThreadId,
-    ThreadWork,
+    Agent, AgentPanel, AgentSessionTab, RunsElsewhere, SessionConversation, SessionStore,
+    TerminalId, ThreadId, ThreadWork,
     feather_outside_sessions::{ContinueAs, outside_thread_id},
     terminal_thread_metadata_store::TerminalThreadMetadataStore,
     test_support::StubAgentServer,
@@ -160,13 +160,20 @@ async fn say_running(
     status: &str,
     cx: &mut VisualTestContext,
 ) {
-    let content = json!({
-        "pid": process_id,
-        "sessionId": id,
-        "startedAt": Utc::now().timestamp_millis(),
-        "kind": "interactive",
-        "status": status,
-    });
+    let kind = json!({ "kind": "interactive", "status": status });
+    say_running_as(window, process_id, id, kind, cx).await;
+}
+
+async fn say_running_as(
+    window: &TestWindow,
+    process_id: u32,
+    id: &str,
+    mut content: Value,
+    cx: &mut VisualTestContext,
+) {
+    content["pid"] = json!(process_id);
+    content["sessionId"] = json!(id);
+    content["startedAt"] = json!(Utc::now().timestamp_millis());
     let path = Path::new(CLAUDE)
         .join("sessions")
         .join(format!("{process_id}.json"));
@@ -554,17 +561,60 @@ async fn a_session_that_runs_elsewhere_asks_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_session_that_claude_code_runs_in_the_background_opens_without_a_question(
+    cx: &mut TestAppContext,
+) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    // A chat would be a second writer.
+    install_chat(
+        &window,
+        StubAgentConnection::new().with_supports_load_session(true),
+        cx,
+    );
+    save(&window, SHOP, FIRST, "Fix the cart", 10, cx).await;
+    let in_background = json!({ "kind": "bg", "jobId": "671f77ee", "status": "waiting" });
+    say_running_as(&window, std::process::id(), FIRST, in_background, cx).await;
+    assert_eq!(status(&window, FIRST, cx), Status::NeedsInput);
+
+    open(&window, FIRST, None, cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(matches!(
+        tabs(&window, cx)[..],
+        [SessionConversation::Terminal(_)]
+    ));
+    // The user can still choose the chat, and then learns what can happen.
+    let again = json!({ "kind": "bg", "jobId": "0a1b2c3d", "status": "idle" });
+    save(&window, SHOP, SECOND, "Write the tests", 20, cx).await;
+    say_running_as(&window, std::process::id(), SECOND, again, cx).await;
+    open(&window, SECOND, Some(ContinueAs::Chat), cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    settle(cx);
+}
+
+#[gpui::test]
 async fn a_tab_can_ask_whether_its_session_runs_elsewhere(cx: &mut TestAppContext) {
     let (window, mut cx) = open_window(cx).await;
     let cx = &mut cx;
-    say_running(&window, std::process::id(), FIRST, "idle", cx).await;
-    for (id, runs) in [(FIRST, true), (SECOND, false)] {
+    let terminal = SessionConversation::Terminal(TerminalId::new());
+    let runs = async |conversation, id: &'static str, cx: &mut VisualTestContext| {
         let check = cx.update(|_, cx| {
             let check = cx.global::<RunsElsewhere>().0;
-            check(id.into(), cx)
+            check(conversation, id.into(), cx)
         });
-        assert_eq!(check.await, runs);
-    }
+        check.await
+    };
+    say_running(&window, std::process::id(), FIRST, "idle", cx).await;
+    assert!(runs(terminal, FIRST, cx).await);
+    assert!(runs(outside(FIRST), FIRST, cx).await);
+    assert!(!runs(terminal, SECOND, cx).await);
+
+    // A terminal joins it, and a chat would write to it as well.
+    let in_background = json!({ "kind": "bg", "jobId": "671f77ee", "status": "idle" });
+    say_running_as(&window, std::process::id(), FIRST, in_background, cx).await;
+    assert!(!runs(terminal, FIRST, cx).await);
+    assert!(runs(outside(FIRST), FIRST, cx).await);
 }
 
 #[gpui::test]

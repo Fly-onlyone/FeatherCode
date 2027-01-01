@@ -137,8 +137,10 @@ impl SessionList {
             {
                 // A terminal of Feather is no other program.
                 let is_own_terminal = running.is_below_feather
+                    && !running.is_in_background
                     && matches!(session.conversation, SessionConversation::Terminal(_));
                 session.elsewhere.running = (!is_own_terminal).then_some(running.state);
+                session.elsewhere.is_in_background = running.is_in_background;
             }
             true
         });
@@ -154,6 +156,9 @@ impl SessionList {
                 continue;
             }
             let is_local_claude = is_claude(session.agent_id.as_ref()) && session.remote.is_none();
+            let running = is_local_claude
+                .then(|| outside.running(&session.session_id))
+                .flatten();
             sessions.push(Session {
                 conversation: session.conversation,
                 project: found.project.clone(),
@@ -173,10 +178,8 @@ impl SessionList {
                 elsewhere: Elsewhere {
                     session: Some(session.clone()),
                     is_unopened: true,
-                    running: is_local_claude
-                        .then(|| outside.running(&session.session_id))
-                        .flatten()
-                        .map(|running| running.state),
+                    running: running.map(|running| running.state),
+                    is_in_background: running.is_some_and(|running| running.is_in_background),
                     branch: session.branch.clone(),
                 },
             });
@@ -223,6 +226,10 @@ impl Origin {
 pub(crate) struct OutsideOpening {
     /// The entry that the session gets first.
     entry: Option<(Rc<OutsideSession>, ContinueAs)>,
+    /// How the session goes on here.
+    form: Option<ContinueAs>,
+    /// The user has chosen the form, and not Feather.
+    is_form_chosen: bool,
     running: Task<Option<Running>>,
     agent: SharedString,
 }
@@ -230,12 +237,25 @@ pub(crate) struct OutsideOpening {
 impl OutsideOpening {
     /// Asks when another program has the session open. `None` when the user does not want it then.
     pub async fn continue_as(
-        self,
+        mut self,
         conversation: SessionConversation,
         panel: WeakEntity<AgentSessionsPanel>,
         cx: &mut AsyncWindowContext,
     ) -> Result<Option<SessionConversation>> {
-        if let Some(running) = self.running.await {
+        let mut running = self.running.await;
+        if running.is_some_and(|running| running.is_in_background) {
+            // A chat would be a second writer, and a terminal joins the one that there is.
+            if let Some((_, form)) = &mut self.entry
+                && !self.is_form_chosen
+            {
+                *form = ContinueAs::Terminal;
+                self.form = Some(ContinueAs::Terminal);
+            }
+            if self.form == Some(ContinueAs::Terminal) {
+                running = None;
+            }
+        }
+        if let Some(running) = running {
             let agent = &self.agent;
             let does = match running.state {
                 RunningState::Working => format!("{agent} works in it there."),
@@ -334,6 +354,7 @@ impl AgentSessionsPanel {
             SessionConversation::Thread(_) => Some(ContinueAs::Chat),
             SessionConversation::Terminal(_) => Some(ContinueAs::Terminal),
         };
+        let is_form_chosen = form.is_some();
         let form = form
             .or(current_form)
             .or_else(|| self.forms_of(session, cx).first().copied());
@@ -354,6 +375,8 @@ impl AgentSessionsPanel {
         };
         OutsideOpening {
             entry,
+            form,
+            is_form_chosen,
             running,
             agent: self.agent_of(session, cx).1,
         }

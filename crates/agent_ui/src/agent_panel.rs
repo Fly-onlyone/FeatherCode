@@ -37,6 +37,7 @@ use zed_actions::{
 
 mod feather_agent_terminals;
 mod feather_background;
+mod feather_background_jobs;
 mod feather_jobs;
 mod feather_keep;
 #[path = "feather_session_tab.rs"]

@@ -300,6 +300,7 @@ impl AgentSessionsPanel {
             .filter(|conversation| {
                 list.session(*conversation).is_some_and(|session| {
                     !session.elsewhere.is_unopened
+                        && !session.elsewhere.is_in_background
                         && can_keep_running(*conversation, &session.agent, cx)
                 })
             })
