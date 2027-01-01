@@ -27,10 +27,6 @@ The right end of the tab bar counts the errors, warnings and weak warnings of th
 
 Point at a mark on the scrollbar to read its problem. Click the mark to go there.
 
-## Markdown
-
-Three buttons at the right of the tab bar change what the tab of a Markdown file shows: **Editor**, **Editor and Preview** and **Preview**. `Ctrl`+`Shift`+`V` shows the preview, and `Ctrl`+`K` `V` puts it beside the editor. Press the same keys again for the editor alone. The text of the preview takes the full width; the setting `markdown_preview.limit_content_width` limits it.
-
 ## Code Vision and documentation
 
 A line above each declaration shows its usages and the author of its last change. Click the usages to list them, and the author to annotate the file. To switch each off, open **Settings**, **Editor**, **Inlay Hints**, **Code Vision**.
