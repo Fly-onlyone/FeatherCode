@@ -7,7 +7,15 @@
       "name": "Gruvbox Dark",
       "appearance": "dark",
       "style": {
-        "accents": ["#cc241dff", "#98971aff", "#d79921ff", "#458588ff", "#b16286ff", "#689d6aff", "#d65d0eff"],
+        "accents": [
+          "#cc241dff",
+          "#98971aff",
+          "#d79921ff",
+          "#458588ff",
+          "#b16286ff",
+          "#689d6aff",
+          "#d65d0eff"
+        ],
         "border": "#5b534dff",
         "border.variant": "#494340ff",
         "border.focused": "#303a36ff",
@@ -117,7 +125,7 @@
         "hidden": "#998b78ff",
         "hidden.background": "#4c4642ff",
         "hidden.border": "#544c48ff",
-        "hint": "#8c957dff",
+        "hint": "#9ea692ff",
         "hint.background": "#1e2321ff",
         "hint.border": "#303a36ff",
         "ignored": "#998b78ff",
@@ -198,7 +206,7 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#a89984ff",
+            "color": "#afa18eff",
             "font_style": null,
             "font_weight": null
           },
@@ -248,7 +256,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#8c957dff",
+            "color": "#9ea692ff",
             "font_style": null,
             "font_weight": null
           },
@@ -422,14 +430,26 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#81840b1f",
+        "version_control.word_added": "#81840b17",
+        "editor.diff_hunk.deleted.background": "#84180b2b",
+        "version_control.word_deleted": "#84180b1f"
       }
     },
     {
       "name": "Gruvbox Dark Hard",
       "appearance": "dark",
       "style": {
-        "accents": ["#cc241dff", "#98971aff", "#d79921ff", "#458588ff", "#b16286ff", "#689d6aff", "#d65d0eff"],
+        "accents": [
+          "#cc241dff",
+          "#98971aff",
+          "#d79921ff",
+          "#458588ff",
+          "#b16286ff",
+          "#689d6aff",
+          "#d65d0eff"
+        ],
         "border": "#5b534dff",
         "border.variant": "#494340ff",
         "border.focused": "#303a36ff",
@@ -539,7 +559,7 @@
         "hidden": "#998b78ff",
         "hidden.background": "#4c4642ff",
         "hidden.border": "#544c48ff",
-        "hint": "#6a695bff",
+        "hint": "#949c86ff",
         "hint.background": "#1e2321ff",
         "hint.border": "#303a36ff",
         "ignored": "#998b78ff",
@@ -670,7 +690,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#8c957dff",
+            "color": "#949c86ff",
             "font_style": null,
             "font_weight": null
           },
@@ -844,14 +864,26 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#81840b1c",
+        "version_control.word_added": "#81840b14",
+        "editor.diff_hunk.deleted.background": "#84180b2e",
+        "version_control.word_deleted": "#84180b1f"
       }
     },
     {
       "name": "Gruvbox Dark Soft",
       "appearance": "dark",
       "style": {
-        "accents": ["#cc241dff", "#98971aff", "#d79921ff", "#458588ff", "#b16286ff", "#689d6aff", "#d65d0eff"],
+        "accents": [
+          "#cc241dff",
+          "#98971aff",
+          "#d79921ff",
+          "#458588ff",
+          "#b16286ff",
+          "#689d6aff",
+          "#d65d0eff"
+        ],
         "border": "#5b534dff",
         "border.variant": "#494340ff",
         "border.focused": "#303a36ff",
@@ -961,7 +993,7 @@
         "hidden": "#998b78ff",
         "hidden.background": "#4c4642ff",
         "hidden.border": "#544c48ff",
-        "hint": "#8c957dff",
+        "hint": "#a6ad9bff",
         "hint.background": "#1e2321ff",
         "hint.border": "#303a36ff",
         "ignored": "#998b78ff",
@@ -1042,7 +1074,7 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#a89984ff",
+            "color": "#b6a998ff",
             "font_style": null,
             "font_weight": null
           },
@@ -1092,7 +1124,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#8c957dff",
+            "color": "#a6ad9bff",
             "font_style": null,
             "font_weight": null
           },
@@ -1266,14 +1298,26 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#81840b1f",
+        "version_control.word_added": "#81840b14",
+        "editor.diff_hunk.deleted.background": "#84180b30",
+        "version_control.word_deleted": "#84180b21"
       }
     },
     {
       "name": "Gruvbox Light",
       "appearance": "light",
       "style": {
-        "accents": ["#cc241dff", "#98971aff", "#d79921ff", "#458588ff", "#b16286ff", "#689d6aff", "#d65d0eff"],
+        "accents": [
+          "#cc241dff",
+          "#98971aff",
+          "#d79921ff",
+          "#458588ff",
+          "#b16286ff",
+          "#689d6aff",
+          "#d65d0eff"
+        ],
         "border": "#c8b899ff",
         "border.variant": "#ddcca7ff",
         "border.focused": "#adc5ccff",
@@ -1383,7 +1427,7 @@
         "hidden": "#897b6eff",
         "hidden.background": "#d9c8a4ff",
         "hidden.border": "#d0bf9dff",
-        "hint": "#677562ff",
+        "hint": "#586353ff",
         "hint.background": "#d2dee2ff",
         "hint.border": "#adc5ccff",
         "ignored": "#897b6eff",
@@ -1464,7 +1508,7 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#7c6f64ff",
+            "color": "#695e55ff",
             "font_style": null,
             "font_weight": null
           },
@@ -1514,7 +1558,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#677562ff",
+            "color": "#586353ff",
             "font_style": null,
             "font_weight": null
           },
@@ -1688,14 +1732,26 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#f7f3a170",
+        "version_control.word_added": "#f7f3a180",
+        "editor.diff_hunk.deleted.background": "#f7a1a338",
+        "version_control.word_deleted": "#f7a1a329"
       }
     },
     {
       "name": "Gruvbox Light Hard",
       "appearance": "light",
       "style": {
-        "accents": ["#cc241dff", "#98971aff", "#d79921ff", "#458588ff", "#b16286ff", "#689d6aff", "#d65d0eff"],
+        "accents": [
+          "#cc241dff",
+          "#98971aff",
+          "#d79921ff",
+          "#458588ff",
+          "#b16286ff",
+          "#689d6aff",
+          "#d65d0eff"
+        ],
         "border": "#c8b899ff",
         "border.variant": "#ddcca7ff",
         "border.focused": "#adc5ccff",
@@ -1805,7 +1861,7 @@
         "hidden": "#897b6eff",
         "hidden.background": "#d9c8a4ff",
         "hidden.border": "#d0bf9dff",
-        "hint": "#677562ff",
+        "hint": "#596554ff",
         "hint.background": "#d2dee2ff",
         "hint.border": "#adc5ccff",
         "ignored": "#897b6eff",
@@ -1886,7 +1942,7 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#7c6f64ff",
+            "color": "#6b5f56ff",
             "font_style": null,
             "font_weight": null
           },
@@ -1936,7 +1992,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#677562ff",
+            "color": "#596554ff",
             "font_style": null,
             "font_weight": null
           },
@@ -2110,14 +2166,26 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#f7f3a159",
+        "version_control.word_added": "#f7f3a147",
+        "editor.diff_hunk.deleted.background": "#f7a1a33b",
+        "version_control.word_deleted": "#f7a1a326"
       }
     },
     {
       "name": "Gruvbox Light Soft",
       "appearance": "light",
       "style": {
-        "accents": ["#cc241dff", "#98971aff", "#d79921ff", "#458588ff", "#b16286ff", "#689d6aff", "#d65d0eff"],
+        "accents": [
+          "#cc241dff",
+          "#98971aff",
+          "#d79921ff",
+          "#458588ff",
+          "#b16286ff",
+          "#689d6aff",
+          "#d65d0eff"
+        ],
         "border": "#c8b899ff",
         "border.variant": "#ddcca7ff",
         "border.focused": "#adc5ccff",
@@ -2227,7 +2295,7 @@
         "hidden": "#897b6eff",
         "hidden.background": "#d9c8a4ff",
         "hidden.border": "#d0bf9dff",
-        "hint": "#677562ff",
+        "hint": "#525e4eff",
         "hint.background": "#d2dee2ff",
         "hint.border": "#adc5ccff",
         "ignored": "#897b6eff",
@@ -2308,7 +2376,7 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#7c6f64ff",
+            "color": "#635950ff",
             "font_style": null,
             "font_weight": null
           },
@@ -2358,7 +2426,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#677562ff",
+            "color": "#525e4eff",
             "font_style": null,
             "font_weight": null
           },
@@ -2532,7 +2600,11 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#f7f3a16e",
+        "version_control.word_added": "#f7f3a170",
+        "editor.diff_hunk.deleted.background": "#f7a1a33b",
+        "version_control.word_deleted": "#f7a1a32b"
       }
     }
   ]

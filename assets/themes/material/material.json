@@ -108,8 +108,8 @@
         "link_text.hover": "#89ddffff",
         "version_control.added": "#c3e88dff",
         "version_control.modified": "#ffcb6bff",
-        "version_control.word_added": "#c3e88d40",
-        "version_control.word_deleted": "#f0717840",
+        "version_control.word_added": "#53840b14",
+        "version_control.word_deleted": "#840b111c",
         "version_control.deleted": "#f07178ff",
         "version_control.conflict_marker.ours": "#c3e88d1a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -128,7 +128,7 @@
         "hidden": "#546e7aff",
         "hidden.background": "#546e7a1a",
         "hidden.border": "#36474fff",
-        "hint": "#607d8bff",
+        "hint": "#98abb4ff",
         "hint.background": "#607d8b1a",
         "hint.border": "#3a4c55ff",
         "ignored": "#ab7967ff",
@@ -209,12 +209,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#546e7aff",
+            "color": "#9cabb2ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#546e7aff",
+            "color": "#9cabb2ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -254,7 +254,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#607d8bff",
+            "color": "#98abb4ff",
             "font_style": null,
             "font_weight": null
           },
@@ -428,7 +428,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#53840b1c",
+        "editor.diff_hunk.deleted.background": "#840b112b"
       }
     },
     {
@@ -536,8 +538,8 @@
         "link_text.hover": "#89ddffff",
         "version_control.added": "#c3e88dff",
         "version_control.modified": "#ffcb6bff",
-        "version_control.word_added": "#c3e88d40",
-        "version_control.word_deleted": "#f0717840",
+        "version_control.word_added": "#53840b14",
+        "version_control.word_deleted": "#840b111c",
         "version_control.deleted": "#f07178ff",
         "version_control.conflict_marker.ours": "#c3e88d1a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -556,7 +558,7 @@
         "hidden": "#546e7aff",
         "hidden.background": "#546e7a1a",
         "hidden.border": "#36474fff",
-        "hint": "#607d8bff",
+        "hint": "#98abb4ff",
         "hint.background": "#607d8b1a",
         "hint.border": "#3a4c55ff",
         "ignored": "#ab7967ff",
@@ -637,12 +639,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#546e7aff",
+            "color": "#9cabb2ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#546e7aff",
+            "color": "#9cabb2ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -682,7 +684,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#607d8bff",
+            "color": "#98abb4ff",
             "font_style": null,
             "font_weight": null
           },
@@ -856,7 +858,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#53840b1c",
+        "editor.diff_hunk.deleted.background": "#840b112b"
       }
     },
     {
@@ -964,8 +968,8 @@
         "link_text.hover": "#89ddffff",
         "version_control.added": "#c3e88dff",
         "version_control.modified": "#ffcb6bff",
-        "version_control.word_added": "#c3e88d40",
-        "version_control.word_deleted": "#f0717840",
+        "version_control.word_added": "#53840b14",
+        "version_control.word_deleted": "#840b111f",
         "version_control.deleted": "#f07178ff",
         "version_control.conflict_marker.ours": "#c3e88d1a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -984,7 +988,7 @@
         "hidden": "#616161ff",
         "hidden.background": "#6161611a",
         "hidden.border": "#373737ff",
-        "hint": "#727272ff",
+        "hint": "#989898ff",
         "hint.background": "#7272721a",
         "hint.border": "#3d3d3dff",
         "ignored": "#ab7967ff",
@@ -1065,12 +1069,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#616161ff",
+            "color": "#989898ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#616161ff",
+            "color": "#989898ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -1110,7 +1114,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#727272ff",
+            "color": "#989898ff",
             "font_style": null,
             "font_weight": null
           },
@@ -1284,7 +1288,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#53840b1c",
+        "editor.diff_hunk.deleted.background": "#840b1129"
       }
     },
     {
@@ -1392,8 +1398,8 @@
         "link_text.hover": "#89ddffff",
         "version_control.added": "#c3e88dff",
         "version_control.modified": "#ffcb6bff",
-        "version_control.word_added": "#c3e88d40",
-        "version_control.word_deleted": "#f0717840",
+        "version_control.word_added": "#53840b14",
+        "version_control.word_deleted": "#840b111f",
         "version_control.deleted": "#f07178ff",
         "version_control.conflict_marker.ours": "#c3e88d1a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -1412,7 +1418,7 @@
         "hidden": "#616161ff",
         "hidden.background": "#6161611a",
         "hidden.border": "#373737ff",
-        "hint": "#727272ff",
+        "hint": "#989898ff",
         "hint.background": "#7272721a",
         "hint.border": "#3d3d3dff",
         "ignored": "#ab7967ff",
@@ -1493,12 +1499,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#616161ff",
+            "color": "#989898ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#616161ff",
+            "color": "#989898ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -1538,7 +1544,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#727272ff",
+            "color": "#989898ff",
             "font_style": null,
             "font_weight": null
           },
@@ -1712,7 +1718,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#53840b1c",
+        "editor.diff_hunk.deleted.background": "#840b1129"
       }
     },
     {
@@ -1820,8 +1828,8 @@
         "link_text.hover": "#39adb5ff",
         "version_control.added": "#264b33ff",
         "version_control.modified": "#ffcb6eff",
-        "version_control.word_added": "#264b3340",
-        "version_control.word_deleted": "#b63b5040",
+        "version_control.word_added": "#a1f7bf26",
+        "version_control.word_deleted": "#f7a1af29",
         "version_control.deleted": "#b63b50ff",
         "version_control.conflict_marker.ours": "#264b331a",
         "version_control.conflict_marker.theirs": "#6182b81a",
@@ -1840,7 +1848,7 @@
         "hidden": "#aabfc9ff",
         "hidden.background": "#aabfc91a",
         "hidden.border": "#dee5e9ff",
-        "hint": "#94a7b0ff",
+        "hint": "#59646aff",
         "hint.background": "#94a7b01a",
         "hint.border": "#d6dde0ff",
         "ignored": "#ab7967ff",
@@ -1921,12 +1929,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#a0b4bdff",
+            "color": "#5a656aff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#a0b4bdff",
+            "color": "#5a656aff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -1966,7 +1974,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#94a7b0ff",
+            "color": "#59646aff",
             "font_style": null,
             "font_weight": null
           },
@@ -2140,7 +2148,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#a1f7bf38",
+        "editor.diff_hunk.deleted.background": "#f7a1af3b"
       }
     },
     {
@@ -2248,8 +2258,8 @@
         "link_text.hover": "#39adb5ff",
         "version_control.added": "#264b33ff",
         "version_control.modified": "#ffcb6eff",
-        "version_control.word_added": "#264b3340",
-        "version_control.word_deleted": "#b63b5040",
+        "version_control.word_added": "#a1f7bf26",
+        "version_control.word_deleted": "#f7a1af29",
         "version_control.deleted": "#b63b50ff",
         "version_control.conflict_marker.ours": "#264b331a",
         "version_control.conflict_marker.theirs": "#6182b81a",
@@ -2268,7 +2278,7 @@
         "hidden": "#aabfc9ff",
         "hidden.background": "#aabfc91a",
         "hidden.border": "#dee5e9ff",
-        "hint": "#94a7b0ff",
+        "hint": "#59646aff",
         "hint.background": "#94a7b01a",
         "hint.border": "#d6dde0ff",
         "ignored": "#ab7967ff",
@@ -2349,12 +2359,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#a0b4bdff",
+            "color": "#5a656aff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#a0b4bdff",
+            "color": "#5a656aff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -2394,7 +2404,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#94a7b0ff",
+            "color": "#59646aff",
             "font_style": null,
             "font_weight": null
           },
@@ -2568,7 +2578,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#a1f7bf38",
+        "editor.diff_hunk.deleted.background": "#f7a1af3b"
       }
     },
     {
@@ -2676,8 +2688,8 @@
         "link_text.hover": "#89ddffff",
         "version_control.added": "#c3e88dff",
         "version_control.modified": "#ffcb6bff",
-        "version_control.word_added": "#c3e88d40",
-        "version_control.word_deleted": "#f0717840",
+        "version_control.word_added": "#53840b12",
+        "version_control.word_deleted": "#840b111f",
         "version_control.deleted": "#f07178ff",
         "version_control.conflict_marker.ours": "#c3e88d1a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -2696,7 +2708,7 @@
         "hidden": "#676e95ff",
         "hidden.background": "#676e951a",
         "hidden.border": "#3f445cff",
-        "hint": "#676e95ff",
+        "hint": "#a2a7beff",
         "hint.background": "#676e951a",
         "hint.border": "#3f445cff",
         "ignored": "#ab7967ff",
@@ -2777,12 +2789,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#676e95ff",
+            "color": "#a2a7beff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#676e95ff",
+            "color": "#a2a7beff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -2822,7 +2834,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#676e95ff",
+            "color": "#a2a7beff",
             "font_style": null,
             "font_weight": null
           },
@@ -2996,7 +3008,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#53840b1a",
+        "editor.diff_hunk.deleted.background": "#840b1130"
       }
     },
     {
@@ -3104,8 +3118,8 @@
         "link_text.hover": "#89ddffff",
         "version_control.added": "#c3e88dff",
         "version_control.modified": "#ffcb6bff",
-        "version_control.word_added": "#c3e88d40",
-        "version_control.word_deleted": "#f0717840",
+        "version_control.word_added": "#53840b12",
+        "version_control.word_deleted": "#840b111f",
         "version_control.deleted": "#f07178ff",
         "version_control.conflict_marker.ours": "#c3e88d1a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -3124,7 +3138,7 @@
         "hidden": "#676e95ff",
         "hidden.background": "#676e951a",
         "hidden.border": "#3f445cff",
-        "hint": "#676e95ff",
+        "hint": "#a2a7beff",
         "hint.background": "#676e951a",
         "hint.border": "#3f445cff",
         "ignored": "#ab7967ff",
@@ -3205,12 +3219,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#676e95ff",
+            "color": "#a2a7beff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#676e95ff",
+            "color": "#a2a7beff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -3250,7 +3264,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#676e95ff",
+            "color": "#a2a7beff",
             "font_style": null,
             "font_weight": null
           },
@@ -3424,7 +3438,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#53840b1a",
+        "editor.diff_hunk.deleted.background": "#840b1130"
       }
     },
     {
@@ -3532,8 +3548,8 @@
         "link_text.hover": "#89ddffff",
         "version_control.added": "#c3e88dff",
         "version_control.modified": "#ffcb6bff",
-        "version_control.word_added": "#c3e88d40",
-        "version_control.word_deleted": "#f0717840",
+        "version_control.word_added": "#53840b12",
+        "version_control.word_deleted": "#840b111a",
         "version_control.deleted": "#f07178ff",
         "version_control.conflict_marker.ours": "#c3e88d1a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -3552,7 +3568,7 @@
         "hidden": "#717cb4ff",
         "hidden.background": "#717cb41a",
         "hidden.border": "#313650ff",
-        "hint": "#4b526dff",
+        "hint": "#868b9dff",
         "hint.background": "#4b526d1a",
         "hint.border": "#242837ff",
         "ignored": "#ab7967ff",
@@ -3633,12 +3649,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#717cb4ff",
+            "color": "#7e88bbff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#717cb4ff",
+            "color": "#7e88bbff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -3678,7 +3694,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#4b526dff",
+            "color": "#868b9dff",
             "font_style": null,
             "font_weight": null
           },
@@ -3852,7 +3868,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#53840b1a",
+        "editor.diff_hunk.deleted.background": "#840b1129"
       }
     },
     {
@@ -3960,8 +3978,8 @@
         "link_text.hover": "#89ddffff",
         "version_control.added": "#c3e88dff",
         "version_control.modified": "#ffcb6bff",
-        "version_control.word_added": "#c3e88d40",
-        "version_control.word_deleted": "#f0717840",
+        "version_control.word_added": "#53840b12",
+        "version_control.word_deleted": "#840b111a",
         "version_control.deleted": "#f07178ff",
         "version_control.conflict_marker.ours": "#c3e88d1a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -3980,7 +3998,7 @@
         "hidden": "#717cb4ff",
         "hidden.background": "#717cb41a",
         "hidden.border": "#313650ff",
-        "hint": "#4b526dff",
+        "hint": "#868b9dff",
         "hint.background": "#4b526d1a",
         "hint.border": "#242837ff",
         "ignored": "#ab7967ff",
@@ -4061,12 +4079,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#717cb4ff",
+            "color": "#7e88bbff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#717cb4ff",
+            "color": "#7e88bbff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -4106,7 +4124,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#4b526dff",
+            "color": "#868b9dff",
             "font_style": null,
             "font_weight": null
           },
@@ -4280,7 +4298,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#53840b1a",
+        "editor.diff_hunk.deleted.background": "#840b1129"
       }
     },
     {
@@ -4388,8 +4408,8 @@
         "link_text.hover": "#89ddffff",
         "version_control.added": "#c3e88dff",
         "version_control.modified": "#ffcb6bff",
-        "version_control.word_added": "#c3e88d40",
-        "version_control.word_deleted": "#f0717840",
+        "version_control.word_added": "#53840b17",
+        "version_control.word_deleted": "#840b111a",
         "version_control.deleted": "#f07178ff",
         "version_control.conflict_marker.ours": "#c3e88d1a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -4408,7 +4428,7 @@
         "hidden": "#005454ff",
         "hidden.background": "#0054541a",
         "hidden.border": "#003636ff",
-        "hint": "#49694dff",
+        "hint": "#8b9f8dff",
         "hint.background": "#49694d1a",
         "hint.border": "#1a3d34ff",
         "ignored": "#ab7967ff",
@@ -4489,12 +4509,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#0f5e5eff",
+            "color": "#74a2a2ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#0f5e5eff",
+            "color": "#74a2a2ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -4534,7 +4554,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#49694dff",
+            "color": "#8b9f8dff",
             "font_style": null,
             "font_weight": null
           },
@@ -4708,7 +4728,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#53840b1c",
+        "editor.diff_hunk.deleted.background": "#840b1133"
       }
     },
     {
@@ -4816,8 +4838,8 @@
         "link_text.hover": "#89ddffff",
         "version_control.added": "#c3e88dff",
         "version_control.modified": "#ffcb6bff",
-        "version_control.word_added": "#c3e88d40",
-        "version_control.word_deleted": "#f0717840",
+        "version_control.word_added": "#53840b17",
+        "version_control.word_deleted": "#840b111a",
         "version_control.deleted": "#f07178ff",
         "version_control.conflict_marker.ours": "#c3e88d1a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -4836,7 +4858,7 @@
         "hidden": "#005454ff",
         "hidden.background": "#0054541a",
         "hidden.border": "#003636ff",
-        "hint": "#49694dff",
+        "hint": "#8b9f8dff",
         "hint.background": "#49694d1a",
         "hint.border": "#1a3d34ff",
         "ignored": "#ab7967ff",
@@ -4917,12 +4939,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#0f5e5eff",
+            "color": "#74a2a2ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#0f5e5eff",
+            "color": "#74a2a2ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -4962,7 +4984,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#49694dff",
+            "color": "#8b9f8dff",
             "font_style": null,
             "font_weight": null
           },
@@ -5136,7 +5158,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#53840b1c",
+        "editor.diff_hunk.deleted.background": "#840b1133"
       }
     },
     {
@@ -5244,8 +5268,8 @@
         "link_text.hover": "#39adb5ff",
         "version_control.added": "#264b33ff",
         "version_control.modified": "#ffcb6eff",
-        "version_control.word_added": "#264b3340",
-        "version_control.word_deleted": "#b63b5040",
+        "version_control.word_added": "#a1f7bf2e",
+        "version_control.word_deleted": "#f7a1af26",
         "version_control.deleted": "#b63b50ff",
         "version_control.conflict_marker.ours": "#264b331a",
         "version_control.conflict_marker.theirs": "#6182b81a",
@@ -5564,7 +5588,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#a1f7bf3b",
+        "editor.diff_hunk.deleted.background": "#f7a1af36"
       }
     },
     {
@@ -5672,8 +5698,8 @@
         "link_text.hover": "#39adb5ff",
         "version_control.added": "#264b33ff",
         "version_control.modified": "#ffcb6eff",
-        "version_control.word_added": "#264b3340",
-        "version_control.word_deleted": "#b63b5040",
+        "version_control.word_added": "#a1f7bf2e",
+        "version_control.word_deleted": "#f7a1af26",
         "version_control.deleted": "#b63b50ff",
         "version_control.conflict_marker.ours": "#264b331a",
         "version_control.conflict_marker.theirs": "#6182b81a",
@@ -5992,7 +6018,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#a1f7bf3b",
+        "editor.diff_hunk.deleted.background": "#f7a1af36"
       }
     },
     {
@@ -6100,8 +6128,8 @@
         "link_text.hover": "#39adb5ff",
         "version_control.added": "#264b33ff",
         "version_control.modified": "#ffcb6eff",
-        "version_control.word_added": "#264b3340",
-        "version_control.word_deleted": "#b63b5040",
+        "version_control.word_added": "#a1f7bf29",
+        "version_control.word_deleted": "#f7a1af29",
         "version_control.deleted": "#b63b50ff",
         "version_control.conflict_marker.ours": "#264b331a",
         "version_control.conflict_marker.theirs": "#6182b81a",
@@ -6120,7 +6148,7 @@
         "hidden": "#888477ff",
         "hidden.background": "#8884771a",
         "hidden.border": "#d5cfc4ff",
-        "hint": "#888477ff",
+        "hint": "#666359ff",
         "hint.background": "#8884771a",
         "hint.border": "#d5cfc4ff",
         "ignored": "#ab7967ff",
@@ -6201,12 +6229,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#888477ff",
+            "color": "#666359ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#888477ff",
+            "color": "#666359ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -6246,7 +6274,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#888477ff",
+            "color": "#666359ff",
             "font_style": null,
             "font_weight": null
           },
@@ -6420,7 +6448,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#a1f7bf38",
+        "editor.diff_hunk.deleted.background": "#f7a1af3b"
       }
     },
     {
@@ -6528,8 +6558,8 @@
         "link_text.hover": "#39adb5ff",
         "version_control.added": "#264b33ff",
         "version_control.modified": "#ffcb6eff",
-        "version_control.word_added": "#264b3340",
-        "version_control.word_deleted": "#b63b5040",
+        "version_control.word_added": "#a1f7bf29",
+        "version_control.word_deleted": "#f7a1af29",
         "version_control.deleted": "#b63b50ff",
         "version_control.conflict_marker.ours": "#264b331a",
         "version_control.conflict_marker.theirs": "#6182b81a",
@@ -6548,7 +6578,7 @@
         "hidden": "#888477ff",
         "hidden.background": "#8884771a",
         "hidden.border": "#d5cfc4ff",
-        "hint": "#888477ff",
+        "hint": "#666359ff",
         "hint.background": "#8884771a",
         "hint.border": "#d5cfc4ff",
         "ignored": "#ab7967ff",
@@ -6629,12 +6659,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#888477ff",
+            "color": "#666359ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#888477ff",
+            "color": "#666359ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -6674,7 +6704,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#888477ff",
+            "color": "#666359ff",
             "font_style": null,
             "font_weight": null
           },
@@ -6848,7 +6878,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#a1f7bf38",
+        "editor.diff_hunk.deleted.background": "#f7a1af3b"
       }
     },
     {
@@ -6956,8 +6988,8 @@
         "link_text.hover": "#89ddffff",
         "version_control.added": "#c3e88dff",
         "version_control.modified": "#ffcb6bff",
-        "version_control.word_added": "#c3e88d40",
-        "version_control.word_deleted": "#f0717840",
+        "version_control.word_added": "#53840b12",
+        "version_control.word_deleted": "#840b1121",
         "version_control.deleted": "#f07178ff",
         "version_control.conflict_marker.ours": "#c3e88d1a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -7057,12 +7089,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#7f6451ff",
+            "color": "#998374ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#7f6451ff",
+            "color": "#998374ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -7276,7 +7308,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#53840b26",
+        "editor.diff_hunk.deleted.background": "#840b1124"
       }
     },
     {
@@ -7384,8 +7418,8 @@
         "link_text.hover": "#89ddffff",
         "version_control.added": "#c3e88dff",
         "version_control.modified": "#ffcb6bff",
-        "version_control.word_added": "#c3e88d40",
-        "version_control.word_deleted": "#f0717840",
+        "version_control.word_added": "#53840b12",
+        "version_control.word_deleted": "#840b1121",
         "version_control.deleted": "#f07178ff",
         "version_control.conflict_marker.ours": "#c3e88d1a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -7485,12 +7519,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#7f6451ff",
+            "color": "#998374ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#7f6451ff",
+            "color": "#998374ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -7704,7 +7738,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#53840b26",
+        "editor.diff_hunk.deleted.background": "#840b1124"
       }
     },
     {
@@ -7812,8 +7848,8 @@
         "link_text.hover": "#89ddffff",
         "version_control.added": "#c3e88dff",
         "version_control.modified": "#ffcb6bff",
-        "version_control.word_added": "#c3e88d40",
-        "version_control.word_deleted": "#f0717840",
+        "version_control.word_added": "#53840b0f",
+        "version_control.word_deleted": "#840b111f",
         "version_control.deleted": "#f07178ff",
         "version_control.conflict_marker.ours": "#c3e88d1a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -7832,7 +7868,7 @@
         "hidden": "#959daaff",
         "hidden.background": "#959daa1a",
         "hidden.border": "#464d65ff",
-        "hint": "#959daaff",
+        "hint": "#a5acb7ff",
         "hint.background": "#959daa1a",
         "hint.border": "#464d65ff",
         "ignored": "#ab7967ff",
@@ -7913,12 +7949,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#959daaff",
+            "color": "#a5acb7ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#959daaff",
+            "color": "#a5acb7ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -7958,7 +7994,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#959daaff",
+            "color": "#a5acb7ff",
             "font_style": null,
             "font_weight": null
           },
@@ -8132,7 +8168,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#53840b17",
+        "editor.diff_hunk.deleted.background": "#840b1133"
       }
     },
     {
@@ -8240,8 +8278,8 @@
         "link_text.hover": "#89ddffff",
         "version_control.added": "#c3e88dff",
         "version_control.modified": "#ffcb6bff",
-        "version_control.word_added": "#c3e88d40",
-        "version_control.word_deleted": "#f0717840",
+        "version_control.word_added": "#53840b0f",
+        "version_control.word_deleted": "#840b111f",
         "version_control.deleted": "#f07178ff",
         "version_control.conflict_marker.ours": "#c3e88d1a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -8260,7 +8298,7 @@
         "hidden": "#959daaff",
         "hidden.background": "#959daa1a",
         "hidden.border": "#464d65ff",
-        "hint": "#959daaff",
+        "hint": "#a5acb7ff",
         "hint.background": "#959daa1a",
         "hint.border": "#464d65ff",
         "ignored": "#ab7967ff",
@@ -8341,12 +8379,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#959daaff",
+            "color": "#a5acb7ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#959daaff",
+            "color": "#a5acb7ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -8386,7 +8424,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#959daaff",
+            "color": "#a5acb7ff",
             "font_style": null,
             "font_weight": null
           },
@@ -8560,7 +8598,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#53840b17",
+        "editor.diff_hunk.deleted.background": "#840b1133"
       }
     },
     {
@@ -8667,8 +8707,8 @@
         "link_text.hover": "#0c969bff",
         "version_control.added": "#49d0c5ff",
         "version_control.modified": "#6fbef6ff",
-        "version_control.word_added": "#49d0c540",
-        "version_control.word_deleted": "#de3d3b40",
+        "version_control.word_added": "#a1f7f040",
+        "version_control.word_deleted": "#f7a2a129",
         "version_control.deleted": "#de3d3bff",
         "version_control.conflict_marker.ours": "#49d0c51a",
         "version_control.conflict_marker.theirs": "#288ed71a",
@@ -8687,7 +8727,7 @@
         "hidden": "#989fb1ff",
         "hidden.background": "#989fb11a",
         "hidden.border": "#d1d4daff",
-        "hint": "#90a7b2ff",
+        "hint": "#58666dff",
         "hint.background": "#90a7b21a",
         "hint.border": "#ced6daff",
         "ignored": "#93a1a1ff",
@@ -8768,12 +8808,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#989fb1ff",
+            "color": "#606470ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#989fb1ff",
+            "color": "#606470ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -8813,7 +8853,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#90a7b2ff",
+            "color": "#58666dff",
             "font_style": null,
             "font_weight": null
           },
@@ -8987,7 +9027,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#a1f7f04d",
+        "editor.diff_hunk.deleted.background": "#f7a2a13b"
       }
     },
     {
@@ -9095,8 +9137,8 @@
         "link_text.hover": "#7fdbcaff",
         "version_control.added": "#9ccc65ff",
         "version_control.modified": "#e2b93dff",
-        "version_control.word_added": "#9ccc6540",
-        "version_control.word_deleted": "#ef535040",
+        "version_control.word_added": "#4c840b0f",
+        "version_control.word_deleted": "#840d0b1a",
         "version_control.deleted": "#ef5350ff",
         "version_control.conflict_marker.ours": "#9ccc651a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -9115,7 +9157,7 @@
         "hidden": "#637777ff",
         "hidden.background": "#6377771a",
         "hidden.border": "#233843ff",
-        "hint": "#5f7e97ff",
+        "hint": "#7590a6ff",
         "hint.background": "#5f7e971a",
         "hint.border": "#223a4eff",
         "ignored": "#637777ff",
@@ -9196,12 +9238,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#637777ff",
+            "color": "#7f8f8fff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#637777ff",
+            "color": "#7f8f8fff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -9241,7 +9283,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#5f7e97ff",
+            "color": "#7590a6ff",
             "font_style": null,
             "font_weight": null
           },
@@ -9415,7 +9457,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#4c840b14",
+        "editor.diff_hunk.deleted.background": "#840d0b33"
       }
     },
     {
@@ -9523,8 +9567,8 @@
         "link_text.hover": "#7fdbcaff",
         "version_control.added": "#9ccc65ff",
         "version_control.modified": "#e2b93dff",
-        "version_control.word_added": "#9ccc6540",
-        "version_control.word_deleted": "#ef535040",
+        "version_control.word_added": "#4c840b0f",
+        "version_control.word_deleted": "#840d0b1a",
         "version_control.deleted": "#ef5350ff",
         "version_control.conflict_marker.ours": "#9ccc651a",
         "version_control.conflict_marker.theirs": "#82aaff1a",
@@ -9543,7 +9587,7 @@
         "hidden": "#637777ff",
         "hidden.background": "#6377771a",
         "hidden.border": "#233843ff",
-        "hint": "#5f7e97ff",
+        "hint": "#7590a6ff",
         "hint.background": "#5f7e971a",
         "hint.border": "#223a4eff",
         "ignored": "#637777ff",
@@ -9624,12 +9668,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#637777ff",
+            "color": "#7f8f8fff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#637777ff",
+            "color": "#7f8f8fff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -9669,7 +9713,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#5f7e97ff",
+            "color": "#7590a6ff",
             "font_style": null,
             "font_weight": null
           },
@@ -9843,7 +9887,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#4c840b14",
+        "editor.diff_hunk.deleted.background": "#840d0b33"
       }
     },
     {
@@ -9951,8 +9997,8 @@
         "link_text.hover": "#34d3fbff",
         "version_control.added": "#7af8caff",
         "version_control.modified": "#34d3fbff",
-        "version_control.word_added": "#7af8ca40",
-        "version_control.word_deleted": "#ff537040",
+        "version_control.word_added": "#0b84581c",
+        "version_control.word_deleted": "#840b1f21",
         "version_control.deleted": "#ff5370ff",
         "version_control.conflict_marker.ours": "#7af8ca1a",
         "version_control.conflict_marker.theirs": "#70b0ff1a",
@@ -10052,12 +10098,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#7e8edaff",
+            "color": "#8f9ddfff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#7e8edaff",
+            "color": "#8f9ddfff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -10271,7 +10317,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#0b845824",
+        "editor.diff_hunk.deleted.background": "#840b1f2e"
       }
     },
     {
@@ -10379,8 +10427,8 @@
         "link_text.hover": "#34d3fbff",
         "version_control.added": "#7af8caff",
         "version_control.modified": "#34d3fbff",
-        "version_control.word_added": "#7af8ca40",
-        "version_control.word_deleted": "#ff537040",
+        "version_control.word_added": "#0b84581c",
+        "version_control.word_deleted": "#840b1f21",
         "version_control.deleted": "#ff5370ff",
         "version_control.conflict_marker.ours": "#7af8ca1a",
         "version_control.conflict_marker.theirs": "#70b0ff1a",
@@ -10480,12 +10528,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#7e8edaff",
+            "color": "#8f9ddfff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#7e8edaff",
+            "color": "#8f9ddfff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -10699,7 +10747,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#0b845824",
+        "editor.diff_hunk.deleted.background": "#840b1f2e"
       }
     },
     {
@@ -10806,8 +10856,8 @@
         "link_text.hover": "#2aa198ff",
         "version_control.added": "#859900ff",
         "version_control.modified": "#268bd2ff",
-        "version_control.word_added": "#85990040",
-        "version_control.word_deleted": "#d3010240",
+        "version_control.word_added": "#74840b12",
+        "version_control.word_deleted": "#840b0b1a",
         "version_control.deleted": "#d30102ff",
         "version_control.conflict_marker.ours": "#8599001a",
         "version_control.conflict_marker.theirs": "#268bd21a",
@@ -10826,7 +10876,7 @@
         "hidden": "#657b83ff",
         "hidden.background": "#657b831a",
         "hidden.border": "#234751ff",
-        "hint": "#586e75ff",
+        "hint": "#919fa4ff",
         "hint.background": "#586e751a",
         "hint.border": "#1f424cff",
         "ignored": "#b58900ff",
@@ -10907,12 +10957,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#657b83ff",
+            "color": "#8f9fa4ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#657b83ff",
+            "color": "#8f9fa4ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -10952,7 +11002,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#586e75ff",
+            "color": "#919fa4ff",
             "font_style": null,
             "font_weight": null
           },
@@ -11126,7 +11176,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#74840b1a",
+        "editor.diff_hunk.deleted.background": "#840b0b3b"
       }
     },
     {
@@ -11233,8 +11285,8 @@
         "link_text.hover": "#2aa198ff",
         "version_control.added": "#859900ff",
         "version_control.modified": "#268bd2ff",
-        "version_control.word_added": "#85990040",
-        "version_control.word_deleted": "#d3010240",
+        "version_control.word_added": "#74840b12",
+        "version_control.word_deleted": "#840b0b1a",
         "version_control.deleted": "#d30102ff",
         "version_control.conflict_marker.ours": "#8599001a",
         "version_control.conflict_marker.theirs": "#268bd21a",
@@ -11253,7 +11305,7 @@
         "hidden": "#657b83ff",
         "hidden.background": "#657b831a",
         "hidden.border": "#234751ff",
-        "hint": "#586e75ff",
+        "hint": "#919fa4ff",
         "hint.background": "#586e751a",
         "hint.border": "#1f424cff",
         "ignored": "#b58900ff",
@@ -11334,12 +11386,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#657b83ff",
+            "color": "#8f9fa4ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#657b83ff",
+            "color": "#8f9fa4ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -11379,7 +11431,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#586e75ff",
+            "color": "#919fa4ff",
             "font_style": null,
             "font_weight": null
           },
@@ -11553,7 +11605,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#74840b1a",
+        "editor.diff_hunk.deleted.background": "#840b0b3b"
       }
     },
     {
@@ -11661,8 +11715,8 @@
         "link_text.hover": "#2aa198ff",
         "version_control.added": "#859900ff",
         "version_control.modified": "#268bd2ff",
-        "version_control.word_added": "#85990040",
-        "version_control.word_deleted": "#d3010240",
+        "version_control.word_added": "#ecf7a133",
+        "version_control.word_deleted": "#f7a1a12e",
         "version_control.deleted": "#d30102ff",
         "version_control.conflict_marker.ours": "#8599001a",
         "version_control.conflict_marker.theirs": "#268bd21a",
@@ -11681,7 +11735,7 @@
         "hidden": "#93a1a1ff",
         "hidden.background": "#93a1a11a",
         "hidden.border": "#d8d8ccff",
-        "hint": "#93a1a1ff",
+        "hint": "#5a6262ff",
         "hint.background": "#93a1a11a",
         "hint.border": "#d8d8ccff",
         "ignored": "#b58900ff",
@@ -11762,12 +11816,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#93a1a1ff",
+            "color": "#5a6262ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#93a1a1ff",
+            "color": "#5a6262ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -11807,7 +11861,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#93a1a1ff",
+            "color": "#5a6262ff",
             "font_style": null,
             "font_weight": null
           },
@@ -11981,7 +12035,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#ecf7a145",
+        "editor.diff_hunk.deleted.background": "#f7a1a13b"
       }
     },
     {
@@ -12089,8 +12145,8 @@
         "link_text.hover": "#2aa198ff",
         "version_control.added": "#859900ff",
         "version_control.modified": "#268bd2ff",
-        "version_control.word_added": "#85990040",
-        "version_control.word_deleted": "#d3010240",
+        "version_control.word_added": "#ecf7a133",
+        "version_control.word_deleted": "#f7a1a12e",
         "version_control.deleted": "#d30102ff",
         "version_control.conflict_marker.ours": "#8599001a",
         "version_control.conflict_marker.theirs": "#268bd21a",
@@ -12109,7 +12165,7 @@
         "hidden": "#93a1a1ff",
         "hidden.background": "#93a1a11a",
         "hidden.border": "#d8d8ccff",
-        "hint": "#93a1a1ff",
+        "hint": "#5a6262ff",
         "hint.background": "#93a1a11a",
         "hint.border": "#d8d8ccff",
         "ignored": "#b58900ff",
@@ -12190,12 +12246,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#93a1a1ff",
+            "color": "#5a6262ff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#93a1a1ff",
+            "color": "#5a6262ff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -12235,7 +12291,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#93a1a1ff",
+            "color": "#5a6262ff",
             "font_style": null,
             "font_weight": null
           },
@@ -12409,7 +12465,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#ecf7a145",
+        "editor.diff_hunk.deleted.background": "#f7a1a13b"
       }
     },
     {
@@ -12516,8 +12574,8 @@
         "link_text.hover": "#36f9f6ff",
         "version_control.added": "#206d4bff",
         "version_control.modified": "#b893ceff",
-        "version_control.word_added": "#206d4b40",
-        "version_control.word_deleted": "#fe445040",
+        "version_control.word_added": "#0b844e17",
+        "version_control.word_deleted": "#840b1321",
         "version_control.deleted": "#fe4450ff",
         "version_control.conflict_marker.ours": "#206d4b1a",
         "version_control.conflict_marker.theirs": "#7059ab1a",
@@ -12536,7 +12594,7 @@
         "hidden": "#848bbdff",
         "hidden.background": "#848bbd1a",
         "hidden.border": "#4a4667ff",
-        "hint": "#999999ff",
+        "hint": "#a9a9a9ff",
         "hint.background": "#9999991a",
         "hint.border": "#514b5bff",
         "ignored": "#ffffff59",
@@ -12617,12 +12675,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#848bbdff",
+            "color": "#a2a7cdff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#848bbdff",
+            "color": "#a2a7cdff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -12662,7 +12720,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#999999ff",
+            "color": "#a9a9a9ff",
             "font_style": null,
             "font_weight": null
           },
@@ -12836,7 +12894,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#0b844e1f",
+        "editor.diff_hunk.deleted.background": "#840b1330"
       }
     },
     {
@@ -12943,8 +13003,8 @@
         "link_text.hover": "#36f9f6ff",
         "version_control.added": "#206d4bff",
         "version_control.modified": "#b893ceff",
-        "version_control.word_added": "#206d4b40",
-        "version_control.word_deleted": "#fe445040",
+        "version_control.word_added": "#0b844e17",
+        "version_control.word_deleted": "#840b1321",
         "version_control.deleted": "#fe4450ff",
         "version_control.conflict_marker.ours": "#206d4b1a",
         "version_control.conflict_marker.theirs": "#7059ab1a",
@@ -12963,7 +13023,7 @@
         "hidden": "#848bbdff",
         "hidden.background": "#848bbd1a",
         "hidden.border": "#4a4667ff",
-        "hint": "#999999ff",
+        "hint": "#a9a9a9ff",
         "hint.background": "#9999991a",
         "hint.border": "#514b5bff",
         "ignored": "#ffffff59",
@@ -13044,12 +13104,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#848bbdff",
+            "color": "#a2a7cdff",
             "font_style": "italic",
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#848bbdff",
+            "color": "#a2a7cdff",
             "font_style": "italic",
             "font_weight": null
           },
@@ -13089,7 +13149,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#999999ff",
+            "color": "#a9a9a9ff",
             "font_style": null,
             "font_weight": null
           },
@@ -13263,7 +13323,9 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#0b844e1f",
+        "editor.diff_hunk.deleted.background": "#840b1330"
       }
     }
   ]

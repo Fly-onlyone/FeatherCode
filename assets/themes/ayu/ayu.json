@@ -112,7 +112,7 @@
         "hidden": "#696a6aff",
         "hidden.background": "#313337ff",
         "hidden.border": "#383a3eff",
-        "hint": "#628b80ff",
+        "hint": "#689085ff",
         "hint.background": "#0d2f4eff",
         "hint.border": "#1b4a6eff",
         "ignored": "#696a6aff",
@@ -193,7 +193,7 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#5c6773ff",
+            "color": "#818a93ff",
             "font_style": null,
             "font_weight": null
           },
@@ -238,7 +238,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#628b80ff",
+            "color": "#689085ff",
             "font_style": null,
             "font_weight": null
           },
@@ -407,7 +407,11 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#5c840b1a",
+        "version_control.word_added": "#5c840b12",
+        "editor.diff_hunk.deleted.background": "#840b102b",
+        "version_control.word_deleted": "#840b101a"
       }
     },
     {
@@ -519,7 +523,7 @@
         "hidden": "#a9acaeff",
         "hidden.background": "#dcdddeff",
         "hidden.border": "#d5d6d8ff",
-        "hint": "#8ca7c2ff",
+        "hint": "#556676ff",
         "hint.background": "#deebfaff",
         "hint.border": "#c4daf6ff",
         "ignored": "#a9acaeff",
@@ -600,12 +604,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#abb0b6ff",
+            "color": "#616468ff",
             "font_style": null,
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#898d90ff",
+            "color": "#616466ff",
             "font_style": null,
             "font_weight": null
           },
@@ -645,7 +649,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#8ca7c2ff",
+            "color": "#556676ff",
             "font_style": null,
             "font_weight": null
           },
@@ -814,7 +818,11 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#e1f7a136",
+        "version_control.word_added": "#e1f7a126",
+        "editor.diff_hunk.deleted.background": "#f7a1a13b",
+        "version_control.word_deleted": "#f7a1a12b"
       }
     },
     {
@@ -926,7 +934,7 @@
         "hidden": "#7b7d7fff",
         "hidden.background": "#464a52ff",
         "hidden.border": "#4d5058ff",
-        "hint": "#7399a3ff",
+        "hint": "#82a4adff",
         "hint.background": "#123950ff",
         "hint.border": "#24556fff",
         "ignored": "#7b7d7fff",
@@ -1007,12 +1015,12 @@
             "font_weight": null
           },
           "comment": {
-            "color": "#5c6773ff",
+            "color": "#989fa7ff",
             "font_style": null,
             "font_weight": null
           },
           "comment.doc": {
-            "color": "#9b9b99ff",
+            "color": "#9f9f9dff",
             "font_style": null,
             "font_weight": null
           },
@@ -1052,7 +1060,7 @@
             "font_weight": null
           },
           "hint": {
-            "color": "#7399a3ff",
+            "color": "#82a4adff",
             "font_style": null,
             "font_weight": null
           },
@@ -1221,7 +1229,11 @@
             "font_style": null,
             "font_weight": null
           }
-        }
+        },
+        "editor.diff_hunk.added.background": "#5d840b1c",
+        "version_control.word_added": "#5d840b12",
+        "editor.diff_hunk.deleted.background": "#84190b30",
+        "version_control.word_deleted": "#84190b21"
       }
     }
   ]

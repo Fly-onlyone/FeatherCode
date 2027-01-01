@@ -404,7 +404,7 @@ async fn test_dark_scheme_over_material(cx: &mut TestAppContext) {
     // Missing from the scheme, so Material's.
     assert_eq!(style["version_control.added"], "#c3e88dff");
     assert_eq!(style["terminal.ansi.green"], "#c3e88dff");
-    assert_eq!(style["syntax"]["comment"]["color"], "#546e7aff");
+    assert_eq!(style["syntax"]["comment"]["color"], "#9cabb2ff");
 }
 
 #[gpui::test]
