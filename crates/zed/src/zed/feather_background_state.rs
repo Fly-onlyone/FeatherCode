@@ -50,6 +50,8 @@ pub struct WaitingJob {
     pub name: String,
     /// The name with the time, for the user.
     pub text: String,
+    /// The pause at the usage limit. The user has read of it when it began.
+    pub is_limit_reset: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,13 +204,17 @@ impl WindowWatch {
                 return steps;
             }
             let jobs_since = *self.jobs_since.get_or_insert(now);
+            let named = jobs
+                .iter()
+                .filter(|job| !job.is_limit_reset)
+                .collect::<Vec<_>>();
             if now.duration_since(jobs_since) >= JOBS_SETTLE_TIME
-                && jobs.iter().any(|job| !self.shown_jobs.contains(&job.name))
+                && named.iter().any(|job| !self.shown_jobs.contains(&job.name))
             {
                 self.shown_jobs
-                    .extend(jobs.iter().map(|job| job.name.clone()));
+                    .extend(named.iter().map(|job| job.name.clone()));
                 steps.push(Step::ShowJobs(
-                    jobs.iter().map(|job| job.text.clone()).collect(),
+                    named.iter().map(|job| job.text.clone()).collect(),
                 ));
             }
             return steps;
@@ -367,6 +373,7 @@ mod tests {
             jobs: vec![WaitingJob {
                 name: name.into(),
                 text: format!("{name}, {time}"),
+                is_limit_reset: false,
             }],
             ..session(id, ThreadWork::Idle)
         }

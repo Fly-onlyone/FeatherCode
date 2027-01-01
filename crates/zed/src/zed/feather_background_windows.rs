@@ -6,6 +6,7 @@
 use super::feather_background_state::{
     SessionReport, Step, WaitingJob, WindowWatch, keeps_window_alive, working_sessions,
 };
+use super::feather_keep_awake::{self, needs_computer};
 use acp_thread::{AcpThread, RunningCommand};
 use agent_ui::{
     AgentPanel, AgentPanelEvent, ClosedWindowsGoOn, PanelSession, ScheduledJob,
@@ -18,6 +19,7 @@ use db::kvp::KeyValueStore;
 use feather_agent_tools::ClosedWindowServers;
 use feather_background::{
     BackgroundAgent, BackgroundAgentState, BackgroundRequest, BackgroundStatus, UNKNOWN_JOBS,
+    is_limit_pause,
 };
 use feather_run_window::RunPanel;
 use futures::{StreamExt as _, channel::mpsc::UnboundedReceiver, future::Either};
@@ -26,7 +28,7 @@ use gpui::{
     SystemNotificationAction, Task, TaskExt as _, WeakEntity, WindowHandle,
 };
 use project::Project;
-use settings::{RegisterSetting, Settings, UnknownJobsOnClose};
+use settings::{RegisterSetting, Settings, SettingsStore, UnknownJobsOnClose};
 use std::{path::PathBuf, rc::Rc, time::Duration};
 use terminal::TaskStatus;
 use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
@@ -100,6 +102,8 @@ struct HiddenWindow {
     watch: WindowWatch,
     /// What the tray shows of this window.
     agents: Vec<BackgroundAgent>,
+    /// Whether work stops here when the computer sleeps.
+    needs_computer: bool,
     /// The workspaces whose language servers ended with the window, and start again with it. An
     /// agent can have started them in the meantime.
     workspaces_without_language_servers: Vec<WeakEntity<Workspace>>,
@@ -113,6 +117,7 @@ struct OpenWindow {
     /// The commands that idle agents left running, as of the last look-up.
     commands: HashMap<SessionConversation, Vec<RunningCommand>>,
     agents: Vec<BackgroundAgent>,
+    needs_computer: bool,
 }
 
 struct BackgroundWindows {
@@ -277,6 +282,10 @@ fn start(
     })
     .detach();
 
+    // The user can turn the setting on while an agent works.
+    cx.observe_global::<SettingsStore>(update_keep_awake)
+        .detach();
+
     cx.on_window_closed(|cx, window_id| {
         let state = cx.global_mut::<BackgroundWindows>();
         let hidden = state.hidden.len();
@@ -336,11 +345,13 @@ impl ObservedSession {
                 .map(|job| WaitingJob {
                     name: job.prompt.clone(),
                     text: job_text(job),
+                    is_limit_reset: job.is_limit_reset(),
                 })
                 .chain(
                     (self.goes_on_for_unknown_jobs && self.may_have_jobs()).then(|| WaitingJob {
                         name: UNKNOWN_JOBS.to_string(),
                         text: UNKNOWN_JOBS.to_string(),
+                        is_limit_reset: false,
                     }),
                 )
                 .collect(),
@@ -369,7 +380,11 @@ impl ObservedSession {
     /// As `is_kept_by_agent`, for the notification about jobs.
     fn has_jobs(&self) -> bool {
         let may_have_jobs = self.goes_on_for_unknown_jobs && self.session.may_have_jobs;
-        may_have_jobs || !self.session.jobs.is_empty()
+        may_have_jobs || self.session.jobs.iter().any(|job| !job.is_limit_reset())
+    }
+
+    fn needs_computer(&self) -> bool {
+        needs_computer(self.session.work, !self.commands.is_empty(), self.jobs())
     }
 
     /// Whether the session goes on only because somebody keeps it. It can have jobs that are not
@@ -392,7 +407,12 @@ impl ObservedSession {
     }
 
     fn waits_for_job(&self) -> bool {
-        !self.report().jobs.is_empty()
+        self.report().jobs.iter().any(|job| !job.is_limit_reset)
+    }
+
+    /// Whether the agent stands still at its usage limit, and waits for no other job.
+    fn is_paused(&self) -> bool {
+        !self.waits_for_job() && self.jobs().iter().any(ScheduledJob::is_limit_reset)
     }
 
     /// Whether nothing but the time stands between the agent and its next turn.
@@ -836,6 +856,7 @@ fn window_was_hidden(
                 .iter()
                 .filter_map(ObservedSession::background_agent)
                 .collect(),
+            needs_computer: sessions.iter().any(ObservedSession::needs_computer),
             workspaces_without_language_servers,
         });
 
@@ -964,6 +985,7 @@ fn show_window(window: WindowHandle<MultiWorkspace>, cx: &mut App) {
             work: None,
             commands: HashMap::default(),
             agents: hidden.agents,
+            needs_computer: hidden.needs_computer,
         });
     }
     if state.hidden.is_empty() {
@@ -1228,6 +1250,7 @@ async fn look_at_open_window(window: WindowHandle<MultiWorkspace>, cx: &mut Asyn
                 work: None,
                 commands: HashMap::default(),
                 agents: Vec::new(),
+                needs_computer: false,
             });
             state.open.len() - 1
         });
@@ -1247,6 +1270,7 @@ async fn look_at_open_window(window: WindowHandle<MultiWorkspace>, cx: &mut Asyn
                 .map(|observed| (observed.session.conversation, observed.commands.clone()))
                 .collect();
         }
+        open.needs_computer = sessions.iter().any(ObservedSession::needs_computer);
         open.agents = sessions
             .iter()
             .filter_map(ObservedSession::background_agent)
@@ -1312,6 +1336,10 @@ async fn check_windows(cx: &mut AsyncApp) -> bool {
                 .iter_mut()
                 .find(|hidden| hidden.window == window)?;
             let steps = hidden.watch.check(&reports(&sessions), answer_limit, now);
+            hidden.needs_computer = sessions
+                .iter()
+                .filter(|observed| !hidden.watch.has_ended(observed.id))
+                .any(ObservedSession::needs_computer);
             hidden.agents = sessions
                 .iter()
                 .filter(|observed| !hidden.watch.has_ended(observed.id))
@@ -1616,7 +1644,20 @@ fn show_closing_toast(closes_app: bool, works_and_is_kept: bool, cx: &mut App) {
         .iter()
         .filter(|agent| only_may_have_jobs(&agent.state))
         .count();
-    let (title, body) = if kept > 0 {
+    let paused = agents
+        .iter()
+        .filter(|agent| is_paused(&agent.state))
+        .count();
+    let (title, body) = if paused == agents.len() && kept == 0 {
+        let title = paused_agents(paused);
+        (title, closing_toast(paused, closes_app, false).1)
+    } else if paused > 0 && paused + waiting == agents.len() && kept == 0 {
+        let title = paused_or_waiting_agents(agents.len());
+        (
+            title,
+            "Feather stays for scheduled jobs until you stop them.",
+        )
+    } else if kept > 0 {
         closing_toast_with_kept(agents.len(), kept)
     } else if waiting > 0 || unknown > 0 {
         closing_toast_with_jobs(agents.len(), waiting, unknown)
@@ -1672,10 +1713,31 @@ fn closing_toast_with_kept(agents: usize, kept: usize) -> (String, &'static str)
     }
 }
 
+fn paused_agents(count: usize) -> String {
+    match count {
+        1 => "1 agent is paused until its usage limit resets.".to_string(),
+        _ => format!("{count} agents are paused until their usage limits reset."),
+    }
+}
+
+/// For more than one, and some of each.
+fn paused_or_waiting_agents(count: usize) -> String {
+    format!("{count} agents are paused at their usage limit or have scheduled jobs.")
+}
+
 /// Whether the agent waits for a job that it has named.
 fn waits_for_job(state: &BackgroundAgentState) -> bool {
     matches!(state, BackgroundAgentState::CommandsLeft { jobs, kept, .. }
-        if jobs.iter().any(|job| job != UNKNOWN_JOBS && !kept.contains(job)))
+        if jobs
+            .iter()
+            .any(|job| job != UNKNOWN_JOBS && !kept.contains(job) && !is_limit_pause(job)))
+}
+
+/// Whether the agent goes on when its usage limit resets, and waits for no other job.
+fn is_paused(state: &BackgroundAgentState) -> bool {
+    matches!(state, BackgroundAgentState::CommandsLeft { jobs, .. }
+        if jobs.iter().any(|job| is_limit_pause(job)))
+        && !waits_for_job(state)
 }
 
 /// Whether the agent has named no job, and left no command. It can have jobs that are not known.
@@ -1690,6 +1752,7 @@ fn only_may_have_jobs(state: &BackgroundAgentState) -> bool {
     matches!(state, BackgroundAgentState::CommandsLeft { jobs, kept, .. }
         if !jobs.is_empty() && kept.is_empty())
         && !waits_for_job(state)
+        && !is_paused(state)
 }
 
 /// An agent that waits for a job, or may have one, never finishes by itself.
@@ -1915,8 +1978,25 @@ fn show_ended_toast(
     });
 }
 
+/// Keeps the computer awake while a session in one of the windows needs it. Each look at them ends
+/// here.
+fn update_keep_awake(cx: &mut App) {
+    let state = cx.global::<BackgroundWindows>();
+    let is_needed = state.hidden.iter().any(|hidden| hidden.needs_computer)
+        || state.open.iter().any(|open| open.needs_computer);
+    feather_keep_awake::update(
+        is_needed,
+        |cx| {
+            sessions_changed(cx);
+            update_keep_awake(cx);
+        },
+        cx,
+    );
+}
+
 /// Writes the file that the tray reads, when it changes. While no session runs there is no file.
 fn save_status(cx: &mut App) {
+    update_keep_awake(cx);
     let state = cx.global_mut::<BackgroundWindows>();
     let Some(path) = &state.status_path else {
         return;
@@ -2047,6 +2127,7 @@ pub(crate) async fn ask_about_agents(question: AgentQuestion, cx: &mut AsyncApp)
 async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
     let mut names = Vec::new();
     let mut waiting = 0;
+    let mut paused = 0;
     let mut kept = 0;
     let mut has_jobs = false;
     let mut has_kept = false;
@@ -2058,12 +2139,12 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
     for window in cx.update(|cx| all_workspace_windows(cx)) {
         for observed in observe(window, cx).await {
             // Also one that goes on in the background for no other reason.
-            let is_unknown = observed.may_have_jobs()
-                && observed.commands.is_empty()
-                && !observed.is_idle_and_kept();
+            let goes_on_anyway = observed.is_idle_and_kept() || !observed.jobs().is_empty();
+            let is_unknown =
+                observed.may_have_jobs() && observed.commands.is_empty() && !goes_on_anyway;
             if is_unknown {
                 unknown.push(observed.session.conversation);
-            } else if observed.may_have_jobs() && observed.is_idle_and_kept() {
+            } else if observed.may_have_jobs() && goes_on_anyway {
                 kept_with_unknown_jobs.push(observed.session.conversation);
             }
             let is_asked_about = if is_unknown {
@@ -2079,7 +2160,7 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
                     name = format!("{} · {name}", session.title);
                 }
                 for job in observed.jobs() {
-                    name.push_str(&format!("\n    Scheduled: {}", job_text(job)));
+                    name.push_str(&format!("\n    {}", job.label(agent_ui::time_of_jobs())));
                 }
                 if observed.may_have_jobs() {
                     name.push_str("\n    It may have scheduled jobs.");
@@ -2092,6 +2173,7 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
                 has_kept |= observed.session.kept.is_kept();
                 kept += usize::from(observed.is_only_kept());
                 has_jobs |= observed.waits_for_job() || is_unknown;
+                paused += usize::from(observed.is_paused() && !observed.is_idle_and_kept());
                 waiting += usize::from(
                     observed.only_waits_for_job() && !is_unknown && !observed.is_only_kept(),
                 );
@@ -2135,6 +2217,8 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
         }
         1 if waiting == 1 => "1 agent waits for its next scheduled run.".to_string(),
         _ if waiting == count => format!("{count} agents wait for their next scheduled runs."),
+        _ if paused == count => paused_agents(paused),
+        _ if paused > 0 && paused + waiting == count => paused_or_waiting_agents(count),
         1 => "1 agent is still working.".to_string(),
         _ => format!("{count} agents are still working."),
     };
@@ -2162,6 +2246,16 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
     };
     if !consequence.is_empty() {
         names.push(consequence.to_string());
+    }
+    if paused > 0 {
+        names.push(
+            if goes_on {
+                "\nIn the background, a paused agent goes on after the reset."
+            } else {
+                "\nA paused agent does not go on by itself once it has ended."
+            }
+            .to_string(),
+        );
     }
 
     // A question needs a window. Without a visible one, a hidden one comes back for it.

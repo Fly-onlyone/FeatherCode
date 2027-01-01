@@ -370,11 +370,23 @@ impl AgentSessionsPanel {
             .iter()
             .filter(|conversation| list.session(**conversation).is_some_and(Session::is_busy))
             .count();
+        let paused = targets
+            .iter()
+            .filter(|conversation| {
+                let jobs = list.waiting_jobs(**conversation);
+                !list.session(**conversation).is_some_and(Session::is_busy)
+                    && !jobs.is_empty()
+                    && jobs.iter().all(ScheduledJob::is_limit_reset)
+            })
+            .count();
         let waiting = targets
             .iter()
             .filter(|conversation| {
                 !list.session(**conversation).is_some_and(Session::is_busy)
-                    && !list.waiting_jobs(**conversation).is_empty()
+                    && list
+                        .waiting_jobs(**conversation)
+                        .iter()
+                        .any(|job| !job.is_limit_reset())
             })
             .count();
         let only_kept = targets
@@ -385,11 +397,17 @@ impl AgentSessionsPanel {
                     && !list.keep_texts(**conversation).is_empty()
             })
             .count();
-        if !archive || busy + waiting + only_kept == 0 {
+        if !archive || busy + paused + waiting + only_kept == 0 {
             self.set_archived(targets, archive, window, cx);
             return;
         }
-        let question = match (busy, waiting, only_kept) {
+        let question = match (busy + paused, waiting, only_kept) {
+            (1, 0, 0) if paused == 1 => {
+                "An agent is paused until its usage limit resets. Archive and stop it?".to_string()
+            }
+            (_, 0, 0) if busy == 0 => format!(
+                "{paused} agents are paused until their usage limits reset. Archive and stop them?"
+            ),
             (1, 0, 0) => "An agent is still working. Archive and stop it?".to_string(),
             (_, 0, 0) => format!("{busy} agents are still working. Archive and stop them?"),
             (0, 1, 0) => {
@@ -402,12 +420,12 @@ impl AgentSessionsPanel {
             (0, 0, _) => format!("{only_kept} sessions are kept running. Archive and end them?"),
             (_, _, 0) => format!(
                 "{} agents are still working or have scheduled jobs. Archive and stop them?",
-                busy + waiting
+                busy + paused + waiting
             ),
             _ => format!(
                 "{} sessions are still working, have scheduled jobs or are kept running. Archive \
                  and end them?",
-                busy + waiting + only_kept
+                busy + paused + waiting + only_kept
             ),
         };
         let details = jobs_detail(&self.jobs_of(&targets, cx))
@@ -1564,9 +1582,16 @@ fn jobs_detail(jobs: &[ScheduledJob]) -> Option<String> {
     let now = feather_schedules::now();
     let names = jobs
         .iter()
+        .filter(|job| !job.is_limit_reset())
         .map(|job| format!("{}, {}", job.prompt, job.when(now)))
         .collect::<Vec<_>>();
-    (!names.is_empty()).then(|| format!("Scheduled jobs end: {}.", names.join("; ")))
+    let jobs_end =
+        (!names.is_empty()).then(|| format!("Scheduled jobs end: {}.", names.join("; ")));
+    let pause_ends = jobs.iter().any(ScheduledJob::is_limit_reset).then(|| {
+        "An agent that is paused at its usage limit does not go on after the reset.".to_string()
+    });
+    let details = pause_ends.into_iter().chain(jobs_end).collect::<Vec<_>>();
+    (!details.is_empty()).then(|| details.join(" "))
 }
 
 /// `None` when nobody keeps one of the sessions running.

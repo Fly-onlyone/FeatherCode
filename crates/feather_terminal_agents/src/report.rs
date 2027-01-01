@@ -2,9 +2,9 @@
 //! input. It writes what the event means into a small file that Feather watches. Of the event, only
 //! the state, the id of the conversation and the beginnings of its scheduled prompts are kept.
 
-use crate::is_conversation_id;
+use crate::{is_conversation_id, usage_limit::reset_time};
 use anyhow::{Context as _, Result, ensure};
-use feather_schedules::{MOST_JOBS, ScheduledJob, keep_planning_times};
+use feather_schedules::{MOST_JOBS, ScheduledJob, Time, keep_planning_times};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsStr,
@@ -32,6 +32,8 @@ pub enum ReportedState {
     Waiting,
     Done,
     Failed,
+    /// The usage limit has ended the turn, see `AgentReport::limit_resets_at`.
+    Paused,
     Ended,
 }
 
@@ -52,7 +54,8 @@ pub struct AgentReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_cost_usd: Option<f64>,
     /// The jobs that waited when the last turn ended. `None` while they are not known: the agent
-    /// names them only at the end of a turn, and has brought back those of its conversation.
+    /// names them only at the end of a turn that no error cut, and has brought back those of its
+    /// conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jobs: Option<Vec<ScheduledJob>>,
     /// When the program began the conversation that it is in, in nanoseconds since 1970. The id
@@ -60,6 +63,9 @@ pub struct AgentReport {
     /// does not say when it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_began: Option<u64>,
+    /// When the agent goes on, by the clock of this computer. Only a paused one has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resets_at: Option<Time>,
 }
 
 /// Claude Code and Codex use the same names.
@@ -71,6 +77,9 @@ struct HookEvent {
     reason: Option<String>,
     notification_type: Option<String>,
     tool_name: Option<String>,
+    error: Option<String>,
+    /// After an error, the sentence that the user sees.
+    last_assistant_message: Option<String>,
     background_tasks: Option<Vec<BackgroundTask>>,
     /// Read one by one, so that a strange entry does not hide the end of the turn.
     session_crons: Option<serde_json::Value>,
@@ -130,6 +139,8 @@ impl AgentReport {
                 keep_planning_times(&mut listed, jobs.as_deref().unwrap_or_default());
                 jobs = Some(listed);
             }
+            // The turn can have planned some before the error, and the event does not name them.
+            "StopFailure" => jobs = None,
             "SessionEnd" => jobs = Some(Vec::new()),
             "SessionStart" => match event.source.as_deref() {
                 Some("startup" | "clear") => jobs = Some(Vec::new()),
@@ -138,6 +149,8 @@ impl AgentReport {
             },
             _ => {}
         }
+        // Whatever else the agent reports ends the pause.
+        let mut limit_resets_at = None;
         let state =
             match event.hook_event_name.as_str() {
                 "SessionStart" => {
@@ -163,7 +176,12 @@ impl AgentReport {
                     Some("permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog") => {
                         ReportedState::Waiting
                     }
+                    // Claude Code does not send it while it waits for its usage limit.
                     Some("idle_prompt") => ReportedState::Ready,
+                    Some("quota_auto_resume_fired") => ReportedState::Working,
+                    // The computer slept past the reset, and the user has to press Enter.
+                    Some("quota_auto_resume_stale") => ReportedState::Waiting,
+                    Some("quota_auto_resume_disabled") => ReportedState::Failed,
                     _ => return Ok(None),
                 },
                 "Stop"
@@ -174,7 +192,18 @@ impl AgentReport {
                     ReportedState::Answered
                 }
                 "Stop" => ReportedState::Done,
-                "StopFailure" => ReportedState::Failed,
+                "StopFailure" => {
+                    limit_resets_at = (event.error.as_deref() == Some("rate_limit"))
+                        .then(|| {
+                            let message = event.last_assistant_message.as_deref();
+                            reset_time(message.unwrap_or_default(), feather_schedules::now())
+                        })
+                        .flatten();
+                    match limit_resets_at {
+                        Some(_) => ReportedState::Paused,
+                        None => ReportedState::Failed,
+                    }
+                }
                 "Interrupt" => ReportedState::Ready,
                 // The program goes on with another conversation.
                 "SessionEnd" if matches!(event.reason.as_deref(), Some("clear" | "resume")) => {
@@ -200,6 +229,7 @@ impl AgentReport {
             total_cost_usd: previous.and_then(|report| report.total_cost_usd),
             jobs,
             conversation_began,
+            limit_resets_at,
         }))
     }
 
@@ -284,6 +314,7 @@ mod tests {
             total_cost_usd: None,
             jobs: None,
             conversation_began: None,
+            limit_resets_at: None,
         });
         next(event, previous.as_ref()).map(|report| report.state)
     }
@@ -338,9 +369,14 @@ mod tests {
                 None,
             ),
             (
-                json!({ "hook_event_name": "StopFailure", "error": "rate_limit" }),
+                json!({ "hook_event_name": "StopFailure", "error": "server_error" }),
                 Some(Working),
                 Some(Failed),
+            ),
+            (
+                json!({ "hook_event_name": "StopFailure", "error": "rate_limit" }),
+                Some(Working),
+                Some(Paused),
             ),
             (
                 json!({ "hook_event_name": "SessionEnd", "reason": "clear" }),
@@ -376,6 +412,73 @@ mod tests {
         let stop = |kind: &str| json!({ "hook_event_name": "Stop", "background_tasks": [{ "type": kind }] });
         assert_eq!(state(stop("subagent"), Some(Working)), Some(Answered));
         assert_eq!(state(stop("shell"), Some(Working)), Some(Done));
+    }
+
+    #[test]
+    fn test_a_usage_limit_pauses_the_agent_until_it_goes_on() {
+        let failed = |message: &str| {
+            json!({
+                "hook_event_name": "StopFailure",
+                "error": "rate_limit",
+                "last_assistant_message": message,
+            })
+        };
+        let paused = next(
+            failed("You've hit your session limit · resets 3:45pm"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(paused.state, ReportedState::Paused);
+        let resets_at = paused.limit_resets_at.unwrap();
+        assert_eq!(resets_at.format("%H:%M").to_string(), "15:45");
+
+        let notification =
+            |kind: &str| json!({ "hook_event_name": "Notification", "notification_type": kind });
+        for (event, expected) in [
+            (
+                notification("quota_auto_resume_fired"),
+                ReportedState::Working,
+            ),
+            (
+                notification("quota_auto_resume_stale"),
+                ReportedState::Waiting,
+            ),
+            (
+                notification("quota_auto_resume_disabled"),
+                ReportedState::Failed,
+            ),
+            (notification("idle_prompt"), ReportedState::Ready),
+            (
+                json!({ "hook_event_name": "UserPromptSubmit" }),
+                ReportedState::Working,
+            ),
+            (
+                json!({ "hook_event_name": "SessionEnd", "reason": "other" }),
+                ReportedState::Ended,
+            ),
+        ] {
+            let after = next(event.clone(), Some(&paused)).unwrap();
+            assert_eq!(after.state, expected, "{event}");
+            assert_eq!(after.limit_resets_at, None, "{event}");
+        }
+        let before = stop(json!([cron("one", "53 15 * * *", false)]), None);
+        let cut = next(failed(""), Some(&before)).unwrap();
+        assert_eq!(cut.jobs, None, "the turn can have planned another");
+        let idle = next(notification("idle_prompt"), Some(&cut)).unwrap();
+        assert_eq!(idle.jobs, None);
+
+        // They come late, and the agent still waits.
+        for event in [
+            json!({ "hook_event_name": "PostToolUse" }),
+            notification("auth_success"),
+        ] {
+            assert_eq!(next(event.clone(), Some(&paused)), None, "{event}");
+        }
+
+        let message = "You've hit your monthly spend limit · raise it at https://claude.ai";
+        let failed = next(failed(message), None).unwrap();
+        assert_eq!(failed.state, ReportedState::Failed);
+        assert_eq!(failed.limit_resets_at, None);
     }
 
     #[test]
@@ -461,6 +564,7 @@ mod tests {
                 total_cost_usd: None,
                 jobs: None,
                 conversation_began: None,
+                limit_resets_at: None,
             }
         );
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);

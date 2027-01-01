@@ -275,6 +275,18 @@ impl TestProject {
         cx.run_until_parked();
     }
 
+    /// The usage limit has ended the turn.
+    fn pause(&self, terminal_id: TerminalId, resets_in: TimeDelta, cx: &mut TestAppContext) {
+        cx.update_window(self.window.into(), |_, window, cx| {
+            self.panel.update(cx, |panel, cx| {
+                let resets_at = agent_ui::time_of_jobs() + resets_in;
+                panel.report_test_pause(terminal_id, resets_at, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
     fn close(&self, cx: &mut TestAppContext) {
         self.window
             .update(cx, |multi_workspace, window, cx| {
@@ -711,6 +723,7 @@ fn hourly_job() -> ScheduledJob {
         prompt: "Check the build".into(),
         runs_at: None,
         planned_at: None,
+        after_limit: false,
     }
 }
 
@@ -1081,6 +1094,229 @@ async fn test_an_exit_says_that_jobs_go_on(cx: &mut TestAppContext) {
     cx.run_until_parked();
     wait(Duration::from_secs(600), cx);
     assert!(project.is_hidden(cx));
+}
+
+#[test]
+fn test_the_tray_knows_the_text_of_a_pause() {
+    let pause = ScheduledJob::limit_reset(agent_ui::time_of_jobs());
+    assert!(is_limit_pause(&job_text(&pause)));
+    assert!(!is_limit_pause(&job_text(&hourly_job())));
+}
+
+#[gpui::test]
+async fn test_a_pause_at_the_usage_limit_keeps_the_window(cx: &mut TestAppContext) {
+    let path = status_file();
+    let fixture = Fixture::with_status(Some(path.clone()), cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Working), cx);
+    project.pause(terminal_id, TimeDelta::hours(2), cx);
+
+    project.close(cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(project.is_hidden(cx));
+    let closing = toast("1 agent is paused until its usage limit resets.", cx).unwrap();
+    assert_eq!(closing.body, "Feather closes when it finishes.");
+    let status = feather_background::read_status(&path).unwrap().unwrap();
+    let BackgroundAgentState::CommandsLeft { jobs, .. } = &status.agents[0].state else {
+        panic!("{status:?}");
+    };
+    assert!(jobs[0].starts_with("Goes on when the usage limit resets, "));
+
+    wait(Duration::from_secs(3600), cx);
+    assert!(project.has_terminal(terminal_id, cx));
+    assert!(jobs_toasts(cx).is_empty());
+
+    // It goes on, and ends as any other.
+    project.report(terminal_id, ReportedState::Working, cx);
+    wait(Duration::from_secs(600), cx);
+    assert!(project.is_open(cx));
+    project.report(terminal_id, ReportedState::Done, cx);
+    wait(Duration::from_secs(70), cx);
+    assert!(!project.is_open(cx));
+}
+
+#[gpui::test]
+async fn test_a_limit_that_an_agent_reaches_without_a_window_is_told_once(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Working), cx);
+    project.close(cx);
+    project.pause(terminal_id, TimeDelta::hours(2), cx);
+    wait(Duration::from_secs(600), cx);
+    assert!(project.has_terminal(terminal_id, cx));
+    assert!(toast("Paused until the usage limit resets", cx).is_some());
+    assert!(jobs_toasts(cx).is_empty());
+}
+
+/// A window that was closed in a pause, ten minutes later.
+async fn closed_in_a_pause(cx: &mut TestAppContext) -> (TestProject, TerminalId) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Working), cx);
+    project.pause(terminal_id, TimeDelta::hours(2), cx);
+    project.close(cx);
+    wait(Duration::from_secs(600), cx);
+    assert!(project.is_open(cx));
+    (project, terminal_id)
+}
+
+#[gpui::test]
+async fn test_a_window_closes_when_an_error_ends_a_pause(cx: &mut TestAppContext) {
+    let (project, terminal_id) = closed_in_a_pause(cx).await;
+    project.report(terminal_id, ReportedState::Failed, cx);
+    wait(Duration::from_secs(70), cx);
+    assert!(!project.is_open(cx));
+}
+
+#[gpui::test]
+async fn test_a_window_closes_when_the_time_of_a_pause_has_passed(cx: &mut TestAppContext) {
+    let (project, terminal_id) = closed_in_a_pause(cx).await;
+    // A test cannot turn the clock of the computer.
+    project.pause(terminal_id, TimeDelta::minutes(-16), cx);
+    wait(Duration::from_secs(70), cx);
+    assert!(!project.is_open(cx));
+}
+
+#[gpui::test]
+async fn test_an_exit_asks_about_a_paused_agent_whose_jobs_are_not_known(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(None, cx);
+    cx.update_window(project.window.into(), |_, window, cx| {
+        project.panel.update(cx, |panel, cx| {
+            panel.report_test_jobs(terminal_id, ReportedState::Ready, None, window, cx);
+            let resets_at = agent_ui::time_of_jobs() + TimeDelta::hours(2);
+            panel.report_test_pause(terminal_id, resets_at, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    exit(project.window, cx);
+    let (message, _) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "1 agent is paused until its usage limit resets.");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn test_an_exit_says_that_an_agent_is_paused(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Working), cx);
+    project.pause(terminal_id, TimeDelta::hours(2), cx);
+
+    exit(project.window, cx);
+    let (message, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "1 agent is paused until its usage limit resets.");
+    assert!(
+        detail.contains("\n    Goes on when the usage limit resets, "),
+        "{detail}"
+    );
+    assert!(detail.contains("goes on after the reset"), "{detail}");
+    assert!(!detail.to_lowercase().contains("scheduled"), "{detail}");
+    cx.simulate_prompt_answer("Finish in Background");
+    cx.run_until_parked();
+    wait(Duration::from_secs(600), cx);
+    assert!(project.is_hidden(cx));
+}
+
+#[gpui::test]
+async fn test_paused_and_waiting_agents_are_not_said_to_work(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let paused = project.open_agent_terminal(Some(ReportedState::Working), cx);
+    project.pause(paused, TimeDelta::hours(2), cx);
+    let waiting = project.open_agent_terminal(Some(ReportedState::Working), cx);
+    project.report_jobs(waiting, vec![hourly_job()], cx);
+    let expected = "2 agents are paused at their usage limit or have scheduled jobs.";
+
+    exit(project.window, cx);
+    assert_eq!(cx.pending_prompt().unwrap().0, expected);
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    project.close(cx);
+    assert!(toast(expected, cx).is_some());
+}
+
+/// As `wait`, and the computer stays awake all the time.
+fn wait_awake(time: Duration, cx: &mut TestAppContext) {
+    let mut waited = Duration::ZERO;
+    while waited < time {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        waited += Duration::from_secs(1);
+        assert!(
+            cx.active_idle_sleep_preventions() > 0,
+            "asleep after {waited:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_the_computer_stays_awake_while_an_agent_works_or_is_paused(cx: &mut TestAppContext) {
+    let path = status_file();
+    let fixture = Fixture::with_status(Some(path.clone()), cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Ready), cx);
+    wait(Duration::from_secs(10), cx);
+    assert_eq!(cx.active_idle_sleep_preventions(), 0);
+
+    project.report(terminal_id, ReportedState::Working, cx);
+    wait(Duration::from_secs(5), cx);
+    wait_awake(Duration::from_secs(300), cx);
+    project.pause(terminal_id, TimeDelta::hours(2), cx);
+    wait_awake(Duration::from_secs(300), cx);
+    // Also without the window, and from one state to the next.
+    project.close(cx);
+    wait_awake(Duration::from_secs(300), cx);
+    project.report(terminal_id, ReportedState::Working, cx);
+    wait_awake(Duration::from_secs(300), cx);
+
+    // The user has to answer.
+    project.report(terminal_id, ReportedState::Waiting, cx);
+    wait(Duration::from_secs(80), cx);
+    assert_eq!(cx.active_idle_sleep_preventions(), 0);
+    project.report(terminal_id, ReportedState::Working, cx);
+    wait(Duration::from_secs(5), cx);
+    wait_awake(Duration::from_secs(60), cx);
+
+    // Another job is no reason.
+    project.report_jobs(terminal_id, vec![hourly_job()], cx);
+    wait(Duration::from_secs(80), cx);
+    assert!(project.is_open(cx));
+    assert_eq!(cx.active_idle_sleep_preventions(), 0);
+
+    let own_timer = ScheduledJob {
+        recurring: false,
+        runs_at: Some(agent_ui::time_of_jobs() + TimeDelta::hours(2)),
+        after_limit: true,
+        ..hourly_job()
+    };
+    project.report_jobs(terminal_id, vec![own_timer], cx);
+    wait(Duration::from_secs(5), cx);
+    wait_awake(Duration::from_secs(300), cx);
+    feather_background::remove_status(&path).unwrap();
+}
+
+#[gpui::test]
+async fn test_the_setting_lets_the_computer_sleep(cx: &mut TestAppContext) {
+    let path = status_file();
+    let fixture = Fixture::with_status(Some(path.clone()), cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    project.open_agent_terminal(Some(ReportedState::Working), cx);
+    wait(Duration::from_secs(5), cx);
+    for (is_on, expected) in [(false, 0), (true, 1)] {
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.agent.get_or_insert_default().prevent_idle_sleep = Some(is_on);
+                });
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.active_idle_sleep_preventions(), expected, "{is_on}");
+    }
+    feather_background::remove_status(&path).unwrap();
 }
 
 /// The switch of the user.

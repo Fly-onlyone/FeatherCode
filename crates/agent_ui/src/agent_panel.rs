@@ -55,7 +55,9 @@ pub use feather_keep::{
 pub use feather_session_tab::{
     AgentSessionTab, RunsElsewhere, SessionProject, SessionTabHeader, load_project, open_session,
 };
-pub(crate) use feather_session_tab::{activate_for_session, mark_unread, report_thread_cost};
+pub(crate) use feather_session_tab::{
+    activate_for_session, mark_unread, report_thread_cost, set_unread,
+};
 use feather_sessions::PendingTask;
 pub use feather_sessions::{SessionConversation, SessionTerminal, TextDelivery};
 
