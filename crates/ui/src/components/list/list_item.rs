@@ -655,6 +655,8 @@ mod tests {
                     .indent_level(2)
                     .indent_step_size(px(20.))
                     .toggle(true)
+                    // As in the trees: the arrow of an open row is else only there on hover.
+                    .always_show_disclosure_icon(true)
                     .on_click(move |_, _, _| row_clicks.set(row_clicks.get() + 1))
                     .child(Label::new(id))
             };
