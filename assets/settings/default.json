@@ -1002,7 +1002,8 @@
     //   "chevron"
     // 3. A disclosure chevron followed by a folder icon, with no chevron on empty folders in local projects:
     //   "both"
-    "folder_indicator": "icon",
+    // Feather: an arrow before each folder, as in the Project window of a JetBrains IDE.
+    "folder_indicator": "both",
     // Whether to show the git status in the project panel.
     "git_status": true,
     // Amount of indentation for nested items.

@@ -9,7 +9,10 @@ use gpui::{BorrowAppContext as _, Entity, TestAppContext, VisualTestContext, px,
 use language::{Capability, FakeLspAdapter, rust_lang};
 use project::{Project, ProjectEntryId};
 use serde_json::json;
-use settings::{KeymapFile, ProjectPanelTimeSort, SettingsContent, SettingsStore, SplicingVec};
+use settings::{
+    FolderIndicator, KeymapFile, ParseStatus, ProjectPanelTimeSort, Settings as _, SettingsContent,
+    SettingsStore, SplicingVec,
+};
 use util::{path, rel_path::rel_path};
 use workspace::{AppState, DraggedSelection, MultiWorkspace, Workspace};
 
@@ -23,6 +26,7 @@ use crate::{
     feather_speed_search::matched_positions,
     feather_transfer::{CopyFiles, MoveFiles},
     feather_views::ProjectView,
+    project_panel_settings::ProjectPanelSettings,
 };
 
 fn init(cx: &mut TestAppContext) {
@@ -208,6 +212,24 @@ fn test_the_letters_that_a_speed_search_finds() {
     // Letters from the middle of two words are no match.
     assert_eq!(matched_positions("jp", "project_panel.rs"), None);
     assert_eq!(matched_positions("xyz", "needle.rs"), None);
+}
+
+#[gpui::test]
+fn test_folders_have_arrows_unless_the_user_chose_otherwise(cx: &mut TestAppContext) {
+    init(cx);
+    let indicator = |cx: &mut TestAppContext| {
+        cx.update(|cx| ProjectPanelSettings::get_global(cx).folder_indicator)
+    };
+    assert_eq!(indicator(cx), FolderIndicator::Both);
+
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            let result = store
+                .set_user_settings(r#"{ "project_panel": { "folder_indicator": "icon" } }"#, cx);
+            assert!(result.parse_status == ParseStatus::Success, "{result:?}");
+        });
+    });
+    assert_eq!(indicator(cx), FolderIndicator::Icon);
 }
 
 #[gpui::test]
