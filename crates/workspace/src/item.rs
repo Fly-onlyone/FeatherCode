@@ -141,13 +141,9 @@ pub struct TabContentParams {
 impl TabContentParams {
     /// Returns the text color to be used for the tab content.
     pub fn text_color(&self) -> Color {
-        if self.deemphasized {
-            if self.selected {
-                Color::Muted
-            } else {
-                Color::Hidden
-            }
-        } else if self.selected {
+        // Feather: without the focus, the other tabs keep the gray of file tabs, as faded names
+        // are hard to read.
+        if self.selected && !self.deemphasized {
             Color::Default
         } else {
             Color::Muted
