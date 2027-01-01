@@ -374,7 +374,9 @@ pub struct AgentSettingsContent {
     ///
     /// Default: never
     pub play_sound_when_agent_done: Option<PlaySoundWhenAgentDone>,
-    /// Whether to keep the system awake while agent threads are running.
+    /// Whether to keep the computer awake while agents work: in the chat view, and in a terminal when
+    /// they show their state. This is while a turn or a command that an agent started runs, and until
+    /// an agent goes on that its usage limit has stopped. The display can still turn off.
     ///
     /// Default: true
     pub prevent_idle_sleep: Option<bool>,

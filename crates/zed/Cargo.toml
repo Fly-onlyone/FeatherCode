@@ -130,6 +130,7 @@ feather_notifications.workspace = true
 feather_welcome.workspace = true
 feather_run.workspace = true
 feather_run_window.workspace = true
+feather_schedules.workspace = true
 feather_search.workspace = true
 feather_sessions.workspace = true
 feather_shell.workspace = true
