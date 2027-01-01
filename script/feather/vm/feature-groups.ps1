@@ -289,6 +289,8 @@ function Set-GuestSettings {
 
 # The groups can be chosen alone, so each installs the app when it is missing.
 function Install-IfMissing {
+    # For the tray program too: Feather starts it with the variables of the user, not with its own.
+    [void](Invoke-GuestCode -Code "if (-not [Environment]::GetEnvironmentVariable('ZED_EXPERIMENTAL_A11Y', 'User')) { [Environment]::SetEnvironmentVariable('ZED_EXPERIMENTAL_A11Y', '1', 'User') }" -InProcess)
     $there = "there=`$(Test-Path '$($app.Target)\feathercode.exe')"
     if ((Invoke-GuestCode -Code "`"$there`"" -InProcess) -match "there=True") { return }
     $run = Invoke-GuestSetup -Exe $guestSetup -LogName "setup-groups"
