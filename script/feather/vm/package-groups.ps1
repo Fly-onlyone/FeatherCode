@@ -4437,7 +4437,7 @@ function Invoke-OutsideGroup {
     $keymap = "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
     $keys = '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus"}}]'
     $make = { param($lines) [void](Invoke-GuestCode -Code ($script:madeUpSessions.Replace('__PROJECT__', $project) + "`n" + $lines) -InProcess) }
-    Start-PackageGroup -Minutes 10
+    Start-PackageGroup -Minutes 15
 
     Invoke-Step -Id "T40.0" -Title "A repository and two made-up session files" -Expect "the app opens the project" -LimitSec 100 -Setup {
         $fixture = Get-Fixture -Project $project -GitFolder $script:guestGit -Files @{ "notes.md" = "# Notes`n" } -Script @'
@@ -4570,6 +4570,54 @@ $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             Send-Text "exit"
             Send-Keys "enter"
         } finally { $script:guestExtraPath = "" }
+    }
+
+    Invoke-Step -Id "T40.6" -Title "A session that Claude Code runs in the background" -Expect "a click joins it with 'claude attach' and asks nothing; closing the window asks nothing and leaves it" -LimitSec 240 {
+        $code = @'
+$process = Start-Process powershell -ArgumentList '-NoProfile', '-NoExit' -WindowStyle Hidden -PassThru
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude\sessions" | Out-Null
+$now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+[IO.File]::WriteAllText("$env:USERPROFILE\.claude\sessions\$($process.Id).json",
+    ('{{"pid":{0},"sessionId":"__ID__","startedAt":{1},"kind":"bg","jobId":"671f77ee","status":"waiting"}}' -f $process.Id, $now))
+"pid=$($process.Id)"
+'@.Replace('__ID__', $thirdSession)
+        Install-MadeUpClaude
+        & $make "New-Session '$thirdSession' 'Third made up' (Get-Date)"
+        Close-AllWindows
+        $script:openProject = ""
+        Start-Feather $project
+        $said = Invoke-GuestCode -Code $code
+        if ($said -notmatch 'pid=(\d+)') { throw "no second program was started: $said" }
+        $other = $Matches[1]
+        try {
+            Show-SessionList
+            $marked = [bool](Get-ControlPoint "Third made up, *in the background*" 35)
+            $seen = $script:seenNames -join ', '
+            Add-Picture "background-session-list"
+            Skip-ClaudeLines
+            Select-Named "Third made up, *"
+            $asked = (Wait-Question "another program" 4).Asked
+            if ($asked) { Send-Answer "Cancel" }
+            $start = Wait-Step "the made-up claude starts" 30 { Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' } }
+            $line = @(Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' }) -join ' | '
+            Wait-Settled "the terminal" 3
+            Add-Picture "background-session-tab"
+            Show-GuestWindow -ProcessName $app.Process | Out-Null
+            Send-Keys "alt+f4"
+            $closed = Wait-Step "no window and no question" 12 { -not @(Get-AppWindows).Count }
+            if (-not $closed) { Add-Picture "background-session-question" }
+            $lives = (Invoke-GuestCode -Code "`"lives=`$([bool](Get-Process -Id $other -ErrorAction SilentlyContinue))`"" -InProcess) -match 'lives=True'
+        } finally {
+            [void](Invoke-GuestCode -Code "Stop-Process -Id $other -Force -ErrorAction SilentlyContinue; Remove-Item `"`$env:USERPROFILE\.claude\sessions\$other.json`" -Force -ErrorAction SilentlyContinue" -InProcess)
+        }
+        $script:openProject = ""
+        Start-Feather $project
+        Set-Checks @(
+            (New-Check "'In background' on the row" $marked $seen),
+            (New-Check "no question before it opens" (-not $asked) "a question"),
+            (New-Check "claude attach 671f77ee, without other arguments" ($start -and $line -match 'start arguments=attach 671f77ee\s*$') $line),
+            (New-Check "the window closes without a question" $closed "a window stayed"),
+            (New-Check "the session in the background still runs" $lives "it ended")) -Look "'In background' on the row in 'background-session-list'; the tab shows that the agent waits"
     }
 
     Stop-App
