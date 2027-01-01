@@ -64,7 +64,8 @@ unsafe extern "system" fn note_sizes(
     // SAFETY: the value is the one `SetWindowLongPtrW` returned for this window's procedure, and
     // the message is the one Windows called this procedure with.
     unsafe {
-        let before: WNDPROC = std::mem::transmute(PROCEDURE_BEFORE.load(Ordering::Relaxed));
+        let before: WNDPROC =
+            std::mem::transmute::<isize, WNDPROC>(PROCEDURE_BEFORE.load(Ordering::Relaxed));
         CallWindowProcW(before, window, message, wparam, lparam)
     }
 }
@@ -109,6 +110,10 @@ fn test_a_window_draws_after_it_was_told_twice_that_it_is_minimized() -> Result<
         .borrow_mut()
         .take()
         .context("the application ended before the window was checked")??;
+    println!(
+        "size messages of hide and show: {:?}",
+        drawn.sizes_of_hide_and_show
+    );
     assert!(
         drawn.at_first > 0
             && drawn.after_hide_and_show > 0
