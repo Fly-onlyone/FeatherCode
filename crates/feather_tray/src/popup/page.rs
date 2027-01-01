@@ -962,16 +962,8 @@ impl TrayPopup {
                  opens again afterwards.",
             );
         }
-        if change.is_roll_back && change.has_database_copy {
-            notes.push(
-                "Recent projects and window layouts go back to how they were when you left that \
-                 version.",
-            );
-        } else if change.is_roll_back {
-            notes.push(
-                "There is no saved copy of the recent projects and window layouts of that \
-                 version. It may start without them.",
-            );
+        if change.is_roll_back {
+            notes.push(note_of_roll_back(change.has_database_copy));
         }
         let accept = if change.closes_ide {
             format!("Close Feather and {accept}")
@@ -1104,6 +1096,18 @@ impl TrayPopup {
             .size(ButtonSize::Large)
             .tab_index(TAB_INDEX)
             .on_click(cx.listener(|this, _, window, cx| this.cancel_change(window, cx)))
+    }
+}
+
+/// What happens to the database, which holds more than the settings and files that stay.
+pub(super) fn note_of_roll_back(has_database_copy: bool) -> &'static str {
+    if has_database_copy {
+        "The list of agent sessions, the recent projects and the window layouts go back to the \
+         copy that Feather made before the update. What came into them since then is missing. \
+         Your files stay as they are."
+    } else {
+        "There is no saved copy of the list of agent sessions, the recent projects and the window \
+         layouts of that version. It may start without them."
     }
 }
 
