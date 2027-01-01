@@ -4513,17 +4513,24 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
 
-        let background = open_project_file(
-            cx,
-            &project,
-            &multi_workspace,
-            "background.md",
-            Some(&other_pane),
-            false,
-        )
-        .await
-        .downcast::<Editor>()
-        .unwrap();
+        // Neither focused nor activated, which opening a path into a pane would else do.
+        let open_background = multi_workspace
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_path_preview(
+                        test_project_path(&project, "background.md", cx),
+                        Some(other_pane.downgrade()),
+                        false,
+                        false,
+                        false,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .unwrap();
+        let background = open_background.await.unwrap().downcast::<Editor>().unwrap();
+        cx.run_until_parked();
 
         assert_view(cx, &background, FileViewMode::Preview);
         multi_workspace
