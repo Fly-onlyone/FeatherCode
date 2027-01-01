@@ -30,7 +30,7 @@ Right-click a session for more:
 | **Keep Running When Closed** | [Keeps the session](closing.md#keep-an-idle-session) when you close the window, also when it is idle. |
 | **Move to Group** | Puts it in a group of your own. |
 | **Mark as Unread** | Counts it as not read again. |
-| **Archive** | Takes it out of the list. Feather asks first when its agent still works, waits for a [scheduled job](closing.md#scheduled-jobs) or is [kept](closing.md#keep-an-idle-session). **View Options > Archived** shows it, and **Bring Back from Archive** restores it. |
+| **Archive** | Takes it out of the list. Feather asks first when its agent still works, is paused at its [usage limit](closing.md#usage-limits), waits for a [scheduled job](closing.md#scheduled-jobs) or is [kept](closing.md#keep-an-idle-session). **View Options > Archived** shows it, and **Bring Back from Archive** restores it. |
 | **Delete…** | Deletes the session. Feather asks first. A session that was started elsewhere is only hidden. |
 | **Copy Session ID** | Copies the ID under which the agent knows the conversation. |
 
