@@ -153,41 +153,13 @@ impl MarkdownPreviewView {
                 let workspace::Event::ItemAdded { item } = event else {
                     return;
                 };
-                if cx
-                    .global_mut::<SuppressedAutoPreviews>()
-                    .0
-                    .contains(&item.item_id())
-                {
-                    return;
-                }
-                if !MarkdownPreviewSettings::get_global(cx).open_markdown_files_in_preview
-                    || workspace.is_restoring()
-                {
-                    return;
-                }
                 let Some(editor) = item.downcast::<Editor>() else {
                     return;
                 };
                 if !Self::is_markdown_editor(workspace, &editor, cx) {
                     return;
                 }
-                // Feather: the file shows its preview in its own tab. The same editor is added
-                // again when its tab moves, which must not change what it shows.
-                let editor_id = editor.entity_id();
-                if !cx
-                    .global_mut::<SuppressedAutoPreviews>()
-                    .0
-                    .insert(editor_id)
-                {
-                    return;
-                }
-                App::observe_release(cx, &editor, move |_, cx| {
-                    cx.global_mut::<SuppressedAutoPreviews>()
-                        .0
-                        .remove(&editor_id);
-                })
-                .detach();
-                set_view_mode(workspace, &editor, FileViewMode::Preview, window, cx);
+                feather_file_views::show_view_of_new_tab(workspace, &editor, window, cx);
             },
         )
         .detach();
@@ -979,7 +951,7 @@ impl MarkdownPreviewView {
         // Feather: an embedded preview is in the tab of the file, which now shows the code again.
         if self.mode == MarkdownPreviewMode::Embedded {
             window.defer(cx, move |window, cx| {
-                editor.update(cx, |editor, cx| editor.close_file_view(window, cx));
+                feather_file_views::show_code(&editor, window, cx);
             });
             return;
         }
@@ -1854,7 +1826,12 @@ impl Render for MarkdownPreviewView {
         div()
             .image_cache(self.image_cache.clone())
             .id("MarkdownPreview")
-            .key_context("MarkdownPreview")
+            // Feather: in the tab of its file, the key of the preview switches views.
+            .key_context(if self.mode == MarkdownPreviewMode::Embedded {
+                "MarkdownPreview embedded"
+            } else {
+                "MarkdownPreview"
+            })
             .track_focus(&self.focus_handle(cx))
             .on_hover(cx.listener(|view, hovered, _window, cx| {
                 if !hovered && view.hovered_url.take().is_some() {
@@ -2309,7 +2286,7 @@ mod tests {
         WorkspaceId, open_paths,
     };
 
-    use super::{MarkdownPreviewView, open_preview_url, reset_persisted_font_size};
+    use super::{MarkdownPreviewView, open_preview_url, reset_persisted_font_size, set_view_mode};
 
     #[gpui::test]
     async fn preview_tab_tooltip_matches_source_file_path(cx: &mut TestAppContext) {
@@ -4658,6 +4635,61 @@ mod tests {
                 0
             );
         });
+    }
+
+    #[gpui::test]
+    async fn a_view_is_kept_by_a_second_tab_and_over_a_restart(cx: &mut TestAppContext) {
+        let (project, workspace, multi_workspace) =
+            markdown_workspace(cx, json!({ "note.md": "# Note\n" }), false).await;
+        let editor = open_markdown_tab(cx, &project, &multi_workspace, "note.md").await;
+        let (pane, other_pane) = multi_workspace
+            .update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    set_view_mode(
+                        workspace,
+                        &editor,
+                        FileViewMode::EditorAndPreview,
+                        window,
+                        cx,
+                    );
+                    let pane = workspace.active_pane().clone();
+                    let other_pane =
+                        workspace.split_pane(pane.clone(), SplitDirection::Right, window, cx);
+                    (pane, other_pane)
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        let second = open_project_file(
+            cx,
+            &project,
+            &multi_workspace,
+            "note.md",
+            Some(&other_pane),
+            true,
+        )
+        .await
+        .downcast::<Editor>()
+        .unwrap();
+        assert_ne!(second, editor);
+        assert_view(cx, &second, FileViewMode::EditorAndPreview);
+
+        // As after a restart: no tab of the file is left, and the workspace is being restored.
+        for (pane, editor) in [(&pane, &editor), (&other_pane, &second)] {
+            multi_workspace
+                .update(cx, |_, window, cx| {
+                    pane.update(cx, |pane, cx| {
+                        pane.remove_item(editor.entity_id(), false, false, window, cx);
+                    })
+                })
+                .unwrap();
+        }
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, _| workspace.set_restoring_workspace(true));
+
+        let restored = open_markdown_tab(cx, &project, &multi_workspace, "note.md").await;
+        assert_view(cx, &restored, FileViewMode::EditorAndPreview);
     }
 
     #[gpui::test]

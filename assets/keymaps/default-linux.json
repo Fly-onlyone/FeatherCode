@@ -1432,6 +1432,13 @@
     },
   },
   {
+    "context": "MarkdownPreview && embedded",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-shift-v": "markdown::OpenPreview",
+    },
+  },
+  {
     "context": "KeymapEditor",
     "use_key_equivalents": true,
     "bindings": {

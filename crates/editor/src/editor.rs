@@ -11248,7 +11248,8 @@ impl Editor {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.blurred != self.focus_handle {
+        // Feather: the tab comes back to its code, not to the half with the rendering of the file.
+        if event.blurred != self.focus_handle && !self.is_file_view_focus(&event.blurred) {
             self.last_focused_descendant = Some(event.blurred);
         }
         self.selection_drag_state = SelectionDragState::None;

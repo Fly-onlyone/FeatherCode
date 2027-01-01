@@ -1,7 +1,7 @@
 //! Feather: a rendering of a file beside or instead of its code, in the tab of the file, as the
 //! Markdown preview of a JetBrains IDE.
 
-use gpui::{AnyElement, AnyView, App, Context, FocusHandle, Subscription, Window};
+use gpui::{AnyElement, AnyView, App, Context, FocusHandle, Subscription, WeakFocusHandle, Window};
 use ui::prelude::*;
 
 use crate::Editor;
@@ -82,6 +82,12 @@ impl Editor {
             }
             cx.notify();
         }
+    }
+
+    pub(crate) fn is_file_view_focus(&self, handle: &WeakFocusHandle) -> bool {
+        self.file_view
+            .as_ref()
+            .is_some_and(|file_view| *handle == file_view.focus_handle)
     }
 
     /// A file that shows its rendering behind other tabs must not take the keyboard from them.

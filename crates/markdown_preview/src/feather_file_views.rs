@@ -1,6 +1,7 @@
 //! Feather: the three views of a Markdown file in its own tab, as in JetBrains IDEs: the editor,
 //! the editor and the preview side by side, and the preview.
 
+use db::kvp::KeyValueStore;
 use ui::{TintColor, Tooltip};
 use zed_actions::buffer_search::Deploy;
 
@@ -21,7 +22,7 @@ pub fn set_view_mode(
     cx: &mut App,
 ) -> Option<Entity<MarkdownPreviewView>> {
     if mode == FileViewMode::Editor {
-        editor.update(cx, |editor, cx| editor.close_file_view(window, cx));
+        show_code(editor, window, cx);
         return None;
     }
 
@@ -56,14 +57,107 @@ fn show_preview(
     editor.update(cx, |editor, cx| {
         editor.show_file_view(mode, preview.into(), focus_handle, window, cx)
     });
+    remember_view(editor, mode, cx);
+}
+
+pub(super) fn show_code(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    editor.update(cx, |editor, cx| editor.close_file_view(window, cx));
+    remember_view(editor, FileViewMode::Editor, cx);
+}
+
+/// What a tab with a Markdown file shows when it is added: after a restart what it showed before,
+/// the preview if the settings ask for it, and else what another tab of the file shows.
+pub(super) fn show_view_of_new_tab(
+    workspace: &Workspace,
+    editor: &Entity<Editor>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    // The same editor is added again when its tab moves, which must not change what it shows.
+    let editor_id = editor.entity_id();
+    if !cx
+        .global_mut::<SuppressedAutoPreviews>()
+        .0
+        .insert(editor_id)
+    {
+        return;
+    }
+    App::observe_release(cx, editor, move |_, cx| {
+        cx.global_mut::<SuppressedAutoPreviews>()
+            .0
+            .remove(&editor_id);
+    })
+    .detach();
+
+    let mode = if workspace.is_restoring() {
+        remembered_view(editor, cx)
+    } else if MarkdownPreviewSettings::get_global(cx).open_markdown_files_in_preview {
+        Some(FileViewMode::Preview)
+    } else {
+        view_of_another_tab(workspace, editor, cx)
+    };
+    match mode {
+        Some(mode) => {
+            set_view_mode(workspace, editor, mode, window, cx);
+        }
+        None => remember_view(editor, FileViewMode::Editor, cx),
+    }
+}
+
+fn view_of_another_tab(
+    workspace: &Workspace,
+    editor: &Entity<Editor>,
+    cx: &App,
+) -> Option<FileViewMode> {
+    let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+    workspace
+        .items_of_type::<Editor>(cx)
+        .filter(|other| other != editor)
+        .filter(|other| other.read(cx).buffer().read(cx).as_singleton().as_ref() == Some(&buffer))
+        .map(|other| other.read(cx).file_view_mode())
+        .find(|mode| *mode != FileViewMode::Editor)
+}
+
+/// Where the view of a file of this computer is kept over a restart.
+fn view_key(editor: &Entity<Editor>, cx: &App) -> Option<String> {
+    let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+    let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+    Some(format!("feather_markdown_view:{}", path.display()))
+}
+
+fn remember_view(editor: &Entity<Editor>, mode: FileViewMode, cx: &App) {
+    let Some(key) = view_key(editor, cx) else {
+        return;
+    };
+    let store = KeyValueStore::global(cx);
+    db::write_and_log(cx, move || async move {
+        match mode {
+            FileViewMode::Editor => store.delete_kvp(key).await,
+            FileViewMode::EditorAndPreview => store.write_kvp(key, "split".into()).await,
+            FileViewMode::Preview => store.write_kvp(key, "preview".into()).await,
+        }
+    });
+}
+
+fn remembered_view(editor: &Entity<Editor>, cx: &App) -> Option<FileViewMode> {
+    let key = view_key(editor, cx)?;
+    match KeyValueStore::global(cx)
+        .read_kvp(&key)
+        .log_err()??
+        .as_str()
+    {
+        "split" => Some(FileViewMode::EditorAndPreview),
+        "preview" => Some(FileViewMode::Preview),
+        _ => None,
+    }
 }
 
 /// The buttons at the right of the tab row of a Markdown file.
 pub fn view_mode_buttons(editor: &Entity<Editor>, cx: &App) -> Option<AnyElement> {
-    if !MarkdownPreviewView::is_markdown_file(editor, cx) {
+    let current = editor.read(cx).file_view_mode();
+    if current == FileViewMode::Editor && !MarkdownPreviewView::is_markdown_file(editor, cx) {
         return None;
     }
-    let current = editor.read(cx).file_view_mode();
     let button = |mode: FileViewMode, id: &'static str, label: &'static str, icon: IconName| {
         let editor = editor.clone();
         IconButton::new(id, icon)
@@ -133,7 +227,10 @@ impl MarkdownPreviewView {
         let Some(editor) = workspace
             .item_for_action(window, cx)
             .and_then(|item| item.downcast::<Editor>())
-            .filter(|editor| Self::is_markdown_file(editor, cx))
+            .filter(|editor| {
+                Self::is_markdown_file(editor, cx)
+                    || editor.read(cx).file_view_mode() != FileViewMode::Editor
+            })
         else {
             cx.propagate();
             return;
