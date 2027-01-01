@@ -3963,7 +3963,7 @@ mod tests {
 
     #[gpui::test]
     async fn test_markdown_preview_theme_overrides_editor_theme(cx: &mut TestAppContext) {
-        use gpui::{Background, point, size};
+        use gpui::{Background, point};
         use theme::{ActiveTheme as _, ThemeRegistry};
 
         let long_code_line = "x".repeat(300);
@@ -4048,10 +4048,6 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing element: {selector}"))
         }
         let visual_cx = &mut VisualTestContext::from_window(multi_workspace.into(), cx);
-        // Nothing outside of the window is painted, and Feather's rows are too high for all of
-        // this file to fit into the usual one.
-        visual_cx.simulate_resize(size(px(1920.), px(2400.)));
-        visual_cx.run_until_parked();
         let code_block_center = bounds_for(visual_cx, code_block_selector).center();
         visual_cx.simulate_mouse_move(point(px(0.), px(0.)), None, Modifiers::default());
         visual_cx.simulate_mouse_move(code_block_center, None, Modifiers::default());
@@ -4154,21 +4150,13 @@ mod tests {
                 assert_eq!(border_colors, vec![preview_colors.border_variant]);
             }
 
-            for quad in quads.iter().filter(|quad| !quad.border_color.is_transparent()) {
-                eprintln!(
-                    "DIAGNOSE scale {scale_factor} widths {:?} bounds {:?} color {:?}",
-                    quad.border_widths, quad.bounds, quad.border_color
-                );
-            }
-
-            // Alert blockquotes use the preview theme's status colors. Feather's GPUI draws the
-            // borders of a block as one quad, so the bar of an alert is its border on the left.
+            // Alert blockquotes use the preview theme's status colors.
             let alert_border_colors = quads
                 .iter()
                 .filter(|quad| {
                     !quad.border_color.is_transparent()
-                        && quad.border_widths.left == px(4.).scale(scale_factor)
-                        && quad.border_widths.right == px(0.).scale(scale_factor)
+                        && quad.bounds.intersect(&quad.content_mask.bounds).size.width
+                            == px(4.).scale(scale_factor)
                 })
                 .map(|quad| quad.border_color)
                 .collect::<Vec<_>>();
