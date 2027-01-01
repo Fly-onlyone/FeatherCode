@@ -821,6 +821,11 @@ async fn test_a_toast_opens_the_session_without_a_change_of_the_project(cx: &mut
     let toasts = cx.delivered_system_notifications();
     assert_eq!(toasts.len(), 1);
     assert!(is_unread(session, cx));
+    let icon_state = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        tab.read_with(cx, |tab, cx| tab.tab_icon_state(cx))
+    };
+    assert_eq!(icon_state(cx), Some(TabIconState::Unread));
 
     cx.simulate_system_notification_response(SystemNotificationResponse {
         tag: toasts[0].tag.clone(),
@@ -838,6 +843,7 @@ async fn test_a_toast_opens_the_session_without_a_change_of_the_project(cx: &mut
     });
     assert_eq!(sessions(&window.workspace, cx), [session]);
     assert!(!is_unread(session, cx));
+    assert_eq!(icon_state(cx), Some(TabIconState::Colored));
     assert!(cx.delivered_system_notifications().is_empty());
 }
 

@@ -155,6 +155,14 @@ impl TabContentParams {
     }
 }
 
+/// Feather: a tab whose icon shows a state, and so keeps the color that its item gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabIconState {
+    Colored,
+    /// With the dot of something that has not been looked at.
+    Unread,
+}
+
 pub enum TabTooltipContent {
     Text(SharedString),
     Custom(Box<dyn Fn(&mut Window, &mut App) -> AnyView>),
@@ -195,6 +203,11 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
     }
 
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
+        None
+    }
+
+    // Feather
+    fn tab_icon_state(&self, _cx: &App) -> Option<TabIconState> {
         None
     }
 
@@ -516,6 +529,8 @@ pub trait ItemHandle: 'static + Send {
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString;
     fn suggested_filename(&self, cx: &App) -> SharedString;
     fn tab_icon(&self, window: &Window, cx: &App) -> Option<Icon>;
+    // Feather
+    fn tab_icon_state(&self, cx: &App) -> Option<TabIconState>;
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString>;
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent>;
     fn telemetry_event_text(&self, cx: &App) -> Option<&'static str>;
@@ -705,6 +720,10 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn tab_icon(&self, window: &Window, cx: &App) -> Option<Icon> {
         self.read(cx).tab_icon(window, cx)
+    }
+
+    fn tab_icon_state(&self, cx: &App) -> Option<TabIconState> {
+        self.read(cx).tab_icon_state(cx)
     }
 
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent> {

@@ -20,7 +20,9 @@ use remote::RemoteConnectionOptions;
 use ui::Metrics;
 use workspace::{
     ItemId, MultiWorkspaceEvent, Pane, SerializableItem, TabPlacement, ToggleWorktreeSecurity,
-    delete_unloaded_items, feather_hidden_windows, item::Item, session_tabs_enabled,
+    delete_unloaded_items, feather_hidden_windows,
+    item::{Item, TabIconState},
+    session_tabs_enabled,
 };
 
 pub use background_projects::load_project;
@@ -873,14 +875,20 @@ impl Item for AgentSessionTab {
                     Some(svg) => Icon::from_external_svg(svg.clone()),
                     None => Icon::new(self.look.icon),
                 };
-                icon.color(if self.look.is_unread {
-                    Color::Accent
-                } else {
-                    Color::Muted
-                })
+                icon.color(Color::Muted)
             }
         };
         Some(icon)
+    }
+
+    fn tab_icon_state(&self, _: &App) -> Option<TabIconState> {
+        Some(
+            if self.look.work == ThreadWork::Idle && self.look.is_unread {
+                TabIconState::Unread
+            } else {
+                TabIconState::Colored
+            },
+        )
     }
 
     fn tab_tooltip_text(&self, _: &App) -> Option<SharedString> {

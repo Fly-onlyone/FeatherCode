@@ -8,7 +8,7 @@ use crate::{
     item::{
         ActivateOnClose, ClosePosition, Item, ItemBufferKind, ItemHandle, ItemSettings,
         PreviewTabsSettings, ProjectItemKind, SaveOptions, ShowCloseButton, ShowDiagnostics,
-        TabContentParams, TabTooltipContent, WeakItemHandle,
+        TabContentParams, TabIconState, TabTooltipContent, WeakItemHandle,
     },
     move_item,
     notifications::NotifyResultExt,
@@ -48,8 +48,8 @@ use std::{
 use theme_settings::ThemeSettings;
 use ui::{
     ContextMenu, ContextMenuEntry, ContextMenuItem, DecoratedIcon, DocumentationSide,
-    IconButtonShape, IconDecoration, IconDecorationKind, Indicator, PopoverMenu, PopoverMenuHandle,
-    Tab, TabBar, TabPosition, Tooltip, prelude::*, right_click_menu,
+    IconButtonShape, IconDecoration, IconDecorationKind, IconWithIndicator, Indicator, PopoverMenu,
+    PopoverMenuHandle, Tab, TabBar, TabPosition, Tooltip, prelude::*, right_click_menu,
 };
 use util::{
     ResultExt, debug_panic, markdown::MarkdownInlineCode, maybe, paths::PathStyle,
@@ -2902,23 +2902,33 @@ impl Pane {
         window: &Window,
         cx: &App,
     ) -> Option<AnyElement> {
-        let icon = item
-            .tab_icon(window, cx)?
-            .size(IconSize::Medium)
-            .color(Color::Muted);
+        let icon = item.tab_icon(window, cx)?.size(IconSize::Medium);
+        let state = item.tab_icon_state(cx);
+        // Feather: a state is read from its color.
+        let icon = match state {
+            Some(_) => icon,
+            None => icon.color(Color::Muted),
+        };
 
         let item_diagnostic = item
             .project_path(cx)
             .and_then(|project_path| self.diagnostics.get(&project_path));
 
-        let Some(diagnostic) = item_diagnostic else {
-            return Some(icon.into_any_element());
-        };
-
         let knockout_item_color = if is_active {
             cx.theme().colors().tab_active_background
         } else {
             cx.theme().colors().tab_bar_background
+        };
+
+        let Some(diagnostic) = item_diagnostic else {
+            if state == Some(TabIconState::Unread) {
+                return Some(
+                    IconWithIndicator::new(icon, Some(Indicator::dot().color(Color::Accent)))
+                        .indicator_border_color(Some(knockout_item_color))
+                        .into_any_element(),
+                );
+            }
+            return Some(icon.into_any_element());
         };
 
         let (icon_decoration, icon_color) = if matches!(diagnostic, &DiagnosticSeverity::ERROR) {
