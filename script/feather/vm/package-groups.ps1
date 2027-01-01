@@ -10613,6 +10613,557 @@ $global:LASTEXITCODE = 0
     Set-GuestSettings
 }
 
+# ---------------------------------------------------------------- T60, before and after pictures of small UI changes
+
+# The group runs once with the installer without the changes and once with the new one, so a
+# control that one of them lacks is noted and its picture is taken all the same. A step has the
+# number of its picture. The pictures have no number of the run, so that both runs name them alike.
+
+# A language server that only reports made-up problems, so that the Problems window has rows
+# without a download. Windows PowerShell 5.1.
+function Get-MadeUpLanguageServer {
+    @'
+$ErrorActionPreference = 'Stop'
+$received = [Console]::OpenStandardInput()
+$sent = [Console]::OpenStandardOutput()
+$utf8 = New-Object System.Text.UTF8Encoding $false
+
+function Send-Message($message) {
+    $body = $utf8.GetBytes((ConvertTo-Json -InputObject $message -Depth 10 -Compress))
+    $head = [Text.Encoding]::ASCII.GetBytes("Content-Length: $($body.Length)`r`n`r`n")
+    $sent.Write($head, 0, $head.Length)
+    $sent.Write($body, 0, $body.Length)
+    $sent.Flush()
+}
+
+function Read-Message {
+    $head = ''
+    while (-not $head.EndsWith("`r`n`r`n")) {
+        $byte = $received.ReadByte()
+        if ($byte -lt 0) { return $null }
+        $head += [char]$byte
+    }
+    $body = New-Object byte[] ([int][regex]::Match($head, 'Content-Length: (\d+)').Groups[1].Value)
+    $read = 0
+    while ($read -lt $body.Length) {
+        $count = $received.Read($body, $read, $body.Length - $read)
+        if ($count -le 0) { return $null }
+        $read += $count
+    }
+    $utf8.GetString($body) | ConvertFrom-Json
+}
+
+function New-Problem([int]$line, [int]$severity, [string]$text) {
+    @{ range = @{ start = @{ line = $line; character = 4 }; end = @{ line = $line; character = 12 } }; severity = $severity; source = 'made-up'; message = $text }
+}
+
+while ($true) {
+    $message = Read-Message
+    if ($null -eq $message -or $message.method -eq 'exit') { break }
+    if ($message.method -eq 'textDocument/didOpen') {
+        $opened = [string]$message.params.textDocument.uri
+        foreach ($uri in @($opened, ($opened -replace 'main\.rs$', 'shapes.rs') | Select-Object -Unique)) {
+            $problems = @((New-Problem 6 1 'made-up: the type is not known'), (New-Problem 9 2 'made-up: the value is never read'))
+            Send-Message @{ jsonrpc = '2.0'; method = 'textDocument/publishDiagnostics'; params = @{ uri = $uri; diagnostics = $problems } }
+        }
+    }
+    if ($null -ne $message.id -and $message.method) {
+        $result = $null
+        if ($message.method -eq 'initialize') { $result = @{ capabilities = @{ textDocumentSync = 1 } } }
+        Send-Message @{ jsonrpc = '2.0'; id = $message.id; result = $result }
+    }
+}
+'@
+}
+
+# The settings of the step in one of the two default themes.
+function Set-LookTheme {
+    param([string]$Mode = "dark")
+    if ($script:lookMode -eq $Mode) { return }
+    $settings = @{ theme = @{ mode = $Mode; light = "Material Lighter Contrast"; dark = "Material Oceanic Contrast" } }
+    Set-GuestSettings ($settings + $script:lookSettings)
+    $script:lookMode = $Mode
+    Wait-Settled "the $Mode theme and the settings" 3
+}
+
+# Where no control is, so that no hover and no tooltip is in the picture.
+function Move-LookAway {
+    $size = Get-GuestScreenSize
+    Move-Pointer -X ([int]($size.Width * 0.75)) -Y ([int]($size.Height * 0.38))
+    Start-Sleep -Milliseconds 400
+}
+
+# "<name>-dark" and "<name>-light". -Before puts back what a change of the theme takes away.
+function Add-ThemePictures {
+    param([string]$Name, [scriptblock]$Before = { Move-LookAway })
+    foreach ($mode in "dark", "light") {
+        Set-LookTheme $mode
+        & $Before
+        Add-GuidePicture "$Name-$mode"
+    }
+}
+
+function Start-LookStep { $script:lookNotes = [System.Collections.Generic.List[string]]::new() }
+
+function Add-LookNote([string]$Text) { $script:lookNotes.Add($Text) }
+
+# A step fails only by a check of what a control that is there does.
+function Set-LookVerdict {
+    param([string]$Look, [object[]]$Checks = @())
+    $failed = @($Checks | Where-Object { -not $_.Ok })
+    $text = "read the pictures: $Look"
+    if ($Checks -and -not $failed) { $text += ". Seen as expected: $(@($Checks | ForEach-Object { $_.Expected }) -join '; ')" }
+    if ($script:lookNotes.Count) { $text += ". Notes: $($script:lookNotes -join '; ')" }
+    if ($failed) { $text = "$(@($failed | ForEach-Object { "expected $($_.Expected); saw: $($_.Saw)" }) -join ' || '). $text" }
+    Set-Verdict -Status $(if ($failed) { "fail" } else { "note" }) -Observed $text
+}
+
+# The controls once -Marker is among them; -Show brings the tool window back, which draws it again.
+function Get-DrawnElements {
+    param([string]$Marker, [scriptblock]$Show)
+    foreach ($attempt in 1..3) {
+        $elements = @(Get-AppElements -Until $Marker -TimeoutSec 3)
+        if (@($elements | Where-Object { $_.Name -like $Marker }).Count) { break }
+        if ($attempt -lt 3) {
+            & $Show | Out-Null
+            Wait-Settled "the tool window" 1
+        }
+    }
+    $elements
+}
+
+# Closes and opens a row by its arrow, a control of its own named "Collapse" or "Expand" at the left
+# on the line of the row. -Child is a row that is there only while the row is open.
+function Test-RowArrow {
+    param([string]$What, [string]$Row, [string]$Child, [string]$Marker, [scriptblock]$Show, [string]$Picture)
+    $find = {
+        param($arrowName)
+        $elements = @(Get-DrawnElements $Marker $Show)
+        $arrow = $null
+        foreach ($candidate in @($elements | Where-Object { $_.Name -like $Row })) {
+            $arrow = $elements | Where-Object { $_.Name -ceq $arrowName -and $_.X -lt $candidate.X -and [math]::Abs($_.Y - $candidate.Y) -le 8 } |
+                Select-Object -First 1
+            if ($arrow) { break }
+        }
+        [pscustomobject]@{
+            Arrow = $arrow
+            Child = [bool]@($elements | Where-Object { $_.Name -like $Child }).Count
+            Saw   = @($elements | ForEach-Object { $_.Name } | Select-Object -Unique) -join ', '
+        }
+    }
+    $open = & $find "Collapse"
+    if (-not $open.Arrow) {
+        Add-LookNote "no arrow 'Collapse' beside $What, so it was not clicked; saw: $($open.Saw)"
+        return
+    }
+    Send-Click -X $open.Arrow.X -Y $open.Arrow.Y
+    Wait-Settled "the row closes" 2
+    Move-LookAway
+    $closed = & $find "Expand"
+    Add-ThemePictures "$Picture-arrow-closed"
+    $again = $null
+    if ($closed.Arrow) {
+        Send-Click -X $closed.Arrow.X -Y $closed.Arrow.Y
+        Wait-Settled "the row opens" 2
+        Move-LookAway
+        $again = & $find "Collapse"
+    }
+    New-Check "the rows below $What are there before the click" $open.Child $open.Saw
+    New-Check "the arrow of $What closes it" ($closed.Arrow -and -not $closed.Child) $closed.Saw
+    New-Check "the arrow of $What opens it again" ($again -and $again.Child) $(if ($again) { $again.Saw } else { "it did not close" })
+}
+
+# Three sessions of the made-up claude in tabs behind the current one: one works, one asks, one is done.
+function Start-LookSessions {
+    param([string]$Project)
+    if ($script:lookSessions) { return }
+    foreach ($session in @(
+            @{ Name = "vm builds"; Line = "work 7200"; Reached = ' read work 7200$' },
+            @{ Name = "vm asks"; Line = "ask"; Reached = ' hook PermissionRequest ' },
+            @{ Name = "vm done"; Line = "work 1"; Reached = ' hook Stop ' })) {
+        Skip-ClaudeLines
+        $run = Invoke-SessionCommand "--new-session `"$Project`" --name `"$($session.Name)`" --prompt -" $session.Line
+        if ($run.Exit -ne 0) { throw "the session '$($session.Name)' did not start: exit $($run.Exit): $($run.Problem) $($run.Output)" }
+        [void](Wait-ClaudeLine $session.Reached 40 "the state of '$($session.Name)'")
+    }
+    $script:lookSessions = $true
+    Hold-For 10 -Reason "the notifications of the sessions are gone"
+}
+
+# The folders of the Project window that stand open in its pictures.
+function Open-LookFolders {
+    foreach ($folder in "src", "geometry", "docs") {
+        Select-ProjectEntry $folder
+        Send-Keys "right"
+        Wait-Settled "'$folder' is open" 1
+    }
+}
+
+# A button of the three views of a Markdown file, at the right of the tab row.
+function Select-LookView {
+    param([string]$Label)
+    $elements = @(Get-AppElements -Until $Label -TimeoutSec 5)
+    $split = $elements | Where-Object { $_.Name -ceq "Editor and Preview" } | Select-Object -First 1
+    $button = $elements | Where-Object { $_.Name -ceq $Label -and (-not $split -or [math]::Abs($_.Y - $split.Y) -le 6) } |
+        Sort-Object Y, @{ Expression = "X"; Descending = $true } | Select-Object -First 1
+    if (-not $button) {
+        Add-LookNote "no button '$Label'"
+        return
+    }
+    Send-Click -X $button.X -Y $button.Y
+    Wait-Settled "the view '$Label'" 2
+}
+
+# Which of the three buttons is on. Nothing when the app does not say.
+function Get-LookView {
+    $code = @'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$automation = [System.Windows.Automation.AutomationElement]
+$everything = [System.Windows.Automation.Condition]::TrueCondition
+$ids = @(Get-Process -Name '__PROCESS__' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+foreach ($window in $automation::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $everything)) {
+    if ($ids -notcontains $window.Current.ProcessId) { continue }
+    foreach ($element in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $everything)) {
+        $name = $element.Current.Name
+        if (@('Editor', 'Editor and Preview', 'Preview') -cnotcontains $name) { continue }
+        $pattern = $null
+        if ($element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) { "state=$name=$($pattern.Current.ToggleState)" }
+    }
+}
+'listed'
+'@.Replace('__PROCESS__', $app.Process)
+    $output = Invoke-GuestCode -Code $code -InProcess
+    if ($output -notmatch '(?m)^listed') { throw "the guest did not read the view buttons: $output" }
+    @([regex]::Matches($output, '(?m)^state=([^=]+)=(\w+)') | ForEach-Object { [pscustomobject]@{ Label = $_.Groups[1].Value; On = $_.Groups[2].Value -eq "On" } })
+}
+
+function Test-LookView {
+    param([string]$Label, [string]$After)
+    $states = @(Get-LookView)
+    if (-not $states) {
+        Add-LookNote "the buttons give no state, so only the picture tells the view after $After"
+        return
+    }
+    $on = @($states | Where-Object { $_.On } | ForEach-Object { $_.Label }) -join ", "
+    New-Check "'$Label' on after $After" ($on -ceq $Label) "on: $on"
+}
+
+function Invoke-BeforeAfterGroup {
+    $project = "$guestHome\Documents\Feather looks"
+    $python = "$guestHome\Documents\Feather looks py"
+    $main = "$project\src\main.rs"
+    $shapes = "$project\src\shapes.rs"
+    $notes = "$project\notes.md"
+    $wide = "$project\docs\wide.md"
+    $server = "C:\vmtest\made-up-lsp\made-up-lsp.ps1"
+    $keymap = "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
+    $expected = $app.ExpectedErrors
+    $script:lookSettings = @{}
+    $script:lookMode = ""
+    $script:lookSessions = $false
+    Start-LookStep
+    Start-PackageGroup -Minutes 45
+
+    Invoke-Step -Id "T60.0" -Title "A repository with comments, changed lines, folders and a wide Markdown file; the made-up claude" -Expect "the app opens it" -LimitSec 180 -Setup {
+        Stop-App
+        $script:openProject = ""
+        Install-MadeUpClaude
+        $code = @'
+// Greets every visitor of the made-up shop.
+// TODO: read the names from a file
+mod shapes;
+
+/// What one visitor bought.
+struct Visit {
+    name: &'static str,
+    total: u32,
+}
+
+// The visits of one day, made up.
+fn visits() -> Vec<Visit> {
+    vec![
+        Visit { name: "Anna", total: 12 },
+        Visit { name: "Bob", total: 30 },
+    ]
+}
+
+fn main() {
+    // Adds up what was spent.
+    let spent: u32 = visits().iter().map(|visit| visit.total).sum();
+    println!("{spent}");
+}
+'@
+        # The added lines end in LF alone, and one file must not have both.
+        $code = $code -replace "`r", ""
+        $changed = $code.Replace('// Adds up what was spent.', '// Adds up what was spent today, in whole coins.').
+            Replace('total: 30 },', "total: 35 },`n        // A visitor who came late.`n        Visit { name: `"Cara`", total: 7 },")
+        $paragraph = "This made-up paragraph is long on purpose, so that a preview shows how wide its lines are. " * 8
+        $files = [ordered]@{
+            "src\main.rs"            = $code
+            "src\shapes.rs"          = "// Shapes of the made-up shop.`n// TODO: round shapes`npub struct Square {`n    pub side: u32,`n}`n`nimpl Square {`n    // The area is the side times itself.`n    pub fn total_area(&self) -> u32 {`n        self.side * self.side`n    }`n}`n"
+            "src\geometry\circle.rs" = "// A circle, by its radius.`npub struct Circle {`n    pub radius: u32,`n}`n"
+            "web\view.ts"            = "// The page of the shop.`nexport const title = `"shop`";`n"
+            "docs\wide.md"           = "# A wide paragraph`n`n$paragraph`n`n- one point`n- another point`n`n## Code`n`n``````rust`nfn main() {}`n```````n"
+            "notes.md"               = "# Notes`n`nA made-up project.`n"
+        }
+        $fixture = Get-Fixture -Project $project -GitFolder $script:guestGit -Files $files `
+            -Script "Invoke-Git init -q -b main; Set-Identity; Invoke-Git add -A; Invoke-Git commit -q -m 'vm looks'"
+        Start-PackageProject $project $fixture -Keymap '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus"}}]'
+        Set-GuestFile $main $changed
+        Set-GuestFile $server (Get-MadeUpLanguageServer)
+        Set-LookTheme "dark"
+        Open-InApp $main
+        Set-Check $true "project opened"
+    }
+
+    Invoke-Step -Id "T60.2" -Title "Tabs of sessions that work, ask and are done (pictures 02 and 06)" -Expect "the state on each tab, and the names while the editor has the focus" -LimitSec 300 {
+        Start-LookStep
+        Open-InApp $notes
+        Start-LookSessions $project
+        Add-ThemePictures "02-session-tabs"
+        Show-SessionList
+        Select-SessionRow "vm done*"
+        Open-InApp $main
+        Close-ZoomDocks
+        Add-ThemePictures "06-session-tab-names-editor-focus"
+        Set-LookVerdict "02: tabs 'vm builds' working, 'vm asks' waiting for an answer, 'vm done' done and not looked at; 06: their names with the caret in main.rs"
+    }
+
+    Invoke-Step -Id "T60.3" -Title "A code file with comments, changed lines and the caret line (picture 03)" -Expect "unchanged, added and changed lines, and the line of the caret" -LimitSec 120 {
+        Start-LookStep
+        Open-InApp $main
+        Close-ZoomDocks
+        # A comment that git has unchanged.
+        Set-Caret "11"
+        Add-ThemePictures "03-code-comments-and-changes"
+        Set-LookVerdict "marks in the gutter beside the changed and the added lines, none beside the others; the caret on line 11"
+    }
+
+    Invoke-Step -Id "T60.9" -Title "Open groups of the tool windows with the mouse elsewhere (picture 09)" -Expect "Find, Problems, TODO, Bookmarks, Agent Sessions; an arrow closes and opens its row" -LimitSec 600 {
+        Start-LookStep
+        $checks = @()
+        Open-InApp $main
+        Close-ZoomDocks
+
+        Send-Keys "ctrl+shift+f"
+        Wait-Settled "Find in Files" 2
+        Send-Keys "ctrl+a"
+        Send-Text "total"
+        Wait-ScreenSettled -TimeoutSec 6 -QuietMs 1200 -What "the matches"
+        Send-Keys "ctrl+enter"
+        Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -QuietMs 1200 -What "the Find window"
+        Add-ThemePictures "09-find-results"
+
+        Open-InApp $main
+        Close-ZoomDocks
+        $script:lookSettings = @{
+            enable_language_server = $true
+            lsp                    = @{ "rust-analyzer" = @{ binary = @{ path = $script:guestPowershell
+                        arguments = @("-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $server) } } }
+        }
+        $script:lookMode = ""
+        Set-LookTheme "dark"
+        Open-InApp $shapes
+        Open-InApp $main
+        $marked = Wait-Name "Project diagnostics: [1-9]*" 40
+        if (-not $marked.Ok) { Add-LookNote "the made-up language server gave no problems" }
+        Send-Keys "alt+6"
+        Wait-Settled "the Problems window" 3
+        Add-ThemePictures "09-problems"
+        Close-ZoomDocks
+        $script:lookSettings = @{}
+        $script:lookMode = ""
+        Set-LookTheme "dark"
+
+        Open-InApp $main
+        $showTodo = { Invoke-Palette "feather todo: toggle focus" }
+        & $showTodo
+        [void](Get-DrawnElements "Filter TODO Items" $showTodo)
+        Add-ThemePictures "09-todo"
+        $checks += @(Test-RowArrow -What "the file row main.rs in TODO" -Row "main.rs" -Child "*: *read the names*" -Marker "Filter TODO Items" -Show $showTodo -Picture "09-todo")
+
+        Open-InApp $main
+        Close-ZoomDocks
+        # F11 takes a bookmark away again, so the marks are set once.
+        if (-not $script:lookBookmarks) {
+            Set-Caret "2"
+            Send-Keys "f11"
+            Set-Caret "21"
+            Send-Keys "f11"
+            Open-InApp $shapes
+            Set-Caret "3"
+            Send-Keys "f11"
+            $script:lookBookmarks = $true
+        }
+        Open-InApp $main
+        Send-Keys "alt+2"
+        Wait-Settled "the Bookmarks window" 2
+        [void](Get-DrawnElements "Create Bookmark List" { Send-Keys "alt+2" })
+        Add-ThemePictures "09-bookmarks"
+
+        Open-InApp $main
+        Close-ZoomDocks
+        Start-LookSessions $project
+        Show-SessionList
+        Add-ThemePictures "09-agent-sessions"
+        $checks += @(Test-RowArrow -What "the project row in Agent Sessions" -Row "Project Feather looks*" -Child "vm *, *, *" -Marker "Add Folder" -Show { Show-SessionList } -Picture "09-agent-sessions")
+
+        Open-InApp $main
+        Close-ZoomDocks
+        Set-LookVerdict "each window with its groups open and no hover; Problems with rows of main.rs and shapes.rs; the closed rows" -Checks $checks
+    }
+
+    Invoke-Step -Id "T60.10" -Title "The Project window: hover, folders and the selected file (pictures 10, 19, 26)" -Expect "a row and a button under the mouse; folders; the selection with and without the focus" -LimitSec 400 {
+        Start-LookStep
+        Open-InApp $main
+        Close-ZoomDocks
+        Open-LookFolders
+        Open-InApp $main
+        Add-ThemePictures "19-project-folders"
+
+        # The rows of files and folders may have no names: the header of the window then says where they are.
+        $row = Get-ControlPoint "web" 4
+        if (-not $row) {
+            $header = @(Get-AppElements -Until "Options" -TimeoutSec 5 | Where-Object { @("Options", "Collapse All", "Select Opened File") -ccontains $_.Name } | Sort-Object Y, X)[0]
+            if ($header) {
+                $row = [pscustomobject]@{ X = [math]::Max(60, $header.X - 120); Y = $header.Y + 62 }
+                Add-LookNote "the rows of the Project window have no names; the mouse is below '$($header.Name)' of its header"
+            }
+        }
+        if (-not $row) { Add-LookNote "neither a row 'web' nor a button of the header was found" }
+        Add-ThemePictures "10-hover-row" -Before {
+            Move-LookAway
+            if ($row) { Move-Pointer -X $row.X -Y $row.Y }
+            Hold-For 2 -Reason "the row under the mouse is drawn"
+        }
+        $button = Get-ControlPoint "Agents and Presets" 4
+        if (-not $button) { Add-LookNote "no button 'Agents and Presets'" }
+        Add-ThemePictures "10-hover-button" -Before {
+            Move-LookAway
+            if ($button) { Move-Pointer -X $button.X -Y $button.Y }
+            Hold-For 2 -Reason "the button under the mouse and its tooltip are drawn"
+        }
+
+        Select-ProjectEntry "main"
+        Add-ThemePictures "26-project-selection-panel-focus"
+        Send-Keys "esc"
+        Wait-Settled "the editor has the focus" 2
+        Add-ThemePictures "26-project-selection-editor-focus"
+        Set-LookVerdict "10: the row and the button under the mouse; 19: open folders src, geometry and docs, a closed web; 26: main.rs selected, first with the focus in the Project window, then in the editor"
+    }
+
+    Invoke-Step -Id "T60.29" -Title "The Terminal window while the editor has the focus (picture 29)" -Expect "plus and the list of shells in its header" -LimitSec 150 {
+        Start-LookStep
+        Open-InApp $main
+        Close-ZoomDocks
+        Send-Keys "alt+f12"
+        Wait-ScreenSettled -TimeoutSec 10 -MinSec 3 -QuietMs 1500 -What "the prompt"
+        Open-InApp $notes
+        Wait-Settled "the editor has the focus" 2
+        foreach ($label in "New Terminal", "New Predefined Session") {
+            if (-not (Get-ControlPoint $label 4)) { Add-LookNote "no button '$label' without the focus" }
+        }
+        Add-ThemePictures "29-terminal-editor-focus"
+        Set-LookVerdict "the caret in notes.md, and the Terminal window below with plus and the arrow of the shells"
+        Close-ZoomDocks
+    }
+
+    Invoke-Step -Id "T60.30" -Title "A wide Markdown paragraph in the three views (picture 30-markdown)" -Expect "the buttons and the keys switch the view" -LimitSec 400 {
+        Start-LookStep
+        Open-InApp $wide
+        Close-ZoomDocks
+        $checks = @()
+        foreach ($view in @(
+                @{ Label = "Editor"; Picture = "editor" },
+                @{ Label = "Editor and Preview"; Picture = "split" },
+                @{ Label = "Preview"; Picture = "preview" })) {
+            Select-LookView $view.Label
+            $checks += @(Test-LookView $view.Label "its button")
+            Add-ThemePictures "30-markdown-$($view.Picture)"
+        }
+        Select-LookView "Editor"
+        Send-Keys "ctrl+shift+v"
+        Wait-Settled "Ctrl+Shift+V" 2
+        $checks += @(Test-LookView "Preview" "Ctrl+Shift+V")
+        Add-ThemePictures "30-markdown-key-ctrl-shift-v"
+        Send-Keys "ctrl+k", "v"
+        Wait-Settled "Ctrl+K V" 2
+        $checks += @(Test-LookView "Editor and Preview" "Ctrl+K V")
+        Add-ThemePictures "30-markdown-key-ctrl-k-v"
+        Select-LookView "Editor"
+        Set-LookVerdict "the code alone, the code beside the preview, the preview alone; then the preview after Ctrl+Shift+V and both after Ctrl+K V" -Checks $checks
+    }
+
+    Invoke-Step -Id "T60.31" -Title "The Project window and the preview with a user's own settings (picture 31)" -Expect "folders with icons and no arrows; a narrow preview" -LimitSec 300 {
+        Start-LookStep
+        Open-InApp $main
+        Close-ZoomDocks
+        $script:lookSettings = @{
+            project_panel    = @{ folder_indicator = "icon" }
+            markdown_preview = @{ limit_content_width = $true }
+        }
+        $script:lookMode = ""
+        Set-LookTheme "dark"
+        Open-LookFolders
+        Open-InApp $main
+        Add-ThemePictures "31-user-settings-project"
+        Close-ZoomDocks
+        Open-InApp $wide
+        Select-LookView "Preview"
+        Add-ThemePictures "31-user-settings-preview"
+        Select-LookView "Editor"
+        $script:lookSettings = @{}
+        $script:lookMode = ""
+        Set-LookTheme "dark"
+        Set-LookVerdict "against 19 and 30-markdown-preview: no arrows at the folders, and a narrow column in the preview"
+    }
+
+    # Last, and on a project of its own: Python and its debug adapter come from the internet.
+    Invoke-Step -Id "T60.4" -Title "The line where the debugger stands (picture 04; needs the internet)" -Expect "a stop with comments, inline values and the gutter" -LimitSec 900 {
+        Start-LookStep
+        # A server and a debug adapter that are not there yet are logged as errors before the download.
+        $app.ExpectedErrors = @($expected) + 'missing executable in directory', 'no cached binary', 'No selection history for undone transaction'
+        Stop-App
+        $script:openProject = ""
+        $said = Install-GuestPython
+        if ($said -notmatch 'exit=0') { throw "Python was not installed: $said" }
+        $pythonHome = "$guestHome\AppData\Local\Programs\Python\Python314"
+        $script:guestExtraPath = "$pythonHome;$pythonHome\Scripts"
+        $code = "# Adds up what the visitors of one day spent.`n`n`ndef total_spent(visits):`n    # Every visit is a name and an amount.`n    total = 0`n    for name, amount in visits:`n        total += amount  # the running sum`n    # The debugger stops on the next line.`n    count = len(visits)`n    return total, count`n`n`nvisits = [(`"Anna`", 12), (`"Bob`", 30)]`nprint(total_spent(visits))`n"
+        $mark = Get-LogMark
+        Start-LanguageProject $python ([ordered]@{ "main.py" = $code })
+        $script:stepProject = $python
+        $script:lookSettings = @{ enable_language_server = $true }
+        $script:lookMode = ""
+        Set-LookTheme "dark"
+        Open-InApp "$python\main.py"
+        $started = Wait-LogLine 'starting language server process.*basedpyright' $mark 180
+        if (-not $started.Ok) { Add-LookNote "the Python server did not start within 180 s" }
+        Wait-ScreenSettled -TimeoutSec 30 -MinSec 8 -QuietMs 3000 -What "the server has read the project"
+        Set-Caret "11"
+        Send-Keys "ctrl+f8", "shift+f9"
+        $stopped = Wait-Name "Add to Watches" 200
+        Wait-ScreenSettled -TimeoutSec 10 -MinSec 3 -QuietMs 1500 -What "the variables and the inline values"
+        Add-ThemePictures "04-debugger-stop"
+        Send-Keys "ctrl+f2"
+        Wait-Settled "the session is stopped" 3
+        $script:lookSettings = @{}
+        Set-LookVerdict "line 11 marked in the code and in the gutter with its breakpoint; the values of total and count beside the code; the comments readable" `
+            -Checks @(New-Check "a stop at the breakpoint within 200 s" $stopped.Ok $stopped.Names)
+    }
+
+    Stop-App
+    $script:openProject = ""
+    $script:stepProject = ""
+    $script:guestExtraPath = ""
+    $script:lookBookmarks = $false
+    $app.ExpectedErrors = $expected
+    $numbers = @(Get-ClaudeProcesses | ForEach-Object { $_.Id }) -join ","
+    if ($numbers) { [void](Invoke-GuestCode -Code "Stop-Process -Id $numbers -Force -ErrorAction SilentlyContinue" -InProcess) }
+    [void](Invoke-GuestCode -Code "Remove-Item '$keymap' -Force -ErrorAction SilentlyContinue" -InProcess)
+    Set-GuestSettings
+}
+
 $script:packageGroups = @(
     @{ Id = "T15"; Title = "Saving, stopping runs, status bar and tabs"; Body = { Invoke-QuickGroup } }
     @{ Id = "T16"; Title = "Commit window"; Body = { Invoke-CommitGroup } }
@@ -10658,4 +11209,5 @@ $script:packageGroups = @(
     @{ Id = "T56"; Title = "The code tools of agents and kept sessions"; Body = { Invoke-AgentToolsGroup } }
     @{ Id = "T57"; Title = "The code tools with real language servers"; Body = { Invoke-ServerToolsGroup } }
     @{ Id = "T58"; Title = "The usage limit of an agent, and no sleep while agents work"; Body = { Invoke-LimitGroup } }
+    @{ Id = "T60"; Title = "Before and after pictures of ten small UI changes"; Body = { Invoke-BeforeAfterGroup } }
 )
