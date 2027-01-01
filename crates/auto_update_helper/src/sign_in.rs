@@ -4,7 +4,10 @@
 use std::{ffi::OsString, path::Path};
 
 use anyhow::{Context as _, Result, ensure};
-use windows::Win32::System::Registry::{HKEY, RegFlushKey};
+use windows::Win32::{
+    Foundation::ERROR_FILE_NOT_FOUND,
+    System::Registry::{HKEY, RegFlushKey},
+};
 use windows_registry::CURRENT_USER;
 
 /// The installer deletes the same value, see `crates/zed/resources/windows/zed.iss`.
@@ -66,20 +69,13 @@ impl SignInRepair {
     }
 
     fn turn_off(&self) -> Result<()> {
-        if !self.is_on() {
-            return Ok(());
-        }
-        CURRENT_USER
+        let removed = CURRENT_USER
             .create(&self.key)
-            .and_then(|key| key.remove_value(RUN_ONCE_VALUE))
-            .context("failed to take back the start at the next sign-in")
-    }
-
-    fn is_on(&self) -> bool {
-        CURRENT_USER
-            .open(&self.key)
-            .and_then(|key| key.get_string(RUN_ONCE_VALUE))
-            .is_ok()
+            .and_then(|key| key.remove_value(RUN_ONCE_VALUE));
+        match removed {
+            Err(error) if error.code().0 == ERROR_FILE_NOT_FOUND.to_hresult().0 => Ok(()),
+            removed => removed.context("failed to take back the start at the next sign-in"),
+        }
     }
 }
 
@@ -88,6 +84,15 @@ mod tests {
     use std::{fs, path::PathBuf};
 
     use super::*;
+
+    impl SignInRepair {
+        fn is_on(&self) -> bool {
+            CURRENT_USER
+                .open(&self.key)
+                .and_then(|key| key.get_string(RUN_ONCE_VALUE))
+                .is_ok()
+        }
+    }
 
     #[test]
     fn windows_finishes_only_an_update_that_left_no_program() -> Result<()> {
@@ -106,6 +111,7 @@ mod tests {
         });
         assert_eq!(result, "updated");
         assert!(!repair.is_on());
+        repair.turn_off().context("it is off already")?;
 
         repair.cover(helper, &program, || fs::remove_file(&program))?;
         let command = CURRENT_USER.open(&test_key)?.get_string(RUN_ONCE_VALUE)?;
