@@ -699,7 +699,7 @@ impl AgentPanel {
         self.terminal_agents
             .sessions
             .insert(request.terminal_id, session);
-        self.read_unknown_jobs(request.terminal_id, cx);
+        self.read_jobs(request.terminal_id, false, cx);
         // As for every terminal, so that the panel does not open something else meanwhile.
         if request.select {
             self.pending_terminal_spawn = Some(request.terminal_id);
