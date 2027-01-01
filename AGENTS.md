@@ -156,6 +156,10 @@ Release Notes:
 - N/A
 ```
 
+# User guide
+
+GitBook publishes `docs/guide/` from `feather`, so a push that touches it is live at once. The guide must not describe a version nobody can download: change it only in the commit that records a published release, after that release is checked, never with a feature. Until then a feature's text waits on a branch of its own. What the feature changes for users goes into `release-notes/<version>.md` in the same task.
+
 # Rules Hygiene
 
 These `AGENTS.md` files are read by every agent session. Keep them high-signal.
