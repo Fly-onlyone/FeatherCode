@@ -179,6 +179,8 @@ struct Root {
     is_loaded: bool,
     /// The number of the newest load. An older one that ends later has old content.
     generation: usize,
+    /// The number of the load that the content is from.
+    loaded_generation: usize,
     _load: Task<()>,
 }
 
@@ -301,6 +303,7 @@ impl RunStore {
                 templates: Vec::new(),
                 is_loaded: false,
                 generation: 0,
+                loaded_generation: 0,
                 _load: Task::ready(()),
             });
             self.reload(worktree_id, cx);
@@ -368,6 +371,7 @@ impl RunStore {
                     root.selected_in_workspace = loaded.selected_in_workspace;
                     root.templates = loaded.templates;
                     root.is_loaded = true;
+                    root.loaded_generation = generation;
                     root.update_entries();
                     cx.notify();
                 }
@@ -378,6 +382,13 @@ impl RunStore {
 
     pub fn is_loaded(&self) -> bool {
         self.roots.iter().all(|root| root.is_loaded)
+    }
+
+    /// Whether every load has ended. A reload keeps the old content until then.
+    pub fn is_up_to_date(&self) -> bool {
+        self.roots
+            .iter()
+            .all(|root| root.is_loaded && root.loaded_generation == root.generation)
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {

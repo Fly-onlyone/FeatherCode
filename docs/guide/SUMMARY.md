@@ -34,6 +34,7 @@
   * [Connect an agent](agents/connect.md)
   * [Agent sessions](agents/sessions.md)
   * [Closing the window while agents work](agents/closing.md)
+  * [Code tools for Claude Code](agents/code-tools.md)
 * [Tray application](tray.md)
 * [Reference](reference/README.md)
   * [Settings and where files are kept](reference/settings-and-files.md)

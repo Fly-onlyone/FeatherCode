@@ -64,4 +64,10 @@ Found by a comparison with their online help. The more a daily user would miss i
 
 - **Code-signed installers.** Until then Windows SmartScreen warns when the installer is run.
 - **Screen reader support on by default.** It is experimental and off, see [Accessibility](guide/the-window/accessibility.md).
-- **Projects on another computer:** SSH, WSL and dev containers. The code is there and switched off.
+- **Projects on another computer:** SSH, WSL and dev containers. The code is there and switched off. The [code tools](guide/agents/code-tools.md) need it too.
+- **Code tools for more agents:** the chat view, Codex and the other agents in a terminal. The same relay can serve them.
+- **Code tools for Claude Code sessions that Feather did not start,** once they open as tabs of Feather.
+- **Code tools after `/bg`.** A session sent to the background loses them when its terminal closes.
+- **More code tools:** find references, and start a run configuration.
+- **`keep_session_running` for agents in the chat view.** The switch of the user works there already.
+- **A kept session from a script:** an option of `--new-session`.

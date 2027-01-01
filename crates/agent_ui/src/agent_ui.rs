@@ -76,10 +76,11 @@ use workspace::Workspace;
 use crate::agent_configuration::ManageProfilesModal;
 pub use crate::agent_connection_store::{ActiveAcpConnection, AgentConnectionStore};
 pub use crate::agent_panel::{
-    AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, AgentSessionTab, PanelSession,
-    RunsElsewhere, SessionConversation, SessionProject, SessionTabHeader, SessionTerminal,
-    TerminalAgentState, TerminalId, TextDelivery, ThreadTitleRegenerationResult, load_project,
-    open_session,
+    AgentKeep, AgentPanel, AgentPanelEvent, AgentPanelTerminalInfo, AgentSessionTab,
+    ClosedWindowsGoOn, KEEP_RUNNING_ICON, KeptRunning, PanelSession, RunsElsewhere,
+    SessionConversation, SessionProject, SessionTabHeader, SessionTerminal, TerminalAgentState,
+    TerminalId, TextDelivery, ThreadTitleRegenerationResult, can_keep_running, keep_entry,
+    load_project, open_session,
 };
 use crate::agent_registry_ui::AgentRegistryPage;
 pub use crate::feather_session_store::{

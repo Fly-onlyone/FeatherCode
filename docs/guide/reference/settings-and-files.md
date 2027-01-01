@@ -45,6 +45,7 @@ Type a path into the address bar of File Explorer to open it.
 | Scratch files | `%LOCALAPPDATA%\FeatherCode\scratches` |
 | Local History | `%LOCALAPPDATA%\FeatherCode\local_history` |
 | Pictures from the web, for the [background image](../the-window/background-image.md) | `%LOCALAPPDATA%\FeatherCode\background_images` |
+| Connection of the [code tools](../agents/code-tools.md), only while agents with tools run | `%LOCALAPPDATA%\FeatherCode\agent_tools` |
 | Window layouts and recent projects | `%LOCALAPPDATA%\FeatherCode\db` |
 | Language support and language servers | `%LOCALAPPDATA%\FeatherCode\extensions` and `languages` |
 | The program | `%LOCALAPPDATA%\Programs\Feather` |

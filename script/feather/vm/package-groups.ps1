@@ -5146,6 +5146,35 @@ function Start-LanguageProject {
     Start-PackageProject $Project $fixture -Settings @{ enable_language_server = $true }
 }
 
+# Python from python.org, for this user alone. Gives the installer's exit line.
+function Install-GuestPython {
+    $installer = Get-CachedDownload "https://www.python.org/ftp/python/3.14.11/python-3.14.11-amd64.exe" (Join-Path $root "target\vm-cache") `
+        -Sha256 "6151191BC5710E215E92EDD214056313415330105E563C8028B78054539DABAE"
+    Copy-ToGuest -Path $installer -GuestDirectory "C:\vmtest\download"
+    $code = @'
+$process = Start-Process 'C:\vmtest\download\python-3.14.11-amd64.exe' -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_test=0', 'Include_doc=0', 'Include_tcltk=0' -PassThru
+$null = $process.Handle
+if (-not $process.WaitForExit(360000)) { throw 'the installer still runs' }
+"exit=$($process.ExitCode)"
+'@
+    Invoke-GuestCode -Code $code -TimeoutSec 400
+}
+
+# rustup with a minimal toolchain of the GNU host, whose cargo check needs no Visual Studio.
+function Install-GuestRust {
+    $installer = Get-CachedDownload "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-gnu/rustup-init.exe" (Join-Path $root "target\vm-cache")
+    Stop-App
+    $script:openProject = ""
+    Copy-ToGuest -Path $installer -GuestDirectory "C:\vmtest\download"
+    $code = @'
+$process = Start-Process 'C:\vmtest\download\rustup-init.exe' -ArgumentList '-y', '--default-host', 'x86_64-pc-windows-gnu', '--default-toolchain', 'stable', '--profile', 'minimal' -PassThru -WindowStyle Hidden
+$null = $process.Handle
+if (-not $process.WaitForExit(330000)) { throw 'rustup still installs' }
+"exit=$($process.ExitCode)"
+'@
+    if ((Invoke-GuestCode -Code $code -TimeoutSec 360) -notmatch 'exit=0') { throw "rustup was not installed" }
+}
+
 function Get-TypeScriptFiles {
     [ordered]@{
         "package.json"  = "{`n  `"name`": `"shapes`",`n  `"version`": `"1.0.0`",`n  `"private`": true`n}`n"
@@ -5284,7 +5313,6 @@ function Invoke-LanguageGroup {
     $main = "$typeScript\src\main.ts"
     $shapes = "$typeScript\src\shapes.ts"
     $fix = "$typeScript\src\fix.ts"
-    $cache = Join-Path $root "target\vm-cache"
     $pythonHome = "$guestHome\AppData\Local\Programs\Python\Python314"
     $expected = $app.ExpectedErrors
     # A server that is not there yet is logged as an error before it is downloaded.
@@ -5480,16 +5508,7 @@ function Invoke-LanguageGroup {
     }
 
     Invoke-Step -Id "T45.11" -Title "Python in the guest" -Expect "python.org's installer runs without questions" -LimitSec 480 {
-        $installer = Get-CachedDownload "https://www.python.org/ftp/python/3.14.11/python-3.14.11-amd64.exe" $cache `
-            -Sha256 "6151191BC5710E215E92EDD214056313415330105E563C8028B78054539DABAE"
-        Copy-ToGuest -Path $installer -GuestDirectory "C:\vmtest\download"
-        $code = @'
-$process = Start-Process 'C:\vmtest\download\python-3.14.11-amd64.exe' -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_test=0', 'Include_doc=0', 'Include_tcltk=0' -PassThru
-$null = $process.Handle
-if (-not $process.WaitForExit(360000)) { throw 'the installer still runs' }
-"exit=$($process.ExitCode)"
-'@
-        $said = Invoke-GuestCode -Code $code -TimeoutSec 400
+        $said = Install-GuestPython
         Set-Check ($said -match 'exit=0') $said.Trim()
     }
 
@@ -5611,17 +5630,7 @@ if (-not $process.WaitForExit(360000)) { throw 'the installer still runs' }
     }
 
     Invoke-Step -Id "T45.18" -Title "Rust: rustup, rust-analyzer, completion" -Expect "rustup with a minimal toolchain; the type error is marked, 'circles[0].rad' completes" -LimitSec 420 {
-        $installer = Get-CachedDownload "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-gnu/rustup-init.exe" $cache
-        Stop-App
-        $script:openProject = ""
-        Copy-ToGuest -Path $installer -GuestDirectory "C:\vmtest\download"
-        $code = @'
-$process = Start-Process 'C:\vmtest\download\rustup-init.exe' -ArgumentList '-y', '--default-host', 'x86_64-pc-windows-gnu', '--default-toolchain', 'stable', '--profile', 'minimal' -PassThru -WindowStyle Hidden
-$null = $process.Handle
-if (-not $process.WaitForExit(330000)) { throw 'rustup still installs' }
-"exit=$($process.ExitCode)"
-'@
-        if ((Invoke-GuestCode -Code $code -TimeoutSec 360) -notmatch 'exit=0') { throw "rustup was not installed" }
+        Install-GuestRust
         $script:guestExtraPath = "$guestHome\.cargo\bin"
         Start-LanguageProject $rust (Get-RustFiles)
         $script:stepProject = $rust
@@ -8596,7 +8605,9 @@ Invoke-Git worktree add -q -b mine .claude/worktrees/mine
         Invoke-Palette "feather sessions: new session in worktree"
         Wait-ScreenSettled -TimeoutSec 8 -MinSec 2 -What "the New Session dialog"
         if (-not (Invoke-NamedControl "made-up" -NoClick -TimeoutSec 3)) {
-            Select-Named "Feather Agent"
+            # The dialog starts with the agent used last: Claude Code after a group that started it.
+            $selected = "Feather Agent", "Claude Code in Terminal" | Where-Object { Invoke-NamedControl $_ -NoClick -TimeoutSec 2 } | Select-Object -First 1
+            Select-Named $selected
             Select-Named "made-up"
         }
         Send-Text "vm toolbox task"
@@ -8851,7 +8862,7 @@ $global:LASTEXITCODE = 0
         Set-Checks @(
             (New-Check "exit code 0" ($run.Exit -eq 0) "$($run.Exit) after $($run.Seconds) s: $($run.Output) $($run.Problem)"),
             (New-Check "the JSON names the session" ($session.name -eq 'Vm task' -and $session.agent -eq 'claude' -and $session.prompt -eq 'sent' -and $session.folder -eq $other -and $null -eq $session.branch -and $session.session_id) $run.Output),
-            (New-Check "the options at the program" ($start -like "*--model opus --permission-mode plan --name Vm task --add-dir $tasks --settings *") $start),
+            (New-Check "the options at the program" ($start -like "*--model opus --permission-mode plan --name Vm task --add-dir $tasks --mcp-config *.json --settings *") $start),
             (New-Check "the prompt was sent" ($prompt -match ' read work 3\s*$') $prompt),
             (New-Check "it works in its project" ($folder -like "*folder=$other") $folder),
             (New-Check "the director kept the focus" ($draft -match ' read draft kept\s*$') $draft),
@@ -8935,7 +8946,7 @@ $global:LASTEXITCODE = 0
         Set-Checks @(
             (New-Check "exit code 0 and the prompt sent" ($run.Exit -eq 0 -and $run.Session.prompt -eq 'sent') "$($run.Exit): $($run.Output) $($run.Problem)"),
             (New-Check "the name in the JSON" ($run.Session.name -ceq $name) "$($run.Session.name)"),
-            (New-Check "the name at the program, with the settings after it" ($start -clike "*--name $name --settings *") $start),
+            (New-Check "the name at the program, with the tools and settings after it" ($start -clike "*--name $name --mcp-config *.json --settings *") $start),
             (New-Check "nothing of it runs" (-not $ran) "notepad runs: $ran"))
     }
 
@@ -9048,6 +9059,1344 @@ $global:LASTEXITCODE = 0
     Set-GuestSettings
 }
 
+# ---------------------------------------------------------------- T56, the code tools of agents and kept sessions
+
+# Every call of a step with its answer, for the step's result.
+function Add-CodeToolEvidence {
+    param([string]$Text)
+    $script:toolEvidence.Add($Text)
+    Add-Content (Join-Path $logs $script:toolCalls) $Text
+}
+
+# A line for the made-up claude from outside, as a message of another session: it needs no focus.
+function Send-ClaudeMessage {
+    param([int]$Agent, [string]$Line)
+    $file = "$($script:claudeFolder)\message-$Agent.txt"
+    Set-GuestFile "$file.new" $Line
+    [void](Invoke-GuestCode -Code "Move-Item -LiteralPath '$file.new' -Destination '$file' -Force" -InProcess)
+}
+
+# One turn of the made-up claude with a call of a code tool, or with the list of the tools. -Text is
+# all that the answer says, and -Refused whether it is an error.
+function Invoke-CodeTool {
+    param([int]$Agent, [string]$Tool, [System.Collections.IDictionary]$Arguments = @{}, [int]$Within = 60)
+    Skip-ClaudeLines
+    $label = if ($Tool -eq "tools") { "tools" } else { "call $Tool" }
+    $line = if ($Tool -eq "tools") { "tools" } else { "call $Tool $(ConvertTo-Json -InputObject $Arguments -Depth 5 -Compress)" }
+    Send-ClaudeMessage $Agent $line
+    $mark = " pid=$Agent mcp $([regex]::Escape($label)) "
+    $said = Wait-ClaudeLine $mark $Within "the answer of $Tool"
+    [void](Wait-ClaudeLine " pid=$Agent hook Stop " 20 "the end of the turn")
+    $raw = ($said -split $mark, 2)[1]
+    # From the moment the made-up claude read the line to its answer.
+    $read = Get-ClaudeLines | Where-Object { $_ -match " pid=$Agent read " } | Select-Object -Last 1
+    $seconds = if ($read) { [math]::Round(((Get-LineTime $said) - (Get-LineTime $read)).TotalSeconds, 1) }
+    Add-CodeToolEvidence "> $line`n< ($seconds s) $raw"
+    Add-Content (Join-Path $logs "code-tool-seconds.txt") "$($script:Timing.Case) $seconds s $line"
+    $answer = if ($raw -and $raw -ne "no answer") { $raw | ConvertFrom-Json }
+    $parts = @($answer.result.content | ForEach-Object { $_.text })
+    if ($answer.result.structuredContent) { $parts += ConvertTo-Json -InputObject $answer.result.structuredContent -Depth 10 -Compress }
+    if ($answer.error) { $parts += $answer.error.message }
+    [pscustomobject]@{
+        Seconds  = $seconds
+        Answered = [bool]$answer
+        Refused  = [bool]($answer.error -or $answer.result.isError)
+        Text     = ($parts -join "`n")
+        Answer   = $answer
+    }
+}
+
+# A named session of the made-up claude in a tab behind the current one, once its server has
+# answered and its first turn is over.
+function Start-ToolSession {
+    param([Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$Name, [string]$Options = "")
+    Skip-ClaudeLines
+    $run = Invoke-SessionCommand "--new-session `"$Folder`" $Options --name `"$Name`" --prompt -" "work 1"
+    if ($run.Exit -ne 0) { throw "the session '$Name' did not start: exit $($run.Exit): $($run.Problem) $($run.Output)" }
+    $start = Wait-ClaudeLine ' start arguments=' 10 "the start of '$Name'"
+    $agent = [int][regex]::Match($start, ' pid=(\d+) ').Groups[1].Value
+    $initialize = Wait-ClaudeLine " pid=$agent mcp initialize " 40 "the server's answer to '$Name'"
+    [void](Wait-ClaudeLine " pid=$agent hook Stop " 30 "the end of its first turn")
+    $server = Wait-ClaudeLine " pid=$agent mcp server command=" 5 "the server of '$Name'"
+    Add-CodeToolEvidence "session '$Name' (process $agent):`n$server`n$initialize"
+    [pscustomobject]@{
+        Agent = $agent; Name = $Name; Folder = $run.Session.folder; Server = $server; Initialize = $initialize
+        Config = (Wait-ClaudeLine " pid=$agent mcp config=" 5 "its MCP file") -replace '^.*? mcp config=', ''
+    }
+}
+
+# A row of the list of sessions, which stands at the left of a header with the same name.
+function Select-SessionRow {
+    param([Parameter(Mandatory)][string]$Name, [ValidateSet("left", "right")][string]$Button = "left")
+    $elements = @(Get-AppElements -Until $Name -TimeoutSec 8)
+    $row = $elements | Where-Object { $_.Name -like $Name } | Sort-Object X | Select-Object -First 1
+    if (-not $row) { throw "expected a row '$Name'; saw: $(@($elements | ForEach-Object { $_.Name } | Select-Object -Unique) -join ', ')" }
+    Send-Click -X $row.X -Y $row.Y -Button $Button
+    Wait-ScreenSettled -TimeoutSec 3 -What "'$Name' was clicked"
+}
+
+# A git project with a run configuration that has a secret in a variable.
+function New-ToolProject {
+    param([string]$Project, [string]$Configuration = "vm tools run", [string[]]$Clear = @())
+    $run = @"
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="$Configuration" type="ShConfigurationType">
+    <option name="SCRIPT_TEXT" value="cmd /c ver" />
+    <option name="SCRIPT_WORKING_DIRECTORY" value="`$PROJECT_DIR`$" />
+    <option name="EXECUTE_SCRIPT_FILE" value="false" />
+    <envs>
+      <env name="VM_TOOLS_VARIABLE" value="s3cret-not-for-agents" />
+    </envs>
+    <method v="2" />
+  </configuration>
+</component>
+"@
+    $fixture = Get-Fixture -Project $Project -GitFolder $script:guestGit -Clear $Clear `
+        -Files @{ "notes.txt" = "a note`n"; ".idea/runConfigurations/vm.xml" = $run } `
+        -Script "Invoke-Git init -q -b main; Set-Identity; Invoke-Git add -A; Invoke-Git commit -q -m 'vm tools'"
+    $made = Invoke-GuestCode -Code $fixture -TimeoutSec 120
+    if ($made -notmatch 'fixture=ready') { throw "the project was not made: $made" }
+}
+
+# Feather on a project of its own, so that no session of an earlier step is restored into it.
+function Start-ToolProject {
+    param([string]$Name, [string]$Configuration = "vm tools run")
+    $project = "$guestHome\Documents\Feather t56 $Name"
+    $script:stepProject = ""
+    Stop-App
+    $script:openProject = ""
+    New-ToolProject $project $Configuration
+    Start-Feather $project
+    Open-InApp "$project\notes.txt"
+    $project
+}
+
+# Starts the server's program as an agent would, with the given token when one is named, and
+# gives what it answered and how it ended.
+function Invoke-GuestRelay {
+    param([string]$Config, [string]$Token = "")
+    $code = @'
+$server = (Get-Content -Raw -LiteralPath '__CONFIG__' | ConvertFrom-Json).mcpServers.feather
+$start = New-Object System.Diagnostics.ProcessStartInfo
+$start.FileName = $server.command
+$start.Arguments = $server.args -join ' '
+foreach ($variable in $server.env.PSObject.Properties) { $start.EnvironmentVariables[$variable.Name] = [string]$variable.Value }
+if ('__TOKEN__') { $start.EnvironmentVariables['FEATHER_AGENT_TOOLS_TOKEN'] = '__TOKEN__' }
+$start.UseShellExecute = $false
+$start.RedirectStandardInput = $true
+$start.RedirectStandardOutput = $true
+$start.RedirectStandardError = $true
+$process = [System.Diagnostics.Process]::Start($start)
+$problem = $process.StandardError.ReadToEndAsync()
+$text = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"vm","version":"1"}}}' + "`n" +
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}' + "`n" + '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' + "`n"
+$bytes = [Text.Encoding]::ASCII.GetBytes($text)
+try { $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length); $process.StandardInput.BaseStream.Flush() } catch { 'write=failed' }
+$answers = 0
+$deadline = (Get-Date).AddSeconds(20)
+while ($answers -lt 2) {
+    $line = $process.StandardOutput.ReadLineAsync()
+    if (-not $line.Wait([Math]::Max(1, [int]($deadline - (Get-Date)).TotalMilliseconds)) -or $null -eq $line.Result) { break }
+    # A notification of the server has no id and answers nothing.
+    if (-not ($line.Result | ConvertFrom-Json).id) { continue }
+    $answers++
+    'answer=' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($line.Result))
+}
+"answers=$answers"
+# The input is still open here: a relay that Feather refused ends by itself.
+"ended=$($process.WaitForExit(3000))"
+$process.StandardInput.Close()
+if (-not $process.WaitForExit(10000)) { $process.Kill(); 'killed' }
+"exit=$($process.ExitCode)"
+'error=' + ($problem.Result -replace '\s+', ' ')
+'@.Replace('__CONFIG__', $Config).Replace('__TOKEN__', $Token)
+    # In short lines: the guest's answer breaks a long one.
+    $said = (Invoke-GuestCode -Code $code -TimeoutSec 90) -replace '\r?\n(?!(answer|answers|ended|exit|error|write|killed)\b)', ''
+    if ($said -notmatch '(?m)^answers=(\d+)') { throw "the guest did not run the relay: $said" }
+    $count = [int]$Matches[1]
+    $answers = @([regex]::Matches($said, '(?m)^answer=(\S+)') | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_.Groups[1].Value)) })
+    [pscustomobject]@{ Count = $count; Answers = $answers; Ended = $said -match '(?m)^ended=True'; Text = $said }
+}
+
+# The names of the tray's window, which the step's picture shows as well.
+function Get-TrayWindowNames {
+    param([string]$Picture, [string]$Until)
+    $popup = Open-TrayPopup
+    if (-not $popup.Alive) { throw "the tray's window did not open: $($popup.Crashes -join ' ')" }
+    $names = @(Get-AppElements -ProcessName "feathercode-tray" -Until $Until -TimeoutSec 6 | ForEach-Object { $_.Name } | Select-Object -Unique)
+    Add-Picture $Picture
+    $names
+}
+
+function Close-TrayWindow {
+    Send-Keys "esc"
+    [void](Wait-Step "the tray's window closes" 6 { -not (Get-TrayPopupWindow) })
+}
+
+# Whether Feather and this made-up claude still run.
+function Test-SessionRuns {
+    param([int]$Agent)
+    [pscustomobject]@{
+        Feather = @(Get-AppProcesses | Where-Object { $_.Main }).Count -ge 1
+        Claude  = @(Get-ClaudeProcesses | Where-Object { $_.Id -eq $Agent }).Count -eq 1
+    }
+}
+
+# The folders that the code tools have made under the user's profile.
+function Get-ToolFolders {
+    $code = "Get-ChildItem `"`$env:LOCALAPPDATA\FeatherCode\agent_tools`" -Force -ErrorAction SilentlyContinue | ForEach-Object { 'folder=' + `$_.Name }`n'listed'"
+    $said = Invoke-GuestCode -Code $code -InProcess
+    if ($said -notmatch '(?m)^listed') { throw "the guest did not list the folders of the code tools: $said" }
+    @([regex]::Matches($said, '(?m)^folder=(\S+)') | ForEach-Object { $_.Groups[1].Value })
+}
+
+# Where a control with this name lies, for a pointer that rests on a part of it.
+function Get-ControlArea {
+    param([Parameter(Mandatory)][string]$Pattern)
+    $code = $script:GuestTypes + "`n" + @'
+[void][VmTest.Windows]::SetProcessDPIAware()
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$automation = [System.Windows.Automation.AutomationElement]
+$everything = [System.Windows.Automation.Condition]::TrueCondition
+$ids = @(Get-Process feathercode -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+foreach ($window in $automation::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $everything)) {
+    if ($ids -notcontains $window.Current.ProcessId) { continue }
+    foreach ($element in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $everything)) {
+        $area = $element.Current.BoundingRectangle
+        if ($element.Current.Name -like '__PATTERN__' -and -not $area.IsEmpty) { "area=$([int]$area.Left),$([int]$area.Top),$([int]$area.Right),$([int]$area.Bottom)" }
+    }
+}
+'done'
+'@.Replace('__PATTERN__', $Pattern)
+    $said = Invoke-GuestCode -Code $code -TimeoutSec 90
+    $areas = @([regex]::Matches($said, 'area=(-?\d+),(-?\d+),(-?\d+),(-?\d+)') | ForEach-Object {
+            [pscustomobject]@{ Left = [int]$_.Groups[1].Value; Top = [int]$_.Groups[2].Value; Right = [int]$_.Groups[3].Value; Bottom = [int]$_.Groups[4].Value }
+        })
+    if (-not $areas) { throw "no control '$Pattern'" }
+    # The leftmost: a row of the list, and not a header with the same name.
+    $areas | Sort-Object Left | Select-Object -First 1
+}
+
+# The middle of the icon before the time of a row. The time is right-aligned and as wide as its
+# text, as "now" or "2m", so the icon stands at no fixed place: it is found in the picture.
+function Get-RowIcon {
+    param([Parameter(Mandatory)]$Row)
+    $middle = [int](($Row.Top + $Row.Bottom) / 2)
+    $file = Join-Path $logs "row-icon.png"
+    Save-Screenshot $file | Out-Null
+    $picture = [System.Drawing.Bitmap]::new($file)
+    try {
+        $back = $picture.GetPixel($Row.Right - 3, $middle)
+        $drawn = @(foreach ($x in ($Row.Right - 80)..($Row.Right - 4)) {
+                foreach ($y in ($middle - 6)..($middle + 6)) {
+                    $pixel = $picture.GetPixel($x, $y)
+                    if ([math]::Abs($pixel.R - $back.R) + [math]::Abs($pixel.G - $back.G) + [math]::Abs($pixel.B - $back.B) -gt 40) { $x; break }
+                }
+            })
+    } finally { $picture.Dispose() }
+    Remove-Item $file -Force
+    if (-not $drawn) { throw "nothing is drawn at the end of the row" }
+    # The first group of drawn columns is the icon; a gap parts it from the time.
+    $last = $drawn[0]
+    foreach ($x in $drawn) {
+        if ($x - $last -gt 4) { break }
+        $last = $x
+    }
+    [pscustomobject]@{ X = [int](($drawn[0] + $last) / 2); Y = $middle }
+}
+
+# One picture of each visible part of keeping a session and of the code tools, in the given mode of
+# Feather and of Windows, beside its neighbours. The window is open before and after.
+function Add-LookPictures {
+    param([string]$Mode, [string]$Project)
+    Set-GuestSettings @{ theme = @{ mode = $Mode; light = "Material Lighter Contrast"; dark = "Material Oceanic Contrast" } }
+    Set-GuestLightMode $(if ($Mode -eq "light") { 1 } else { 0 })
+    Show-GuestWindow -ProcessName $app.Process | Out-Null
+    Show-SessionList
+    Wait-Settled "the $Mode theme" 3
+    # 1: both icons in one list, and the tooltip of the one of a kept session.
+    $row = Get-ControlArea "s56 look kept*Kept running by you*"
+    # A pointer that is there already starts no tooltip.
+    Move-Pointer -X ($row.Right + 300) -Y ($row.Bottom + 200)
+    Start-Sleep -Milliseconds 500
+    $icon = Get-RowIcon $row
+    Move-Pointer -X $icon.X -Y $icon.Y
+    Hold-For 2 -Reason "the tooltip of the icon opens"
+    Add-GuidePicture "look-1-$Mode"
+    # 2: the menu of the row, with the check mark.
+    Select-SessionRow "s56 look kept*" -Button right
+    Add-GuidePicture "look-2-$Mode"
+    Send-Keys "esc"
+    # 3: the menu of the header of the session.
+    Select-SessionRow "s56 look kept*"
+    Send-Keys "ctrl+alt+shift+i"
+    Wait-Settled "the menu of the header" 2
+    Add-GuidePicture "look-3-$Mode"
+    $entry = Invoke-NamedControl "Keep Running When Closed" -NoClick -TimeoutSec 4
+    Send-Keys "esc"
+    # 4: the row of the setting among its neighbours.
+    $before = @(Get-AppWindows).Count
+    Send-Keys "ctrl+alt+shift+k"
+    [void](Wait-Step "the settings window" 20 { @(Get-AppWindows).Count -gt $before })
+    Wait-Settled "the settings" 4
+    Add-GuidePicture "look-4-$Mode"
+    $setting = Invoke-NamedControl "Code Tools for Claude Code in a Terminal*" -NoClick -TimeoutSec 6
+    # Only the settings window has a button Cancel.
+    if (@(Get-AppWindows).Count -gt $before -and -not (Invoke-NamedControl "Cancel" -TimeoutSec 5)) { Send-Keys "esc" }
+    [void](Wait-Step "the settings are closed" 10 { @(Get-AppWindows).Count -le $before })
+    # 5: the question of Exit.
+    Show-GuestWindow -ProcessName $app.Process | Out-Null
+    Invoke-Palette "feather: quit"
+    $question = Wait-Question "kept running" 12
+    Add-GuidePicture "look-5-$Mode"
+    if ($question.Asked) { Send-Answer "Cancel" }
+    # 6: the tray, which lists the sessions of a closed window.
+    $closed = Close-AgentWindow
+    Hold-For 8 -Reason "the notifications of the closed window are gone from the middle of the picture"
+    $names = Get-TrayWindowNames "look-tray-$Mode" "Stop s56 look kept*"
+    Add-GuidePicture "look-6-$Mode"
+    Close-TrayWindow
+    [void](Invoke-GuestCode -Code "`$env:ZED_EXPERIMENTAL_A11Y = '1'; Start-Process -FilePath '$($app.Target)\feathercode.exe' -ArgumentList '`"$Project`"'")
+    [void](Wait-Step "the window is back" 40 { @(Get-AppWindows).Count -ge 1 })
+    Wait-Settled "the window again" 4
+    @(
+        (New-Check "${Mode}: the entry is in the menu of the header" $entry "not found"),
+        (New-Check "${Mode}: the setting is shown" $setting "not found"),
+        (New-Check "${Mode}: Exit asks about the kept session" $question.Asked $question.Text),
+        (New-Check "${Mode}: the tray names the kept session" (@($names | Where-Object { $_ -like "*Kept running by you*" }).Count -ge 1) ($names -join " | "))
+    )
+}
+
+# Moves in small steps from where the pointer was left, as a hand does.
+function Move-PointerByHand {
+    param([int]$X, [int]$Y)
+    $from = $script:hand
+    foreach ($step in 1..8) {
+        Move-Pointer -X ([int]($from.X + ($X - $from.X) * $step / 8)) -Y ([int]($from.Y + ($Y - $from.Y) * $step / 8))
+        Start-Sleep -Milliseconds 40
+    }
+    $script:hand = @{ X = $X; Y = $Y }
+}
+
+# The pointer on the icon of the kept session, on the clock of the session with a job and on the
+# settings button of the main toolbar, one picture each.
+function Add-TooltipRound {
+    param([string]$Round)
+    Show-GuestWindow -ProcessName $app.Process | Out-Null
+    Show-SessionList
+    Wait-Settled "the list, $Round" 2
+    $kept = Get-ControlArea "s56 tips kept*Kept running by you*"
+    $job = Get-ControlArea "s56 tips job*scheduled run*"
+    $window = Get-WindowRect
+    $right = [math]::Min($window.Right, (Get-GuestScreenSize).Width)
+    Move-PointerByHand -X 600 -Y 400
+    $keptIcon = Get-RowIcon $kept
+    $clock = Get-RowIcon $job
+    $targets = [ordered]@{
+        "kept"    = @($keptIcon.X, $keptIcon.Y)
+        "clock"   = @($clock.X, $clock.Y)
+        "toolbar" = @(($right - 134), ([math]::Max($window.Top, 0) + 19))
+    }
+    Add-CodeToolEvidence "$Round at $(Get-GuestTime): window $($window.Left),$($window.Top),$($window.Right),$($window.Bottom); kept row $($kept.Left),$($kept.Top),$($kept.Right),$($kept.Bottom)"
+    Add-CodeToolEvidence "$Round : the icons stand at x=$($keptIcon.X) (kept) and x=$($clock.X) (clock)"
+    foreach ($target in $targets.Keys) {
+        Move-PointerByHand -X $targets[$target][0] -Y $targets[$target][1]
+        Hold-For 2 -Reason "the tooltip opens ($Round, $target)"
+        Add-GuidePicture "tip-$Round-$target"
+    }
+    Move-PointerByHand -X 600 -Y 400
+}
+
+# The kept case: the window closed, past the quiet minute, the tray, a message, then Stop.
+function Test-KeptSession {
+    param([object]$Session, [string]$Project, [string]$TrayText, [string]$Prefix)
+    Skip-ClaudeLines
+    $closed = Close-AgentWindow
+    Add-ToastPicture "$Prefix-toast"
+    Hold-For 100 -Reason "past the quiet minute after which a session that nobody keeps ends"
+    $runs = Test-SessionRuns $Session.Agent
+    $names = Get-TrayWindowNames "$Prefix-tray" "Stop $($Session.Name)*"
+    $shown = @($names | Where-Object { $_ -like $TrayText })
+    Close-TrayWindow
+    $answer = Invoke-CodeTool -Agent $Session.Agent -Tool "get_run_configurations" -Arguments @{ folder = $Project }
+    $processes = @(Get-AppProcesses)
+    $names2 = Get-TrayWindowNames "$Prefix-tray-before-stop" "Stop $($Session.Name)*"
+    $stopped = Invoke-NamedControl "Stop $($Session.Name)*" -ProcessName "feathercode-tray" -TimeoutSec 8
+    $gone = Wait-ProcessesGone $processes 60
+    # The tray reads the sessions every 2 s.
+    $dropped = Wait-Step "the tray no longer lists the session" 15 {
+        (Get-TrayPopupWindow) -and -not (Invoke-NamedControl "Stop $($Session.Name)*" -ProcessName "feathercode-tray" -NoClick -TimeoutSec 1)
+    }
+    Add-Picture "$Prefix-stopped"
+    @(
+        (New-Check "no window after Alt+F4" $closed "a window stayed"),
+        (New-Check "Feather and the made-up claude still run after 100 s" ($runs.Feather -and $runs.Claude) "Feather $($runs.Feather), claude $($runs.Claude)"),
+        (New-Check "the tray shows $TrayText" ($shown.Count -ge 1) ($names -join " | ")),
+        (New-Check "the session takes a message and its code tool answers" ($answer.Answered -and -not $answer.Refused) $answer.Text),
+        (New-Check "Stop in the tray" $stopped ($names2 -join " | ")),
+        (New-Check "everything ended after Stop" ($gone.Left.Count -eq 0) ($gone.Left -join " ; ")),
+        (New-Check "the tray no longer lists it" $dropped "it still does, or its window closed")
+    )
+}
+
+function Invoke-AgentToolsGroup {
+    $keymap = "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
+    $keys = '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus"}}]'
+    $project = "$guestHome\Documents\Feather t56 tools"
+    $outside = "$guestHome\Documents\Feather t56 outside"
+    $eight = "get_file_problems get_run_configurations get_symbol_info keep_session_running reformat_file release_session rename_refactoring search_symbol"
+    $script:t56 = $null
+    $script:toolEvidence = [System.Collections.Generic.List[string]]::new()
+    $script:toolCalls = "t56-calls.log"
+    $expected = $app.ExpectedErrors
+    # The editor logs this when a worktree appears inside a project, as after EnterWorktree, before
+    # its scan has listed the folder. The tools answer from that worktree all the same (T56.3).
+    $app.ExpectedErrors += 'working directory `\.claude\\worktrees\\entered` not indexed'
+    Start-PackageGroup -Minutes 45
+
+    Invoke-Step -Id "T56.0" -Title "A project, the made-up claude with the server it is given, and the tray" -Expect "Feather gives the terminal a server, and it answers" -LimitSec 240 -Setup {
+        $script:toolEvidence.Clear()
+        Stop-App
+        $script:openProject = ""
+        [void](Invoke-GuestCode -Code "Remove-Item `"`$env:LOCALAPPDATA\FeatherCode\agent_tools`" -Recurse -Force -ErrorAction SilentlyContinue" -InProcess)
+        Install-MadeUpClaude
+        New-ToolProject $project -Clear "$guestHome\Documents\worktrees", $outside
+        [void](Invoke-GuestCode -Code "New-Item -ItemType Directory -Force '$outside' | Out-Null; [IO.File]::WriteAllText('$outside\notes.txt', 'elsewhere')" -InProcess)
+        Set-GuestFile $keymap $keys
+        Set-GuestSettings
+        Restart-GuestTray
+        Start-Feather $project
+        $script:stepProject = $project
+        Open-InApp "$project\notes.txt"
+        $script:t56 = Start-ToolSession $project "s56 main"
+        Set-Check ($script:t56.Initialize -match '"serverInfo"') $script:t56.Initialize -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T56.1" -Title "The server of the installed program lists its tools" -Expect "eight tools through the pipes of feathercode.exe, which has no console" -LimitSec 100 {
+        $script:toolEvidence.Clear()
+        $listed = Invoke-CodeTool -Agent $script:t56.Agent -Tool "tools"
+        $names = @($listed.Answer.result.tools | ForEach-Object { $_.name } | Sort-Object) -join " "
+        $code = @'
+$bytes = New-Object byte[] 4096
+$stream = [IO.File]::OpenRead('__EXE__')
+try { [void]$stream.Read($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+"subsystem=$([BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3C) + 0x5C))"
+'@.Replace('__EXE__', "$($app.Target)\feathercode.exe")
+        $subsystem = (Invoke-GuestCode -Code $code -InProcess).Trim()
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Show-SessionList
+        Select-SessionRow "s56 main*"
+        Wait-Settled "the terminal of the session" 2
+        Add-Picture "tools-listed"
+        Set-Checks @(
+            (New-Check "the server is the installed feathercode.exe" ($script:t56.Server -like "*command=$($app.Target)\feathercode.exe *--agent-tools*") $script:t56.Server),
+            (New-Check "a program without a console (subsystem 2)" ($subsystem -eq "subsystem=2") $subsystem),
+            (New-Check "eight tools: $eight" ($names -eq $eight) $names)) -Look "the answers in the terminal of 's56 main'" -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T56.2" -Title "No server for the language, run configurations without values, refused paths" -Expect "no_language_server and no list; the names of variables only; outside and relative refused" -LimitSec 120 {
+        $script:toolEvidence.Clear()
+        $agent = $script:t56.Agent
+        $none = Invoke-CodeTool -Agent $agent -Tool "get_file_problems" -Arguments @{ files = @("$project\notes.txt") }
+        $runs = Invoke-CodeTool -Agent $agent -Tool "get_run_configurations" -Arguments @{ folder = $project }
+        $far = Invoke-CodeTool -Agent $agent -Tool "get_file_problems" -Arguments @{ files = @("$outside\notes.txt") }
+        $relative = Invoke-CodeTool -Agent $agent -Tool "get_file_problems" -Arguments @{ files = @("notes.txt") }
+        Set-Checks @(
+            (New-Check "no_language_server and no list of problems" ($none.Text -match 'no_language_server' -and $none.Text -notmatch '"problems"\s*:\s*\[' -and $none.Text -notmatch '"checked"') $none.Text),
+            (New-Check "the run configuration with the name of its variable" ($runs.Text -match 'vm tools run' -and $runs.Text -match 'VM_TOOLS_VARIABLE') $runs.Text),
+            (New-Check "not the value of the variable" ($runs.Answered -and $runs.Text -notmatch 's3cret') $runs.Text),
+            (New-Check "a file outside the project is refused" ($far.Text -match 'outside') $far.Text),
+            (New-Check "a relative path is refused" ($relative.Text -match 'absolute|full path|relative') $relative.Text)) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T56.3" -Title "A session in a worktree, and a worktree that Feather has not opened" -Expect "each answers from its own files" -LimitSec 240 {
+        $script:toolEvidence.Clear()
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        $tree = Start-ToolSession $project "s56 tree" "--worktree=vm/tools"
+        # Written after the worktree was made, so that only the worktree has them.
+        $code = @'
+$env:Path = '__GIT__;' + $env:Path
+Set-Location -LiteralPath '__PROJECT__'
+git worktree add -q -b vm/entered .claude/worktrees/entered
+if ($LASTEXITCODE) { throw 'no worktree' }
+foreach ($one in @(@('__TREE__', 'vm tree run', 'only-here.txt'), @('__PROJECT__\.claude\worktrees\entered', 'vm entered run', 'entered.txt'))) {
+    $folder = $one[0]
+    $text = [IO.File]::ReadAllText("$folder\.idea\runConfigurations\vm.xml").Replace('vm tools run', $one[1])
+    [IO.File]::WriteAllText("$folder\.idea\runConfigurations\own.xml", $text)
+    [IO.File]::WriteAllText("$folder\$($one[2])", 'own')
+}
+'@.Replace('__GIT__', $script:guestGit).Replace('__PROJECT__', $project).Replace('__TREE__', $tree.Folder)
+        [void](Invoke-GuestCode -Code $code)
+        Wait-Settled "Feather sees the new files" 3
+        $own = Invoke-CodeTool -Agent $tree.Agent -Tool "get_run_configurations" -Arguments @{ folder = $tree.Folder }
+        $file = Invoke-CodeTool -Agent $tree.Agent -Tool "get_file_problems" -Arguments @{ files = @("$($tree.Folder)\only-here.txt") }
+        $main = Invoke-CodeTool -Agent $script:t56.Agent -Tool "get_run_configurations" -Arguments @{ folder = $project }
+        $entered = Invoke-CodeTool -Agent $script:t56.Agent -Tool "get_run_configurations" -Arguments @{ folder = "$project\.claude\worktrees\entered" } -Within 90
+        Show-SessionList
+        Add-Picture "tools-worktrees"
+        Set-Checks @(
+            (New-Check "the worktree's session is in a worktree" ($tree.Folder -and $tree.Folder -ne $project) "$($tree.Folder)"),
+            (New-Check "it sees the configuration that only its worktree has" ($own.Text -match 'vm tree run') $own.Text),
+            (New-Check "it answers for a file that only its worktree has" ($file.Text -match 'no_language_server') $file.Text),
+            (New-Check "the main checkout does not see it" ($main.Answered -and $main.Text -notmatch 'vm tree run') $main.Text),
+            (New-Check "a worktree that was not open answers from its files" ($entered.Text -match 'vm entered run') $entered.Text),
+            (New-Check "still one window" (@(Get-AppWindows).Count -eq 1) "$(@(Get-AppWindows) -join ', ')")) `
+            -Look "no project for the worktree 'entered' in the list of sessions" -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T56.4" -Title "A project that the user has not trusted" -Expect "refused; after the user trusts it, the same session gets its answer" -LimitSec 240 {
+        $script:toolEvidence.Clear()
+        $script:stepProject = ""
+        Stop-App
+        $script:openProject = ""
+        $unknown = "$guestHome\Documents\Feather t56 untrusted $(Get-Random)"
+        New-ToolProject $unknown
+        Set-GuestSettings @{ session = @{ trust_all_worktrees = $false } }
+        Start-Feather $unknown
+        Select-Named "Stay in Restricted Mode*"
+        Open-InApp "$unknown\notes.txt"
+        $session = Start-ToolSession $unknown "s56 untrusted"
+        $refused = Invoke-CodeTool -Agent $session.Agent -Tool "get_run_configurations" -Arguments @{ folder = $unknown }
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Add-Picture "tools-restricted"
+        Select-Named "Restricted Mode*"
+        Add-Picture "tools-trust-question"
+        Select-Named "Trust and Continue"
+        Wait-Settled "the project is trusted" 3
+        $trusted = Invoke-CodeTool -Agent $session.Agent -Tool "get_run_configurations" -Arguments @{ folder = $unknown }
+        Set-GuestSettings
+        Set-Checks @(
+            (New-Check "refused with a word about trust" ($refused.Refused -and $refused.Text -match '(?i)trust') $refused.Text),
+            (New-Check "nothing of the configuration before" ($refused.Text -notmatch 'vm tools run') $refused.Text),
+            (New-Check "the answer after the user trusts the project" (-not $trusted.Refused -and $trusted.Text -match 'vm tools run') $trusted.Text)) `
+            -Look "'Restricted Mode' in the title bar, then the question" -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T56.5" -Title "A wrong token, and another account of the computer" -Expect "no answer for the wrong token; the other account can neither read the folder nor connect" -LimitSec 300 {
+        $script:toolEvidence.Clear()
+        $own = Start-ToolProject "access"
+        $script:stepProject = $own
+        $session = Start-ToolSession $own "s56 access"
+        $right = Invoke-GuestRelay -Config $session.Config
+        $wrong = Invoke-GuestRelay -Config $session.Config -Token ("0" * 64)
+        Add-CodeToolEvidence "relay with the right token:`n$($right.Answers -join "`n")`nrelay with a wrong token:`n$($wrong.Text)"
+        $password = "Vm!" + [guid]::NewGuid().ToString("N").Substring(0, 12)
+        # The class that names the path of a socket is built here, so that the other account needs no compiler.
+        $code = @'
+New-Item -ItemType Directory -Force 'C:\vmtest\other' | Out-Null
+Remove-Item 'C:\vmtest\other\*' -Force -ErrorAction SilentlyContinue
+$source = @"
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+public class VmUnixEndPoint : EndPoint {
+    private readonly string path;
+    public VmUnixEndPoint(string path) { this.path = path; }
+    public override AddressFamily AddressFamily { get { return AddressFamily.Unix; } }
+    public override SocketAddress Serialize() {
+        var bytes = Encoding.UTF8.GetBytes(path);
+        var address = new SocketAddress(AddressFamily.Unix, 110);
+        for (var index = 0; index < bytes.Length; index++) address[2 + index] = bytes[index];
+        return address;
+    }
+    public override EndPoint Create(SocketAddress address) { return this; }
+}
+"@
+Add-Type -TypeDefinition $source -OutputType Library -OutputAssembly 'C:\vmtest\other\unix.dll'
+$server = (Get-Content -Raw -LiteralPath '__CONFIG__' | ConvertFrom-Json).mcpServers.feather
+$probe = @"
+'who=' + [Environment]::UserName
+try { `$found = @(Get-ChildItem -LiteralPath '$env:LOCALAPPDATA\FeatherCode\agent_tools' -Recurse -Force -ErrorAction Stop); 'list=ok ' + `$found.Count } catch { 'list=refused ' + `$_.Exception.GetType().Name }
+try { [void][IO.File]::ReadAllText('__CONFIG__'); 'read=ok' } catch { 'read=refused ' + `$_.Exception.GetType().Name }
+Add-Type -Path 'C:\vmtest\other\unix.dll'
+`$socket = New-Object System.Net.Sockets.Socket ([System.Net.Sockets.AddressFamily]::Unix), ([System.Net.Sockets.SocketType]::Stream), ([System.Net.Sockets.ProtocolType]::Unspecified)
+try { `$socket.Connect((New-Object VmUnixEndPoint '`$(`$args[0])')); 'connect=ok' } catch { 'connect=refused ' + `$_.Exception.GetBaseException().Message } finally { `$socket.Close() }
+"@
+[IO.File]::WriteAllText('C:\vmtest\other\probe.ps1', $probe.Replace("'`$(`$args[0])'", "'$($server.env.FEATHER_AGENT_TOOLS_SOCKET)'"))
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\vmtest\other\probe.ps1'
+$global:LASTEXITCODE = 0
+'@.Replace('__CONFIG__', $session.Config)
+        $mine = Invoke-GuestCode -Code $code -TimeoutSec 120
+        # Making the account needs the elevated lane.
+        $code = @'
+$ErrorActionPreference = 'Stop'
+$password = ConvertTo-SecureString '__PASSWORD__' -AsPlainText -Force
+if (Get-LocalUser -Name 'vmother' -ErrorAction SilentlyContinue) { Set-LocalUser -Name 'vmother' -Password $password }
+else {
+    New-LocalUser -Name 'vmother' -Password $password -PasswordNeverExpires | Out-Null
+    Add-LocalGroupMember -SID 'S-1-5-32-545' -Member 'vmother'
+}
+# The service that starts a program as another account.
+if ((Get-Service seclogon).StartType -eq 'Disabled') { Set-Service seclogon -StartupType Manual }
+Start-Service seclogon
+& icacls.exe 'C:\vmtest\other' /grant 'vmother:(OI)(CI)M' | Out-Null
+"admin=$([bool](@(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue) | Where-Object { $_.Name -like '*\vmother' }))"
+'@.Replace('__PASSWORD__', $password)
+        $account = Invoke-GuestCode -Code $code -Background -TimeoutSec 120
+        $code = @'
+$credential = New-Object pscredential "$env:COMPUTERNAME\vmother", (ConvertTo-SecureString '__PASSWORD__' -AsPlainText -Force)
+$process = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory 'C:\vmtest\other' -WindowStyle Hidden -PassThru `
+    -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\vmtest\other\probe.ps1' `
+    -RedirectStandardOutput 'C:\vmtest\other\out.txt' -RedirectStandardError 'C:\vmtest\other\error.txt'
+if (-not $process.WaitForExit(90000)) { $process.Kill(); throw 'the probe of the other account did not end' }
+Get-Content 'C:\vmtest\other\out.txt', 'C:\vmtest\other\error.txt'
+'@.Replace('__PASSWORD__', $password)
+        $theirs = Invoke-GuestCode -Code $code -TimeoutSec 150
+        [void](Invoke-GuestCode -Code "Remove-LocalUser -Name 'vmother' -ErrorAction SilentlyContinue" -Background)
+        Add-CodeToolEvidence "the first account:`n$mine`nthe second account (vmother, $($account.Trim())):`n$theirs"
+        Set-Checks @(
+            (New-Check "with the right token the relay lists the tools" ($right.Count -eq 2 -and $right.Answers[1] -match 'keep_session_running') "$($right.Answers -join ' ')"),
+            (New-Check "with a wrong token nothing comes back and the relay ends by itself" ($wrong.Count -eq 0 -and $wrong.Ended) $wrong.Text),
+            (New-Check "the first account reads the folder and connects (so the probe works)" ($mine -match '(?m)^list=ok' -and $mine -match '(?m)^read=ok' -and $mine -match '(?m)^connect=ok') $mine),
+            (New-Check "the second account is no administrator" ($account -match 'admin=False') $account),
+            (New-Check "the second account ran the probe" ($theirs -match '(?m)^who=vmother') $theirs),
+            (New-Check "it cannot read the folder" ($theirs -match '(?m)^list=refused' -and $theirs -match '(?m)^read=refused') $theirs),
+            (New-Check "it cannot connect to the socket" ($theirs -match '(?m)^connect=refused') $theirs)) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T56.6" -Title "Kept by the user: Keep Running When Closed" -Expect "Feather goes on past the quiet minute, the tray says why, the session takes input, Stop ends it" -LimitSec 360 {
+        $script:toolEvidence.Clear()
+        $own = Start-ToolProject "kept user"
+        $script:stepProject = ""
+        $session = Start-ToolSession $own "s56 kept user"
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Show-SessionList
+        Select-SessionRow "s56 kept user*" -Button right
+        Add-Picture "kept-user-menu"
+        Select-Named "Keep Running When Closed"
+        Wait-Settled "the switch" 2
+        Add-Picture "kept-user-list"
+        Select-SessionRow "s56 kept user*" -Button right
+        Add-Picture "kept-user-menu-checked"
+        Send-Keys "esc"
+        $checks = Test-KeptSession -Session $session -Project $own -TrayText "*Kept running by you*" -Prefix "kept-user"
+        $script:openProject = ""
+        Set-Checks $checks -Look "a check mark at the entry; an icon on the row; a notification; the tray's window" -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T56.7" -Title "Kept by Claude: keep_session_running" -Expect "the same, with the time and the reason in the tray" -LimitSec 360 {
+        $script:toolEvidence.Clear()
+        $own = Start-ToolProject "kept claude"
+        $script:stepProject = ""
+        $session = Start-ToolSession $own "s56 kept claude"
+        $kept = Invoke-CodeTool -Agent $session.Agent -Tool "keep_session_running" -Arguments @{ reason = "waits for the vm message"; minutes = 30 }
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        $checks = @(New-Check "the answer gives the time until which it is kept" ($kept.Answered -and -not $kept.Refused -and $kept.Text -match '\d{1,2}:\d{2}') $kept.Text)
+        $checks += Test-KeptSession -Session $session -Project $own -TrayText "*Kept running by Claude Code until *: waits for the vm message*" -Prefix "kept-claude"
+        $script:openProject = ""
+        Set-Checks $checks -Look "a notification; the tray's window with the time and the reason" -Output ($script:toolEvidence -join "`n")
+    }
+
+    # Only a session that still has work keeps its window alive, so an idle one that nobody keeps
+    # ends at once, without the quiet minute that follows work.
+    Invoke-Step -Id "T56.8" -Title "Not kept: an idle session ends with the window, as before" -Expect "everything but the tray is gone soon after the window" -LimitSec 200 {
+        $script:toolEvidence.Clear()
+        $own = Start-ToolProject "not kept"
+        $script:stepProject = ""
+        $session = Start-ToolSession $own "s56 not kept"
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        $processes = @(Get-AppProcesses)
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $closed = Close-AgentWindow
+        $gone = Wait-ProcessesGone $processes 40
+        $seconds = [int]$clock.Elapsed.TotalSeconds
+        Add-Picture "not-kept-closed"
+        $alive = @(Get-ClaudeProcesses | Where-Object { $_.Id -eq $session.Agent }).Count
+        $folders = @(Get-ToolFolders)
+        $script:openProject = ""
+        Set-Checks @(
+            (New-Check "no window after Alt+F4" $closed "a window stayed"),
+            (New-Check "everything ended without a quiet minute" ($gone.Left.Count -eq 0 -and $alive -eq 0 -and $seconds -lt 55) "after $seconds s: $($gone.Left -join ' ; ')"),
+            (New-Check "the tray stays" (Test-GuestProcess "feathercode-tray") "gone")) -Output (($script:toolEvidence -join "`n") + "`nfolders of the code tools afterwards: $($folders -join ', ')")
+    }
+
+    Invoke-Step -Id "T56.9" -Title "Claude's keep of one minute ends by itself, and Exit names a kept session" -Expect "not kept after the minute; the question of Exit names the reason; the closed window ends after the keep" -LimitSec 520 {
+        $script:toolEvidence.Clear()
+        $own = Start-ToolProject "one minute"
+        $script:stepProject = ""
+        $session = Start-ToolSession $own "s56 minute"
+        $keep = @{ reason = "waits for one vm minute"; minutes = 1 }
+        [void](Invoke-CodeTool -Agent $session.Agent -Tool "keep_session_running" -Arguments $keep)
+        Hold-For 70 -Reason "past the one minute of the keep"
+        $after = Invoke-CodeTool -Agent $session.Agent -Tool "release_session"
+        [void](Invoke-CodeTool -Agent $session.Agent -Tool "keep_session_running" -Arguments @{ reason = "waits for the vm question"; minutes = 10 })
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Invoke-Palette "feather: quit"
+        $question = Wait-Question "kept running" 10
+        Add-Picture "kept-exit-question"
+        if ($question.Asked) { Send-Answer "Cancel" }
+        $stays = Test-SessionRuns $session.Agent
+        $released = Invoke-CodeTool -Agent $session.Agent -Tool "release_session"
+        [void](Invoke-CodeTool -Agent $session.Agent -Tool "keep_session_running" -Arguments $keep)
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        $processes = @(Get-AppProcesses)
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $closed = Close-AgentWindow
+        $gone = Wait-ProcessesGone $processes 240
+        $seconds = [int]$clock.Elapsed.TotalSeconds
+        $script:openProject = ""
+        Set-Checks @(
+            (New-Check "release_session after the minute: it was not kept" ($after.Text -match 'was_?kept\W+false|not kept') $after.Text),
+            (New-Check "a question that names the kept session" ($question.Asked -and $question.Text -match 'waits for the vm question') $question.Text),
+            (New-Check "Feather and the session stay after Cancel" ($stays.Feather -and $stays.Claude) "Feather $($stays.Feather), claude $($stays.Claude)"),
+            (New-Check "release_session ends a keep" ($released.Text -match 'was_?kept\W+true|was kept') $released.Text),
+            (New-Check "a closed window ends by itself after a keep of one minute" ($closed -and $gone.Left.Count -eq 0 -and $seconds -ge 55) "after $seconds s: $($gone.Left -join ' ; ')")) `
+            -Look "'1 agent is kept running.' with the reason and three buttons" -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T56.10" -Title "Nothing is left after Feather has ended" -Expect "no relay process, and the folder agent_tools is gone or empty" -LimitSec 200 {
+        $script:toolEvidence.Clear()
+        $script:stepProject = ""
+        Stop-App
+        $script:openProject = ""
+        # The hard ends of the steps before leave their folders behind.
+        [void](Invoke-GuestCode -Code "Remove-Item `"`$env:LOCALAPPDATA\FeatherCode\agent_tools`" -Recurse -Force -ErrorAction SilentlyContinue" -InProcess)
+        $own = Start-ToolProject "leftovers"
+        [void](Start-ToolSession $own "s56 leftovers")
+        $relays = "`"relays=`$(@(Get-CimInstance Win32_Process -Filter `"Name='feathercode.exe'`" | Where-Object { `$_.CommandLine -match '--agent-tools' }).Count)`""
+        $before = (Invoke-GuestCode -Code $relays -InProcess).Trim()
+        $during = @(Get-ToolFolders)
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        $processes = @(Get-AppProcesses)
+        Invoke-Palette "feather: quit"
+        $question = Wait-Question "agent" 6
+        if ($question.Asked) { Send-Answer "Stop Agents and Exit" }
+        $gone = Wait-ProcessesGone $processes 60
+        $after = (Invoke-GuestCode -Code $relays -InProcess).Trim()
+        $folders = @(Get-ToolFolders)
+        $script:openProject = ""
+        Set-Checks @(
+            (New-Check "a relay and a folder while Feather runs" ($before -match 'relays=[1-9]' -and $during.Count -ge 1) "$before, folders $($during -join ', ')"),
+            (New-Check "all processes of Feather ended" ($gone.Left.Count -eq 0) ($gone.Left -join " ; ")),
+            (New-Check "no relay process" ($after -eq "relays=0") $after),
+            (New-Check "no folder left in agent_tools" ($folders.Count -eq 0) ($folders -join ", "))) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T56.11" -Title "Pictures for the finish check, dark and light" -Expect "the list with both icons, both menus, the setting, the question of Exit and the tray" -LimitSec 900 {
+        $own = Start-ToolProject "look"
+        $script:stepProject = ""
+        Set-GuestFile $keymap '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus","ctrl-alt-shift-i":"agent::ToggleOptionsMenu","ctrl-alt-shift-k":["zed::OpenSettingsAt",{"path":"agent.terminal_code_tools"}]}}]'
+        $job = Start-ToolSession $own "s56 look job"
+        Send-ClaudeMessage $job.Agent "plan"
+        [void](Wait-ClaudeLine " pid=$($job.Agent) read plan" 30 "the job of the made-up claude")
+        [void](Start-ToolSession $own "s56 look kept")
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Show-SessionList
+        Select-SessionRow "s56 look kept*" -Button right
+        Select-Named "Keep Running When Closed"
+        Wait-Settled "the switch" 2
+        $checks = @(Add-LookPictures -Mode "dark" -Project $own)
+        $checks += Add-LookPictures -Mode "light" -Project $own
+        # The guest's Windows is in dark mode.
+        Set-GuestLightMode 0
+        Set-GuestSettings
+        Set-GuestFile $keymap $keys
+        $script:openProject = ""
+        Set-Checks $checks -Look "every 'look-<number>-<mode>' against the look standards" -Output (($checks | ForEach-Object { "$($_.Ok) $($_.Expected)" }) -join "`n")
+    }
+
+    Invoke-Step -Id "T56.13" -Title "The menus of Keep Running When Closed, on and off, dark and light" -Expect "on: a check mark in front and one cup at the end; off: no mark and one cup" -LimitSec 600 {
+        $own = Start-ToolProject "menus"
+        $script:stepProject = ""
+        Set-GuestFile $keymap '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus","ctrl-alt-shift-i":"agent::ToggleOptionsMenu"}}]'
+        [void](Start-ToolSession $own "s56 menus")
+        $switch = {
+            Select-SessionRow "s56 menus*" -Button right
+            Select-Named "Keep Running When Closed"
+            Wait-Settled "the switch" 2
+        }
+        $checks = @()
+        foreach ($mode in "dark", "light") {
+            Set-GuestSettings @{ theme = @{ mode = $mode; light = "Material Lighter Contrast"; dark = "Material Oceanic Contrast" } }
+            Set-GuestLightMode $(if ($mode -eq "light") { 1 } else { 0 })
+            Show-GuestWindow -ProcessName $app.Process | Out-Null
+            Show-SessionList
+            Wait-Settled "the $mode theme" 3
+            foreach ($state in "on", "off") {
+                & $switch
+                Select-SessionRow "s56 menus*" -Button right
+                Add-GuidePicture "look-2-$state-$mode"
+                $row = Invoke-NamedControl "Keep Running When Closed" -NoClick -TimeoutSec 4
+                Send-Keys "esc"
+                Select-SessionRow "s56 menus*"
+                Send-Keys "ctrl+alt+shift+i"
+                Wait-Settled "the menu of the header" 2
+                Add-GuidePicture "look-3-$state-$mode"
+                $header = Invoke-NamedControl "Keep Running When Closed" -NoClick -TimeoutSec 4
+                Send-Keys "esc"
+                $checks += New-Check "${mode}, ${state}: the entry is in both menus" ($row -and $header) "row $row, header $header"
+            }
+        }
+        Set-GuestLightMode 0
+        Set-GuestSettings
+        Set-GuestFile $keymap $keys
+        $script:openProject = ""
+        Set-Checks $checks -Look "'look-2-*' and 'look-3-*': the mark and the cup" -Output (($checks | ForEach-Object { "$($_.Ok) $($_.Expected)" }) -join "`n")
+    }
+
+    Invoke-Step -Id "T56.12" -Title "Tooltips before the window is closed and after each way back" -Expect "each picture has its tooltip" -LimitSec 900 {
+        $script:toolEvidence.Clear()
+        $script:hand = @{ X = 600; Y = 400 }
+        $own = Start-ToolProject "tips"
+        $script:stepProject = ""
+        Set-GuestFile $keymap $keys
+        $job = Start-ToolSession $own "s56 tips job"
+        Send-ClaudeMessage $job.Agent "plan"
+        [void](Wait-ClaudeLine " pid=$($job.Agent) read plan" 30 "the job of the made-up claude")
+        [void](Start-ToolSession $own "s56 tips kept")
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Show-SessionList
+        Select-SessionRow "s56 tips kept*" -Button right
+        Select-Named "Keep Running When Closed"
+        Wait-Settled "the switch" 2
+        Add-TooltipRound "1-before"
+        $closed = Close-AgentWindow
+        Hold-For 10 -Reason "T56.12: the window is closed for a while"
+        $back = Invoke-TrayReturn "Open *s56 tips kept*" "tips"
+        Add-TooltipRound "2-from-tray"
+        Invoke-Palette "feather: quit"
+        $question = Wait-Question "kept running" 12
+        if ($question.Asked) { Send-Answer "Cancel" }
+        Add-TooltipRound "3-after-exit-question"
+        $again = Close-AgentWindow
+        Hold-For 8 -Reason "T56.12: the window is closed again"
+        [void](Invoke-GuestCode -Code "`$env:ZED_EXPERIMENTAL_A11Y = '1'; Start-Process -FilePath '$($app.Target)\feathercode.exe' -ArgumentList '`"$own`"'")
+        [void](Wait-Step "the window is back" 40 { @(Get-AppWindows).Count -ge 1 })
+        Wait-Settled "the window again" 4
+        Add-TooltipRound "4-from-a-second-start"
+        $script:openProject = ""
+        Set-Checks @(
+            (New-Check "the window closed both times" ($closed -and $again) "$closed, $again"),
+            (New-Check "the row of the tray brought it back" $back.Found $back.Names),
+            (New-Check "Exit asked" $question.Asked $question.Text)) -Look "a tooltip in every 'tip-<round>-<target>'" -Output ($script:toolEvidence -join "`n")
+    }
+
+    Stop-App
+    $script:openProject = ""
+    $script:stepProject = ""
+    $script:guestExtraPath = ""
+    $log = Get-GuestText $script:claudeLog
+    if ($log) { Set-Content (Join-Path $logs "claude-agent-tools.log") $log -NoNewline }
+    $app.ExpectedErrors = $expected
+    $numbers = @(Get-ClaudeProcesses | ForEach-Object { $_.Id }) -join ","
+    if ($numbers) { [void](Invoke-GuestCode -Code "Stop-Process -Id $numbers -Force -ErrorAction SilentlyContinue" -InProcess) }
+    [void](Invoke-GuestCode -Code "Get-Process feathercode-tray -ErrorAction SilentlyContinue | Stop-Process -Force; Remove-Item '$keymap' -Force -ErrorAction SilentlyContinue" -InProcess)
+    Set-GuestSettings
+}
+
+# ---------------------------------------------------------------- T57, the code tools with real language servers
+# The guest needs the internet, as for T45: rustup, Python and the servers are downloaded.
+# T57.2 to T57.7 use the session of T57.1: choose them together with it.
+
+# What a tool answered, read from its JSON. Nothing when it answered with a sentence.
+function Get-ToolJson {
+    param($Call)
+    try { $Call.Answer.result.content[0].text | ConvertFrom-Json } catch { $null }
+}
+
+# One check of a file, again while a server still starts. The seconds are those of the calls.
+function Get-Problems {
+    param([int]$Agent, [string]$File, [int]$Wait = 300, [int]$Attempts = 3)
+    $seconds = @()
+    foreach ($attempt in 1..$Attempts) {
+        $call = Invoke-CodeTool -Agent $Agent -Tool "get_file_problems" -Arguments @{ files = @($File); wait_seconds = $Wait } -Within ($Wait + 180)
+        $seconds += $call.Seconds
+        $entry = @((Get-ToolJson $call).files)[0]
+        if ($entry.status -ne "not_ready") { break }
+    }
+    $problems = @($entry.problems | Where-Object { $_ })
+    [pscustomobject]@{
+        Status    = "$($entry.status)"
+        Note      = "$($entry.note)"
+        CheckedBy = @($entry.checked_by) -join ", "
+        HasList   = $entry.PSObject.Properties.Name -contains "problems"
+        Problems  = $problems
+        Errors    = @($problems | Where-Object { $_.severity -eq "error" } | ForEach-Object { "$($_.line): $($_.message) [$($_.source) $($_.code)]" }) -join "; "
+        Sources   = @($problems | ForEach-Object { $_.source } | Sort-Object -Unique) -join ", "
+        Last      = $seconds[-1]
+        Seconds   = $seconds -join " + "
+        Text      = $call.Text
+    }
+}
+
+# What a check was expected to give, with what it gave and how long it took.
+function New-ProblemCheck {
+    param([string]$Expected, [bool]$Ok, $Answer)
+    New-Check $Expected $Ok "$($Answer.Status) after $($Answer.Seconds) s; errors: $($Answer.Errors); $($Answer.Note) $(if (-not $Answer.Status) { $Answer.Text })"
+}
+
+# An edit as another program makes it: the editor hears of it only from the disk.
+function Set-OutsideFile {
+    param([string]$Path, [string]$Text)
+    $data = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Text))
+    [void](Invoke-GuestCode -Code "Set-Content -LiteralPath '$Path' -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$data'))) -NoNewline -Encoding Ascii" -InProcess)
+}
+
+# The processes whose name starts like this, as the language servers.
+function Get-ServerCount {
+    param([string]$Name = "rust-analyzer")
+    $code = "`"count=`$(@(Get-CimInstance Win32_Process -Filter `"Name like '$Name%'`").Count)`""
+    $said = Invoke-GuestCode -Code $code -InProcess
+    if ($said -notmatch 'count=(\d+)') { throw "the guest did not count the processes: $said" }
+    [int]$Matches[1]
+}
+
+# A project of its own in Git, made by -Script after the files.
+function New-ServerProject {
+    param([string]$Project, [System.Collections.IDictionary]$Files, [string]$Script = "")
+    $script:stepProject = ""
+    Stop-App
+    $script:openProject = ""
+    # A server that outlived a hard end would hold its folder and count as running.
+    [void](Invoke-GuestCode -Code "Get-Process rust-analyzer* -ErrorAction SilentlyContinue | Stop-Process -Force" -InProcess)
+    $fixture = Get-Fixture -Project $Project -GitFolder $script:guestGit -Files $Files `
+        -Script "$Script`nInvoke-Git init -q -b main; Set-Identity; Invoke-Git add -A; Invoke-Git commit -q -m 'vm servers'"
+    $made = Invoke-GuestCode -Code $fixture -TimeoutSec 200
+    if ($made -notmatch 'fixture=ready') { throw "the project was not made: $made" }
+    Start-Feather $Project
+}
+
+# Two crates of a workspace, of which a uses b. The file report.rs of a has a type error.
+function Get-WorkspaceFiles {
+    [ordered]@{
+        "Cargo.toml"      = "[workspace]`nmembers = [`"a`", `"b`"]`nresolver = `"3`"`n"
+        ".gitignore"      = "target/`n.claude/`n"
+        "a/Cargo.toml"    = "[package]`nname = `"a`"`nversion = `"0.1.0`"`nedition = `"2024`"`n`n[dependencies]`nb = { path = `"../b`" }`n"
+        "a/src/lib.rs"    = "mod report;`n`npub use report::describe;`n`npub fn grand_total(values: &[u32]) -> u32 {`n    b::sum_all(values)`n}`n"
+        "a/src/report.rs" = "pub fn describe(values: &[u32]) -> String {`n    let total: String = b::sum_all(values);`n    total`n}`n"
+        "b/Cargo.toml"    = "[package]`nname = `"b`"`nversion = `"0.1.0`"`nedition = `"2024`"`n"
+        "b/src/lib.rs"    = "/// Adds up all values.`npub fn sum_all(values: &[u32]) -> u32 {`n    values.iter().sum()`n}`n"
+    }
+}
+
+# The processes of a language server: those of -Filter whose command line is like -Like.
+function Get-ServerIds {
+    param([string]$Filter, [string]$Like = "*")
+    $code = @'
+"ids=$(@(Get-CimInstance Win32_Process -Filter "__FILTER__" | Where-Object { "$($_.CommandLine)" -like '__LIKE__' } | ForEach-Object { $_.ProcessId }) -join ',')"
+'@.Replace('__FILTER__', $Filter).Replace('__LIKE__', $Like)
+    $said = Invoke-GuestCode -Code $code -InProcess
+    if ($said -notmatch 'ids=([\d,]*)') { throw "the guest did not list the server: $said" }
+    @($Matches[1] -split ',' | Where-Object { $_ })
+}
+
+function Stop-ServerProcesses {
+    param([string[]]$Ids)
+    if (-not $Ids) { throw "there is no process of the server to end" }
+    [void](Invoke-GuestCode -Code "Stop-Process -Id $($Ids -join ',') -Force -ErrorAction SilentlyContinue" -InProcess)
+}
+
+# Ends in the guest each process of the server that starts from now on, -After milliseconds old.
+function Start-ServerKiller {
+    param([string]$Filter, [string]$Like = "*", [Parameter(Mandatory)][int]$After)
+    $code = @'
+$old = @(__OLD__)
+$end = (Get-Date).AddSeconds(300)
+function Get-New { @(Get-CimInstance Win32_Process -Filter "__FILTER__" | Where-Object { "$($_.CommandLine)" -like '__LIKE__' -and $old -notcontains $_.ProcessId }) }
+Set-Content C:\vmtest\killer-ready.txt 'ready'
+while ((Get-Date) -lt $end -and -not (Test-Path C:\vmtest\killer-stop.txt)) {
+    if (Get-New) {
+        Start-Sleep -Milliseconds __AFTER__
+        foreach ($process in (Get-New)) {
+            Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+            Add-Content C:\vmtest\killed.txt "$($process.ProcessId) at $((Get-Date).ToString('HH:mm:ss.f'))"
+        }
+    }
+    Start-Sleep -Milliseconds 100
+}
+'@.Replace('__OLD__', ((Get-ServerIds $Filter $Like) -join ',')).Replace('__FILTER__', $Filter).Replace('__LIKE__', $Like).Replace('__AFTER__', "$After")
+    Set-GuestFile "C:\vmtest\killer.ps1" $code
+    [void](Invoke-GuestCode -Code "Remove-Item C:\vmtest\killed.txt, C:\vmtest\killer-ready.txt, C:\vmtest\killer-stop.txt -Force -ErrorAction SilentlyContinue; Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\vmtest\killer.ps1'" -InProcess)
+    [void](Wait-GuestFile "C:\vmtest\killer-ready.txt" 'ready' 30)
+}
+
+# What it has ended.
+function Stop-ServerKiller {
+    [void](Invoke-GuestCode -Code "Set-Content C:\vmtest\killer-stop.txt 'stop'" -InProcess)
+    "$(Get-GuestText 'C:\vmtest\killed.txt')".Trim() -replace '\s*\r?\n', '; '
+}
+
+# The server ends between two calls, and again before the new one has confirmed.
+function Test-ServerCrash {
+    param([int]$Agent, [string]$File, [string]$Name, [string]$Filter, [string]$Like = "*", [int]$After)
+    $note = { param($Which, $Answer) Add-CodeToolEvidence "$Name, $Which : $($Answer.Status) after $($Answer.Seconds) s; checked_by: $($Answer.CheckedBy); note: $($Answer.Note) $(if (-not $Answer.Status) { $Answer.Text })" }
+    $open = Get-Problems -Agent $Agent -File $File -Wait 900
+    & $note "before" $open
+    $old = @(Get-ServerIds $Filter $Like)
+    Stop-ServerProcesses $old
+    $second = Get-Problems -Agent $Agent -File $File -Wait 900 -Attempts 1
+    & $note "after it was ended" $second
+    $new = @(Get-ServerIds $Filter $Like)
+    Start-ServerKiller -Filter $Filter -Like $Like -After $After
+    Stop-ServerProcesses $new
+    $third = Get-Problems -Agent $Agent -File $File -Wait 600 -Attempts 1
+    $killed = Stop-ServerKiller
+    & $note "ended again before it confirmed (killed: $killed)" $third
+    $fourth = Get-Problems -Agent $Agent -File $File -Wait 60 -Attempts 1
+    & $note "the call after that" $fourth
+    $left = @(Get-ServerIds $Filter $Like)
+    Add-CodeToolEvidence "$Name processes: $($old -join ',') then $($new -join ',') then $($left -join ',')"
+    @(
+        (New-ProblemCheck "$Name ended between two calls: the next is checked again" ($open.Status -eq "checked" -and $second.Status -eq "checked") $second),
+        (New-Check "by a new process" ($new.Count -and -not @($new | Where-Object { $old -contains $_ }).Count) "$($old -join ',') then $($new -join ',')"),
+        (New-ProblemCheck "ended before it confirmed: the note says so and what to do" ($killed -and $third.Status -ne "checked" -and $third.Note -match 'has ended again' -and $third.Note -match 'Restart All Servers') $third),
+        (New-ProblemCheck "the call after that says the same, and starts none" ($fourth.Note -match 'has ended again' -and -not $left.Count) $fourth))
+}
+
+function Invoke-ServerToolsGroup {
+    $rust = "$guestHome\Documents\Feather t57 rs"
+    $typeScript = "$guestHome\Documents\Feather t57 ts"
+    $python = "$guestHome\Documents\Feather t57 py"
+    $report = "$rust\a\src\report.rs"
+    $library = "$rust\b\src\lib.rs"
+    $worktree = "$rust\.claude\worktrees\other"
+    $pythonHome = "$guestHome\AppData\Local\Programs\Python\Python314"
+    $cargo = "$guestHome\.cargo\bin"
+    $keymap = "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
+    $lockFile = "& '$cargo\cargo.exe' generate-lockfile --offline -q; if (`$LASTEXITCODE) { throw 'cargo made no lock file' }"
+    $clean = "pub fn describe(values: &[u32]) -> String {`n    format!(`"total {}`", b::sum_all(values))`n}`n"
+    $script:t57 = $null
+    $script:toolEvidence = [System.Collections.Generic.List[string]]::new()
+    $script:toolCalls = "t57-calls.log"
+    $expected = $app.ExpectedErrors
+    # A server that is not there yet is logged as an error before it is downloaded, and the editor
+    # logs a worktree that appears inside a project before its scan has listed it. The guest lacks the
+    # Visual C++ Redistributable, without which the server of npm versions does not start.
+    $app.ExpectedErrors += 'missing executable in directory', 'no cached binary', 'working directory `\.claude\\worktrees\\other` not indexed', 'package\.json shows no versions'
+    Start-PackageGroup -Minutes 100
+
+    Invoke-Step -Id "T57.0" -Title "rustup with rust-analyzer and rustfmt, the made-up claude and the tray" -Expect "the components are installed" -LimitSec 900 -Setup {
+        $script:toolEvidence.Clear()
+        Install-GuestRust
+        $code = @'
+& "$env:USERPROFILE\.cargo\bin\rustup.exe" component add rust-analyzer rustfmt rust-src
+if ($LASTEXITCODE) { throw 'rustup did not add the components' }
+"version=$(& "$env:USERPROFILE\.cargo\bin\rust-analyzer.exe" --version)"
+$global:LASTEXITCODE = 0
+'@
+        $said = Invoke-GuestCode -Code $code -TimeoutSec 500
+        Install-MadeUpClaude
+        $script:guestExtraPath = "$($script:claudeFolder);$cargo"
+        Set-GuestFile $keymap '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus"}}]'
+        Set-GuestSettings @{ enable_language_server = $true }
+        Restart-GuestTray
+        Set-Check ($said -match 'version=rust-analyzer') $said.Trim()
+    }
+
+    Invoke-Step -Id "T57.1" -Title "Rust: a file with a type error, never opened in the editor" -Expect "checked, with the error" -LimitSec 2400 {
+        $script:toolEvidence.Clear()
+        New-ServerProject $rust (Get-WorkspaceFiles) $lockFile
+        $script:t57 = Start-ToolSession $rust "s57 rust"
+        $first = Get-Problems -Agent $script:t57.Agent -File $report -Wait 900
+        Add-Picture "rust-first-check"
+        Set-Checks @(New-ProblemCheck "checked with 'mismatched types'" ($first.Status -eq "checked" -and $first.Errors -match 'mismatched types') $first) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.2" -Title "Rust: edits from outside, clean and with a new error" -Expect "each call is about the text that is on the disk now" -LimitSec 900 {
+        $script:toolEvidence.Clear()
+        $agent = $script:t57.Agent
+        Set-OutsideFile $report $clean
+        $fixed = Get-Problems -Agent $agent -File $report
+        Set-OutsideFile $report "pub fn describe(values: &[u32]) -> String {`n    format!(`"total {} {}`", b::sum_all(values), nonsense)`n}`n"
+        $broken = Get-Problems -Agent $agent -File $report
+        Set-Checks @(
+            (New-ProblemCheck "clean: checked with an empty list" ($fixed.Status -eq "checked" -and $fixed.HasList -and -not $fixed.Problems.Count) $fixed),
+            (New-ProblemCheck "the new error at once" ($broken.Status -eq "checked" -and $broken.Errors -match 'nonsense') $broken)) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.3" -Title "Rust: a borrow error, which only cargo finds" -Expect "checked, with the error of rustc" -LimitSec 600 {
+        $script:toolEvidence.Clear()
+        Set-OutsideFile $report "pub fn describe(values: &[u32]) -> String {`n    let mut all = values.to_vec();`n    let first = &all[0];`n    all.push(1);`n    format!(`"total {} {}`", b::sum_all(&all), first)`n}`n"
+        $borrow = Get-Problems -Agent $script:t57.Agent -File $report
+        Set-Checks @(New-ProblemCheck "checked with E0502" ($borrow.Status -eq "checked" -and ($borrow.Errors -match 'E0502|cannot borrow')) $borrow) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.4" -Title "Rust: a broken dependency, and a file that no mod line names" -Expect "incomplete, with the reason" -LimitSec 900 {
+        $script:toolEvidence.Clear()
+        $agent = $script:t57.Agent
+        Set-OutsideFile $report $clean
+        Set-OutsideFile $library "/// Adds up all values.`npub fn sum_all(values: &[u32]) -> u32 {`n    values.len()`n}`n"
+        $blocked = Get-Problems -Agent $agent -File $report
+        Set-OutsideFile $library (Get-WorkspaceFiles)["b/src/lib.rs"]
+        Set-OutsideFile "$rust\a\src\stray.rs" "pub fn stray() {}`n"
+        $stray = Get-Problems -Agent $agent -File "$rust\a\src\stray.rs"
+        Remove-GuestFile "$rust\a\src\stray.rs"
+        Set-Checks @(
+            (New-ProblemCheck "incomplete, and the note names the file of b" ($blocked.Status -eq "incomplete" -and $blocked.Note -match 'b[\\/]src[\\/]lib\.rs') $blocked),
+            (New-ProblemCheck "incomplete for a file without a mod line" ($stray.Status -eq "incomplete" -and $stray.Note -match 'no module or crate') $stray)) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.5" -Title "Rust: reformat_file and rename_refactoring over both crates" -Expect "formatted as rustfmt does; renamed in a and b, and cargo check passes" -LimitSec 900 {
+        $script:toolEvidence.Clear()
+        $agent = $script:t57.Agent
+        Set-OutsideFile $report "pub fn   describe( values:&[u32] )->String{format!(`"total {}`",b::sum_all( values ))}`n"
+        $formatted = Invoke-CodeTool -Agent $agent -Tool "reformat_file" -Arguments @{ files = @($report) } -Within 300
+        $said = Invoke-GuestCode -Code "& '$cargo\rustfmt.exe' --check --edition 2024 '$report' | Out-Null; `"rustfmt=`$LASTEXITCODE`"; `$global:LASTEXITCODE = 0"
+        $renamed = Invoke-CodeTool -Agent $agent -Tool "rename_refactoring" -Arguments @{ file = $library; line = 2; symbol = "sum_all"; new_name = "sum_values" } -Within 300
+        $changed = @((Get-ToolJson $renamed).changed_files | ForEach-Object { $_.file })
+        $text = (Get-GuestText $library) + (Get-GuestText "$rust\a\src\lib.rs") + (Get-GuestText $report)
+        $check = Invoke-GuestCode -Code "Set-Location -LiteralPath '$rust'`n& '$cargo\cargo.exe' check -q 2>&1`n`"cargo=`$LASTEXITCODE`"`n`$global:LASTEXITCODE = 0" -TimeoutSec 400
+        Add-CodeToolEvidence "rustfmt --check: $($said.Trim())`ncargo check: $check"
+        Set-Checks @(
+            (New-Check "formatted, and rustfmt agrees" ($formatted.Text -match '"formatted"' -and $said -match 'rustfmt=0') "$($formatted.Seconds) s: $($formatted.Text) $said"),
+            (New-Check "three files changed, in a and in b" ($changed.Count -eq 3 -and @($changed -match 'b[\\/]src').Count -eq 1) "$($renamed.Seconds) s: $($renamed.Text)"),
+            (New-Check "no old name left" ($text -notmatch '\bsum_all\b' -and [regex]::Matches($text, '\bsum_values\b').Count -ge 3) $text),
+            (New-Check "cargo check passes" ($check -match 'cargo=0') $check)) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.6" -Title "Rust: search_symbol and get_symbol_info" -Expect "the function in b, with its documentation" -LimitSec 600 {
+        $script:toolEvidence.Clear()
+        $agent = $script:t57.Agent
+        $file = "$rust\a\src\lib.rs"
+        $found = Invoke-CodeTool -Agent $agent -Tool "search_symbol" -Arguments @{ query = "sum_values#"; file = $file } -Within 300
+        $symbol = @((Get-ToolJson $found).symbols | Where-Object { $_.name -eq "sum_values" })[0]
+        $info = Invoke-CodeTool -Agent $agent -Tool "get_symbol_info" -Arguments @{ file = $file; line = 6; symbol = "sum_values" } -Within 300
+        $answer = Get-ToolJson $info
+        Set-Checks @(
+            (New-Check "search_symbol finds it in b" ($symbol.path -match 'b[\\/]src[\\/]lib\.rs') "$($found.Seconds) s: $($found.Text)"),
+            (New-Check "its definition in b and its documentation" (@($answer.definitions)[0].path -match 'b[\\/]src[\\/]lib\.rs' -and $answer.documentation -match 'Adds up all values') "$($info.Seconds) s: $($info.Text)")) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.7" -Title "Rust: a worktree that Feather has not opened, and its removal" -Expect "it answers from its own files; git worktree remove does what the guide says" -LimitSec 2400 {
+        $script:toolEvidence.Clear()
+        $agent = $script:t57.Agent
+        [void](Get-GuestGit $rust "worktree add -q -b vm/other .claude/worktrees/other")
+        Set-OutsideFile "$worktree\a\src\report.rs" "pub fn describe(values: &[u32]) -> String {`n    format!(`"total {}`", b::sum_all(values) + only_in_the_worktree)`n}`n"
+        $own = Get-Problems -Agent $agent -File "$worktree\a\src\report.rs" -Wait 900
+        $main = Get-Problems -Agent $agent -File $report
+        $before = Get-ServerCount
+        Show-SessionList
+        Add-Picture "worktree-not-listed"
+        $code = @'
+$env:Path = '__GIT__;' + $env:Path
+Set-Location -LiteralPath '__PROJECT__'
+# Clean, so that Git removes it without force.
+git -C '.claude/worktrees/other' checkout -q -- .
+$said = git worktree remove '.claude/worktrees/other' 2>&1 | Out-String
+"remove=$LASTEXITCODE"
+"said=$($said -replace '\s+', ' ')"
+Start-Sleep -Seconds 10
+$folder = '__WORKTREE__'
+"there=$(Test-Path -LiteralPath $folder)"
+"files=$(@(Get-ChildItem -LiteralPath $folder -Recurse -Force -File -ErrorAction SilentlyContinue).Count)"
+if (Test-Path -LiteralPath $folder) { try { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Stop; 'deleted=True' } catch { "deleted=False $($_.Exception.Message)" } }
+"listed=$([bool]((git worktree list) -match 'worktrees/other'))"
+$global:LASTEXITCODE = 0
+'@.Replace('__GIT__', $script:guestGit).Replace('__PROJECT__', $rust).Replace('__WORKTREE__', $worktree)
+        $removed = Invoke-GuestCode -Code $code -TimeoutSec 120
+        $after = Get-ServerCount
+        Add-CodeToolEvidence "git worktree remove: $removed`nrust-analyzer processes: $before before, $after after"
+        Set-Checks @(
+            (New-ProblemCheck "the worktree answers from its own file" ($own.Status -eq "checked" -and $own.Errors -match 'only_in_the_worktree') $own),
+            (New-ProblemCheck "the checkout does not have that error" ($main.Status -eq "checked" -and $main.Errors -notmatch 'only_in_the_worktree') $main),
+            (New-Check "removed, or an empty folder that can be deleted then" ($removed -match 'remove=0' -or ($removed -match 'files=0' -and $removed -match 'deleted=True')) $removed),
+            (New-Check "Git no longer lists it" ($removed -match 'listed=False') $removed),
+            (New-Check "its language server is gone" ($after -lt $before) "$before before, $after after")) `
+            -Look "no project for the worktree in 'worktree-not-listed'" -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.12" -Title "Rust: the language server ends between two calls, then before it has confirmed" -Expect "started again by itself; then the note says that it ended and what to do" -LimitSec 2400 {
+        $script:toolEvidence.Clear()
+        $checks = Test-ServerCrash -Agent $script:t57.Agent -File $report -Name "rust-analyzer" -Filter "Name like 'rust-analyzer%'" -After 3000
+        Set-Checks $checks -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.8" -Title "TypeScript (vtsls): the servers stay over files of other languages; edits from outside, two files, rename" -Expect "each checked without the whole wait, by the same vtsls; no server stopped; renamed in both" -LimitSec 2400 {
+        $script:toolEvidence.Clear()
+        $main = "$typeScript\src\main.ts"
+        $shapes = "$typeScript\src\shapes.ts"
+        $wrongFile = "$typeScript\src\wrong.ts"
+        $good = "import { totalArea } from `"./shapes`";`n`nconsole.log(totalArea([1, 2]));`n"
+        New-ServerProject $typeScript ([ordered]@{
+                "package.json"  = "{`n  `"name`": `"shapes`",`n  `"version`": `"1.0.0`",`n  `"private`": true`n}`n"
+                "tsconfig.json" = "{`n  `"compilerOptions`": { `"strict`": true, `"target`": `"es2022`", `"module`": `"es2022`", `"moduleResolution`": `"bundler`" },`n  `"include`": [`"src`"]`n}`n"
+                "src/shapes.ts" = "export function totalArea(sides: number[]): number {`n  return sides.reduce((sum, side) => sum + side * side, 0);`n}`n"
+                "src/main.ts"   = $good
+                "src/wrong.ts"  = "export const label: string = 3;`n"
+                "src/style.css" = "body {`n  margin: 0;`n}`n"
+            })
+        $agent = (Start-ToolSession $typeScript "s57 ts").Agent
+        $script:t57TypeScript = $agent
+        $vtsls = @'
+"ids=$(@(Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object { $_.CommandLine -like '*language-server*bin*vtsls.js*' } | ForEach-Object { $_.ProcessId }) -join ',')"
+'@
+        $note = { param($Name, $Answer) Add-CodeToolEvidence "$Name : $($Answer.Status) after $($Answer.Seconds) s; checked_by: $($Answer.CheckedBy); errors: $($Answer.Errors); note: $($Answer.Note)" }
+        # The first call also downloads Node and the servers, which takes about a minute. A clean file
+        # that waits to the end of these limits is what the step looks for.
+        $first = Get-Problems -Agent $agent -File $main -Wait 240
+        & $note "main.ts, clean" $first
+        $serversBefore = (Invoke-GuestCode -Code $vtsls -InProcess).Trim()
+        $appLog = "$guestHome\AppData\Local\FeatherCode\logs\FeatherCode.log"
+        $stopsBefore = [regex]::Matches("$(Get-GuestText $appLog)", 'stopping language server [\w-]+').Count
+        $package = Get-Problems -Agent $agent -File "$typeScript\package.json" -Wait 120
+        & $note "package.json" $package
+        $style = Get-Problems -Agent $agent -File "$typeScript\src\style.css" -Wait 120
+        & $note "style.css" $style
+        $back = Get-Problems -Agent $agent -File $main -Wait 90
+        & $note "main.ts again" $back
+        $stopped = @([regex]::Matches("$(Get-GuestText $appLog)", 'stopping language server [\w-]+') | Select-Object -Skip $stopsBefore | ForEach-Object { $_.Value })
+        $serversBetween = (Invoke-GuestCode -Code $vtsls -InProcess).Trim()
+        Add-CodeToolEvidence "stopped between the two checks of main.ts: $($stopped.Count) $($stopped -join ', '); vtsls $serversBefore then $serversBetween"
+        $second = Get-Problems -Agent $agent -File $wrongFile -Wait 90
+        & $note "wrong.ts, with a type error" $second
+        Set-OutsideFile $main "$($good)const wrong: number = `"text`";`nconsole.log(wrong);`n"
+        $broken = Get-Problems -Agent $agent -File $main -Wait 90
+        & $note "main.ts, broken from outside" $broken
+        Set-OutsideFile $main $good
+        $again = Get-Problems -Agent $agent -File $main -Wait 90
+        & $note "main.ts, mended from outside" $again
+        $both = Invoke-CodeTool -Agent $agent -Tool "get_file_problems" -Arguments @{ files = @($main, $wrongFile); wait_seconds = 90 } -Within 270
+        Add-CodeToolEvidence "both in one call: $($both.Seconds) s: $($both.Text)"
+        $entries = @((Get-ToolJson $both).files)
+        $renamed = Invoke-CodeTool -Agent $agent -Tool "rename_refactoring" -Arguments @{ file = $shapes; line = 1; symbol = "totalArea"; new_name = "sumOfAreas" } -Within 300
+        $text = (Get-GuestText $shapes) + (Get-GuestText $main)
+        $last = Get-Problems -Agent $agent -File $main -Wait 90
+        & $note "main.ts after the rename" $last
+        $serversAfter = (Invoke-GuestCode -Code $vtsls -InProcess).Trim()
+        Add-CodeToolEvidence "vtsls processes: $serversBefore before, $serversAfter at the end; rename $($renamed.Seconds) s"
+        Set-Checks @(
+            (New-ProblemCheck "clean: checked with [] by vtsls and eslint, the note names Tailwind" ($first.Status -eq "checked" -and $first.HasList -and -not $first.Problems.Count -and $first.CheckedBy -match 'vtsls' -and $first.CheckedBy -match '(?i)eslint' -and $first.Note -match '(?i)tailwind' -and $first.Last -lt 230) $first),
+            (New-ProblemCheck "the type error of the second file, within 80 s" ($second.Status -eq "checked" -and $second.Errors -match 'not assignable' -and $second.Last -lt 80) $second),
+            (New-ProblemCheck "the type error of an edit from outside" ($broken.Status -eq "checked" -and $broken.Errors -match 'not assignable' -and $broken.Last -lt 80) $broken),
+            (New-ProblemCheck "clean again after the next edit" ($again.Status -eq "checked" -and -not $again.Problems.Count -and $again.Last -lt 80) $again),
+            (New-Check "both files in one call, each with its own answer" ($entries.Count -eq 2 -and @($entries | Where-Object { $_.status -eq "checked" }).Count -eq 2 -and -not @($entries[0].problems | Where-Object { $_ }).Count -and @($entries[1].problems | Where-Object { $_.message -match 'not assignable' }).Count) "$($both.Seconds) s: $($both.Text)"),
+            (New-ProblemCheck "package.json checked, and the note names package-version-server with its reason" ($package.Status -eq "checked" -and -not $package.Errors -and $package.Note -match 'package-version-server could not start' -and $package.Note -match 'Visual C\+\+') $package),
+            (New-ProblemCheck "style.css checked, the note names Tailwind" ($style.Status -eq "checked" -and -not $style.Errors -and $style.Note -match '(?i)tailwind') $style),
+            (New-ProblemCheck "main.ts again within seconds" ($back.Status -eq "checked" -and -not $back.Problems.Count -and $back.Last -lt 10) $back),
+            (New-Check "no server stopped in between, and the same vtsls" (-not $stopped.Count -and $serversBetween -eq $serversBefore) "$($stopped -join ', ') ; $serversBefore then $serversBetween"),
+            (New-Check "renamed in both files" ($text -notmatch 'totalArea' -and [regex]::Matches($text, 'sumOfAreas').Count -ge 3) "$($renamed.Seconds) s: $($renamed.Text) $text"),
+            (New-ProblemCheck "clean after the rename" ($last.Status -eq "checked" -and -not $last.Problems.Count) $last),
+            (New-Check "the same one vtsls at the end" ($serversBefore -match '^ids=\d+$' -and $serversBefore -eq $serversAfter) "$serversBefore, then $serversAfter")) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.13" -Title "TypeScript: vtsls ends between two calls, then before it has confirmed" -Expect "started again by itself; then the note says that it ended and what to do" -LimitSec 1500 {
+        $script:toolEvidence.Clear()
+        $checks = Test-ServerCrash -Agent $script:t57TypeScript -File "$typeScript\src\main.ts" -Name "vtsls" -Filter "Name = 'node.exe'" -Like '*language-server*bin*vtsls.js*' -After 1200
+        Set-Checks $checks -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.14" -Title "A project that uses Tailwind: two classes that contradict each other, clean files, a broken entry file" -Expect "checked with Tailwind in seconds; without it after about 10 s while the entry file has an error, and with it again" -LimitSec 1800 {
+        $script:toolEvidence.Clear()
+        # Node comes with the first server that needs it, and npm with Node.
+        New-ServerProject "$guestHome\Documents\Feather t57 node" ([ordered]@{ "main.ts" = "export const one = 1;`n" })
+        $warm = Get-Problems -Agent (Start-ToolSession "$guestHome\Documents\Feather t57 node" "s57 node").Agent -File "$guestHome\Documents\Feather t57 node\main.ts" -Wait 600
+        Add-CodeToolEvidence "warm-up: $($warm.Status) after $($warm.Seconds) s"
+        $tailwind = "$guestHome\Documents\Feather t57 tw"
+        $entry = "@import `"tailwindcss`";`n"
+        New-ServerProject $tailwind ([ordered]@{
+                "package.json"  = "{`n  `"name`": `"cards`",`n  `"version`": `"1.0.0`",`n  `"private`": true,`n  `"devDependencies`": { `"tailwindcss`": `"^4`" }`n}`n"
+                "tsconfig.json" = "{`n  `"compilerOptions`": { `"strict`": true, `"target`": `"es2022`", `"module`": `"es2022`", `"moduleResolution`": `"bundler`" },`n  `"include`": [`"src`"]`n}`n"
+                ".gitignore"    = "node_modules/`n"
+                "src/app.css"   = $entry
+                "src/card.css"  = ".card {`n  @apply flex block;`n}`n"
+                "src/box.css"   = ".box {`n  margin: 0;`n}`n"
+                "src/clean.ts"  = "export const answer: number = 42;`n"
+            })
+        $code = @'
+$node = (Get-ChildItem '__HOME__\AppData\Local\FeatherCode\node' -Directory -Filter 'node-v*' | Select-Object -First 1).FullName
+Set-Location -LiteralPath '__PROJECT__'
+$env:Path = "$node;" + $env:Path
+$ErrorActionPreference = 'Continue'
+$said = & "$node\node.exe" "$node\node_modules\npm\bin\npm-cli.js" install --no-audit --no-fund 2>&1 | Out-String
+"npm=$LASTEXITCODE"
+"installed=$((Get-Content -Raw 'node_modules\tailwindcss\package.json' -ErrorAction SilentlyContinue | ConvertFrom-Json).version)"
+$global:LASTEXITCODE = 0
+'@.Replace('__HOME__', $guestHome).Replace('__PROJECT__', $tailwind)
+        $installed = (Invoke-GuestCode -Code $code -TimeoutSec 400).Trim()
+        Add-CodeToolEvidence "npm install: $installed"
+        $agent = (Start-ToolSession $tailwind "s57 tw").Agent
+        $check = {
+            param([string]$Label, [string[]]$Names)
+            $files = @($Names | ForEach-Object { "$tailwind\src\$_" })
+            $call = Invoke-CodeTool -Agent $agent -Tool "get_file_problems" -Arguments @{ files = $files; wait_seconds = 120 } -Within 320
+            Add-CodeToolEvidence "$Label after $($call.Seconds) s: $($call.Text)"
+            [pscustomobject]@{ Seconds = $call.Seconds; Text = $call.Text; Files = @((Get-ToolJson $call).files) }
+        }
+        $isFull = { param($File) $File.status -eq "checked" -and @($File.checked_by) -contains "tailwindcss-language-server" }
+        $warnings = { param($File) @($File.problems | Where-Object { $_.severity -eq "warning" -and $_.source -match 'tailwind' }).Count }
+        $card = & $check "card.css" "card.css"
+        $typed = & $check "clean.ts" "clean.ts"
+        $box = & $check "box.css" "box.css"
+        $all = & $check "all three" "card.css", "clean.ts", "box.css"
+        Set-OutsideFile "$tailwind\src\app.css" "$entry`n.wrong {`n  @apply no-such-utility;`n}`n"
+        $without = & $check "clean.ts, the entry file has an error" "clean.ts"
+        Set-OutsideFile "$tailwind\src\app.css" $entry
+        $again = & $check "clean.ts, the entry file is mended" "clean.ts"
+        $cardAgain = & $check "card.css, the entry file is mended" "card.css"
+        Set-Checks @(
+            (New-Check "tailwindcss is installed by the guest's npm" ($installed -match 'installed=4') $installed),
+            (New-Check "card.css: checked with Tailwind, its two warnings, without the full wait" ((& $isFull $card.Files[0]) -and (& $warnings $card.Files[0]) -eq 2 -and $card.Seconds -lt 100) "$($card.Seconds) s: $($card.Text)"),
+            (New-Check "clean.ts: checked with Tailwind in a few seconds" ((& $isFull $typed.Files[0]) -and -not @($typed.Files[0].problems | Where-Object { $_ }).Count -and $typed.Seconds -lt 10) "$($typed.Seconds) s: $($typed.Text)"),
+            (New-Check "box.css: checked with Tailwind in a few seconds" ((& $isFull $box.Files[0]) -and -not @($box.Files[0].problems | Where-Object { $_ }).Count -and $box.Seconds -lt 10) "$($box.Seconds) s: $($box.Text)"),
+            (New-Check "all three in one call, each with its answer" ($all.Files.Count -eq 3 -and @($all.Files | Where-Object { & $isFull $_ }).Count -eq 3 -and (& $warnings $all.Files[0]) -eq 2) "$($all.Seconds) s: $($all.Text)"),
+            (New-Check "entry file with an error: clean.ts checked by the others after about 10 s, the note says what can be missing" ($without.Files[0].status -eq "checked" -and @($without.Files[0].checked_by) -notcontains "tailwindcss-language-server" -and $without.Files[0].note -match 'can be missing' -and $without.Seconds -lt 45) "$($without.Seconds) s: $($without.Text)"),
+            (New-Check "entry file mended: Tailwind confirms clean.ts again" (& $isFull $again.Files[0]) "$($again.Seconds) s: $($again.Text)"),
+            (New-Check "and card.css with its two warnings" ((& $isFull $cardAgain.Files[0]) -and (& $warnings $cardAgain.Files[0]) -eq 2) "$($cardAgain.Seconds) s: $($cardAgain.Text)")) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.9" -Title "Python in the guest" -Expect "python.org's installer runs without questions" -LimitSec 600 {
+        $said = Install-GuestPython
+        Set-Check ($said -match 'exit=0') $said.Trim()
+    }
+
+    Invoke-Step -Id "T57.10" -Title "Python (basedpyright and ruff): a clean file and one with errors" -Expect "both servers confirm; the errors of the second" -LimitSec 1800 {
+        $script:toolEvidence.Clear()
+        $script:guestExtraPath = "$($script:claudeFolder);$pythonHome;$pythonHome\Scripts"
+        New-ServerProject $python ([ordered]@{
+                "clean.py" = "`"`"`"Doubles a number.`"`"`"`n`n`ndef double(value: int) -> int:`n    `"`"`"Twice the value.`"`"`"`n    return value * 2`n`n`nprint(double(2))`n"
+                "wrong.py" = "import os`n`n`ndef double(value: int) -> int:`n    return value * 2`n`n`nprint(double(`"two`") + missing_name)`n"
+            })
+        $agent = (Start-ToolSession $python "s57 py").Agent
+        $good = Get-Problems -Agent $agent -File "$python\clean.py" -Wait 600
+        $bad = Get-Problems -Agent $agent -File "$python\wrong.py" -Wait 600
+        Set-Checks @(
+            (New-ProblemCheck "clean: checked by basedpyright and ruff, no error" ($good.Status -eq "checked" -and $good.CheckedBy -match 'basedpyright' -and $good.CheckedBy -match '(?i)ruff' -and -not $good.Errors) $good),
+            (New-ProblemCheck "the undefined name and both sources" ($bad.Status -eq "checked" -and $bad.Errors -match 'missing_name' -and $bad.Sources -match '(?i)pyright' -and $bad.Sources -match '(?i)ruff') $bad)) `
+            -Output ($script:toolEvidence -join "`n")
+    }
+
+    Invoke-Step -Id "T57.11" -Title "Rust after the window of a kept session is closed" -Expect "still checked; the language server ends about 10 minutes after the last call" -LimitSec 2700 {
+        $script:toolEvidence.Clear()
+        $script:guestExtraPath = "$($script:claudeFolder);$cargo"
+        $files = Get-WorkspaceFiles
+        $files["a/src/report.rs"] = $clean
+        New-ServerProject $rust $files $lockFile
+        $agent = (Start-ToolSession $rust "s57 closed").Agent
+        $open = Get-Problems -Agent $agent -File $report -Wait 900
+        $kept = Invoke-CodeTool -Agent $agent -Tool "keep_session_running" -Arguments @{ reason = "waits for the vm language server"; minutes = 45 }
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        $closed = Close-AgentWindow
+        Hold-For 90 -Reason "T57.11: past the quiet minute, with the window closed"
+        $asleep = Get-ServerCount
+        $after = Get-Problems -Agent $agent -File $report -Wait 900
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $awake = Get-ServerCount
+        # The ten minutes are Feather's own, whatever -Pace says.
+        do {
+            Start-Sleep -Seconds 20
+            $count = Get-ServerCount
+        } while ($count -and $clock.Elapsed.TotalSeconds -lt 900)
+        $seconds = [int]$clock.Elapsed.TotalSeconds
+        Add-CodeToolEvidence "rust-analyzer processes: $asleep with the window closed, $awake after the call, $count after $seconds s"
+        Set-Checks @(
+            (New-ProblemCheck "checked with the window open" ($open.Status -eq "checked") $open),
+            (New-Check "kept, and the window closed" ($kept.Answered -and -not $kept.Refused -and $closed) "$($kept.Text)"),
+            (New-Check "the language server ended with the window" ($asleep -eq 0) "$asleep processes"),
+            (New-ProblemCheck "still checked with the window closed" ($after.Status -eq "checked" -and $awake -gt 0) $after),
+            (New-Check "gone about 10 minutes after the last call (9 to 13)" ($count -eq 0 -and $seconds -ge 540 -and $seconds -le 780) "$count processes after $seconds s")) -Output ($script:toolEvidence -join "`n")
+    }
+
+    Stop-App
+    $script:openProject = ""
+    $script:stepProject = ""
+    $script:guestExtraPath = ""
+    $app.ExpectedErrors = $expected
+    $numbers = @(Get-ClaudeProcesses | ForEach-Object { $_.Id }) -join ","
+    if ($numbers) { [void](Invoke-GuestCode -Code "Stop-Process -Id $numbers -Force -ErrorAction SilentlyContinue" -InProcess) }
+    [void](Invoke-GuestCode -Code "Get-Process feathercode-tray -ErrorAction SilentlyContinue | Stop-Process -Force; Remove-Item '$keymap' -Force -ErrorAction SilentlyContinue" -InProcess)
+    Set-GuestSettings
+}
+
 $script:packageGroups = @(
     @{ Id = "T15"; Title = "Saving, stopping runs, status bar and tabs"; Body = { Invoke-QuickGroup } }
     @{ Id = "T16"; Title = "Commit window"; Body = { Invoke-CommitGroup } }
@@ -9090,4 +10439,6 @@ $script:packageGroups = @(
     @{ Id = "T53"; Title = "1.0.1, the tray, the way back, jobs and Tab"; Body = { Invoke-TrayReturnGroup } }
     @{ Id = "T54"; Title = "A script starts agent sessions"; Body = { Invoke-ScriptSessionGroup } }
     @{ Id = "T55"; Title = "The projects and the size of the toolbox, and the zoom keys"; Body = { Invoke-ToolboxGroup } }
+    @{ Id = "T56"; Title = "The code tools of agents and kept sessions"; Body = { Invoke-AgentToolsGroup } }
+    @{ Id = "T57"; Title = "The code tools with real language servers"; Body = { Invoke-ServerToolsGroup } }
 )

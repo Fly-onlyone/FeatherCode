@@ -61,7 +61,12 @@ pub fn register_notifications(lsp_store: WeakEntity<LspStore>, language_server: 
                 };
 
                 lsp_store
-                    .update(cx, |_, cx| {
+                    .update(cx, |lsp_store, cx| {
+                        lsp_store.feather_reports.remember_health(
+                            server_id,
+                            params.health,
+                            message.as_deref(),
+                        );
                         cx.emit(LspStoreEvent::LanguageServerUpdate {
                             language_server_id: server_id,
                             name: Some(name.clone()),

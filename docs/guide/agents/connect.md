@@ -63,6 +63,8 @@ A session in a terminal has the name of its agent. It takes the title that the a
 
 An agent that shows its state is marked in the [list of sessions](sessions.md#the-list) while it works, needs your input or is done, and you get the same notifications as for a chat session. To know the state, Feather adds hooks to the agent for that one start. Your own settings and hooks of the agent stay in force and are not changed.
 
+Claude Code also gets the [code tools](code-tools.md) of Feather.
+
 {% hint style="info" %}
 Codex asks you to review the hooks the first time. Until you allow them, Feather does not know what Codex does.
 {% endhint %}
@@ -81,12 +83,12 @@ By default, the Feather Agent changes files **inside your project without asking
 
 **External agents** decide themselves when to ask. Feather shows their questions. `agent.tool_permissions` is not their setting. Look at the modes and settings of the agent.
 
-**Agents in a terminal** ask in the terminal, by their own rules.
+**Agents in a terminal** ask in the terminal, by their own rules. Some [code tools](code-tools.md#what-asks-you-first) of Feather run without a question.
 
 ## Projects that are not trusted
 
-In a project that you have not trusted, the Feather Agent cannot use tools that are not allowed there. Do not expect the same limit for external agents or agents in a terminal.
+In a project that you have not trusted, the Feather Agent cannot use tools that are not allowed there. Do not expect the same limit for external agents or agents in a terminal. The [code tools](code-tools.md) of Feather refuse to work there.
 
 ## Memory
 
-An external agent in the chat view that has had no work for 10 minutes is ended to free memory. Your next message starts it again with the same conversation. It stays while a command that it started still runs, while a [scheduled job](closing.md#scheduled-jobs) waits, or when it cannot resume a conversation. To change the time, set `agent.idle_process_minutes`. `0` keeps the process.
+An external agent in the chat view that has had no work for 10 minutes is ended to free memory. Your next message starts it again with the same conversation. It stays while a command that it started still runs, while a [scheduled job](closing.md#scheduled-jobs) waits, when the session is [kept](closing.md#keep-an-idle-session), or when it cannot resume a conversation. To change the time, set `agent.idle_process_minutes`. `0` keeps the process.

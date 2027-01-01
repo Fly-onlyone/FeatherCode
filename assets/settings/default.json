@@ -1429,6 +1429,12 @@
     // - "end": the session ends with the window
     // - "ask": Feather asks each time
     "unknown_jobs_on_close": "keep_running",
+    // Feather: whether Claude Code in a terminal gets the code tools of Feather: the problems of a
+    // file, formatting, renaming, symbols, run configurations, and keeping its session when the
+    // window closes. Agents that start after a change get it. Off also ends the tools of those that
+    // run. Turn it off if Claude Code refuses to start with `--mcp-config`, as the settings of a
+    // company can make it do.
+    "terminal_code_tools": true,
     // Feather: ignored files that a new agent session gets a copy of in its worktree.
     // A pattern without a slash is compared with the name of a file in any folder, a pattern
     // with a slash with its path. Folders are not copied, and links are not followed.

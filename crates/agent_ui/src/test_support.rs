@@ -18,6 +18,8 @@ use workspace::{MultiWorkspace, Sidebar as WorkspaceSidebar, SidebarEvent, Sideb
 use crate::AgentPanel;
 use crate::agent_panel;
 
+pub use agent_servers::FakeIdleAgent;
+
 thread_local! {
     static STUB_AGENT_CONNECTION: RefCell<Option<StubAgentConnection>> = const { RefCell::new(None) };
 }
@@ -227,6 +229,18 @@ pub fn open_thread_with_connection(
             window,
             cx,
         );
+    });
+    cx.run_until_parked();
+}
+
+/// Feather: opens a thread of an agent whose process can end and start again.
+pub fn open_thread_with_server(
+    panel: &Entity<AgentPanel>,
+    server: Rc<dyn AgentServer>,
+    cx: &mut VisualTestContext,
+) {
+    panel.update_in(cx, |panel, window, cx| {
+        panel.open_external_thread_with_server(server, window, cx);
     });
     cx.run_until_parked();
 }

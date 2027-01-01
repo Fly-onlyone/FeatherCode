@@ -901,6 +901,52 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn an_ended_agent_starts_again_without_a_message(cx: &mut TestAppContext) {
+        for (resumes, opening) in [(true, "session/resume"), (false, "session/load")] {
+            let agent = FakeIdleAgent::new(resumes, true);
+            let conversation = Conversation::open(&agent, cx).await;
+            let runs = |cx: &TestAppContext| {
+                conversation
+                    .thread
+                    .read_with(cx, |thread, _| thread.runs_agent_process())
+            };
+            let wake = |cx: &mut TestAppContext| {
+                conversation
+                    .thread
+                    .update(cx, |thread, cx| thread.wake_agent_process(cx))
+            };
+            conversation.send("first", cx).await.expect("an answer");
+            let text = conversation.text(cx);
+            assert!(runs(cx));
+            // An agent that runs is left alone.
+            agent.take_received();
+            wake(cx).await.expect("it runs");
+            assert!(agent.take_received().is_empty());
+
+            wait(MINUTE * 11, cx);
+            assert_eq!(agent.ended(), 1);
+            assert!(!runs(cx));
+            agent.fail_starts(Some("the program is missing"));
+            let error = wake(cx).await.expect_err("the agent does not start");
+            assert!(format!("{error:#}").contains("the program is missing"));
+            assert!(!runs(cx));
+
+            agent.fail_starts(None);
+            // The message comes while the agent starts, and does not start it a second time.
+            let waking = wake(cx);
+            conversation.send("second", cx).await.expect("an answer");
+            waking.await.expect("the agent starts");
+            assert!(runs(cx));
+            assert_eq!(agent.started(), 2);
+            assert_eq!(
+                methods(&agent.take_received()),
+                ["initialize", opening, "session/prompt"]
+            );
+            assert!(conversation.text(cx).starts_with(&text));
+        }
+    }
+
+    #[gpui::test]
     async fn closing_a_thread_does_not_start_the_agent(cx: &mut TestAppContext) {
         let agent = FakeIdleAgent::new(true, true);
         let conversation = Conversation::open(&agent, cx).await;

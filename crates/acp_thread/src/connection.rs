@@ -144,6 +144,17 @@ pub trait AgentConnection {
         Task::ready(Vec::new())
     }
 
+    /// Feather: whether a process runs that knows the session. That of an idle agent can end while
+    /// the conversation stays open.
+    fn runs_session(&self, _session_id: &acp_v2::SessionId) -> bool {
+        true
+    }
+
+    /// Feather: starts the process of an idle agent again and opens the session there.
+    fn wake_session(&self, _session_id: &acp_v2::SessionId, _cx: &App) -> Task<Result<()>> {
+        Task::ready(Ok(()))
+    }
+
     fn new_session(
         self: Rc<Self>,
         project: Entity<Project>,

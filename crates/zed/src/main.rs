@@ -224,6 +224,11 @@ fn main() {
     if feather_terminal_agents::run_if_invoked() {
         return;
     }
+    // Feather: an agent in a terminal reaches the code tools of the running Feather through this
+    // program.
+    if feather_agent_tools::run_if_invoked() {
+        return;
+    }
 
     // If this process was re-executed as a Linux sandbox helper, run that mode
     // without returning. Must run before argument parsing: the wrapped command's
@@ -780,6 +785,7 @@ fn main() {
         feather_search::init(cx);
         feather_sessions::init(cx);
         feather_agent_sessions::init(cx);
+        feather_agent_tools::init(cx);
         feather_editor::init(cx);
         feather_run::init(cx);
         feather_run_window::init(cx);

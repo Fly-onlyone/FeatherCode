@@ -736,6 +736,11 @@ impl LanguageServer {
         }
     }
 
+    /// Feather: `false` once the server has closed its output, as when its process ended by itself.
+    pub fn is_connected(&self) -> bool {
+        self.response_handlers.lock().is_some()
+    }
+
     /// List of code action kinds this language server reports being able to emit.
     pub fn code_action_kinds(&self) -> Option<&[CodeActionKind]> {
         self.code_action_kinds.as_deref()
@@ -2044,6 +2049,11 @@ impl LanguageServer {
 
 #[cfg(any(test, feature = "test-support"))]
 impl FakeLanguageServer {
+    /// Feather: ends the server without a word, as a crash does.
+    pub fn crash(&self) {
+        self.server.outbound_tx.close();
+    }
+
     /// See [`LanguageServer::notify`].
     pub fn notify<T: notification::Notification>(&self, params: T::Params) {
         self.server.notify::<T>(params).ok();

@@ -1,6 +1,9 @@
 //! Feather: the sessions of a window that closes, or that was closed while they work.
 
-use super::*;
+use super::{
+    feather_keep::{KeptRunning, is_kept_by_user},
+    *,
+};
 use crate::{ScheduledJob, ThreadWork};
 use acp_thread::RunningCommand;
 use agent_servers::TerminalCommands;
@@ -16,6 +19,7 @@ pub struct PanelSession {
     pub jobs: Vec<ScheduledJob>,
     /// The agent has not said yet whether it has jobs.
     pub may_have_jobs: bool,
+    pub kept: KeptRunning,
     pub(super) source: PanelSessionSource,
 }
 
@@ -45,6 +49,13 @@ impl PanelSession {
             PanelSessionSource::Thread { thread, .. } => thread.as_ref(),
             PanelSessionSource::Terminal { .. } => None,
         }
+    }
+
+    /// Starts the process of a chat that the user keeps again when it has ended for being idle:
+    /// without it, nothing can reach the agent. `None` for every other session.
+    pub fn wake_when_kept(&self, cx: &App) -> Option<Task<Result<()>>> {
+        let thread = self.thread()?;
+        is_kept_by_user(self.conversation, cx).then(|| thread.read(cx).wake_agent_process(cx))
     }
 
     /// The commands that the agent started and that still run.
@@ -110,8 +121,14 @@ impl AgentPanel {
                 continue;
             }
             let conversation = view.read(cx);
+            let session = SessionConversation::Thread(conversation.thread_id);
+            // Nothing goes on when the agent did not start, or has ended for being idle.
+            let has_agent = match conversation.root_thread(cx) {
+                Some(thread) => thread.read(cx).runs_agent_process(),
+                None => conversation.is_loading(),
+            };
             sessions.push(PanelSession {
-                conversation: SessionConversation::Thread(conversation.thread_id),
+                conversation: session,
                 agent: conversation.agent_name(cx),
                 title: conversation.session_title(cx),
                 work: conversation.work(cx),
@@ -119,6 +136,10 @@ impl AgentPanel {
                     .root_thread(cx)
                     .map_or_else(Vec::new, |thread| thread.read(cx).scheduled_jobs()),
                 may_have_jobs: false,
+                kept: KeptRunning {
+                    by_user: has_agent && is_kept_by_user(session, cx),
+                    by_agent: None,
+                },
                 source: PanelSessionSource::Thread {
                     thread: conversation.root_thread(cx),
                     view: view.clone(),
@@ -202,12 +223,12 @@ impl AgentPanel {
         }
     }
 
-    /// The terminals that end with their window: all but those whose agent says what it does. Such
-    /// an agent goes on without the window, or is done.
-    pub fn terminals_without_reports(&self) -> Vec<Entity<TerminalView>> {
+    /// The terminals that end with their window: all but those whose agent says what it does, and
+    /// those that the user keeps running. Such an agent goes on without the window, or is done.
+    pub fn terminals_without_reports(&self, cx: &App) -> Vec<Entity<TerminalView>> {
         self.terminals
             .iter()
-            .filter(|(terminal_id, _)| self.agent_state(**terminal_id).is_none())
+            .filter(|(terminal_id, _)| !self.is_agent_session(**terminal_id, cx))
             .map(|(_, terminal)| terminal.view.clone())
             .collect()
     }

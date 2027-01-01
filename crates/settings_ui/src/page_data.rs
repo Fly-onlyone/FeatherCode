@@ -10773,6 +10773,29 @@ fn ai_page(cx: &App) -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Code Tools for Claude Code in a Terminal",
+                description: "Let Claude Code check, format and rename code through Feather, and keep its session.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("agent.terminal_code_tools"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent
+                            .as_ref()?
+                            .terminal_code_tools
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .agent
+                            .get_or_insert_default()
+                            .terminal_code_tools = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
             // Feather: sessions with a worktree of their own.
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Files Copied Into Sessions",

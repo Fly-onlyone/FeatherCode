@@ -100,6 +100,17 @@ pub struct ContextMenuEntry {
     show_end_slot_on_hover: bool,
 }
 
+/// Feather: what shows that an entry is on. An icon stands for the check mark only where both would
+/// have the same place.
+fn toggle_mark(
+    icon: Option<IconName>,
+    icon_position: IconPosition,
+    toggle_position: IconPosition,
+) -> IconName {
+    icon.filter(|_| icon_position == toggle_position)
+        .unwrap_or(IconName::Check)
+}
+
 impl ContextMenuEntry {
     pub fn new(label: impl Into<SharedString>) -> Self {
         ContextMenuEntry {
@@ -2258,13 +2269,16 @@ impl ContextMenu {
                     })
                     .when_some(check_slot, |list_item, slot| list_item.start_slot(slot))
                     .when_some(*toggle, |list_item, (position, toggled)| {
+                        // Feather: an icon with a place of its own does not stand for the mark.
+                        let mark = toggle_mark(*icon, *icon_position, position);
+                        let mark_color = if icon.is_some_and(|icon| icon != mark) && !*disabled {
+                            Color::Accent
+                        } else {
+                            icon_color
+                        };
                         let contents = div()
                             .flex_none()
-                            .child(
-                                Icon::new(icon.unwrap_or(IconName::Check))
-                                    .color(icon_color)
-                                    .size(*icon_size),
-                            )
+                            .child(Icon::new(mark).color(mark_color).size(*icon_size))
                             .when(!toggled, |contents| contents.invisible());
 
                         match position {
@@ -4030,6 +4044,17 @@ mod tests {
             0,
             "Confirming without a selection should not trigger any entry"
         );
+    }
+
+    #[test]
+    fn an_icon_with_a_place_of_its_own_is_not_the_check_mark() {
+        let (start, end) = (IconPosition::Start, IconPosition::End);
+        assert_eq!(toggle_mark(None, start, start), IconName::Check);
+        assert_eq!(toggle_mark(None, start, end), IconName::Check);
+        let icon = Some(IconName::Coffee);
+        assert_eq!(toggle_mark(icon, start, start), IconName::Coffee);
+        assert_eq!(toggle_mark(icon, end, start), IconName::Check);
+        assert_eq!(toggle_mark(icon, start, end), IconName::Check);
     }
 
     #[gpui::test]

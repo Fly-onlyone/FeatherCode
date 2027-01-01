@@ -1790,7 +1790,7 @@ while ($queue.Count) {
     $number = [int]$process.ProcessId
     if ($seen.ContainsKey($number)) { continue }
     $seen[$number] = $true
-    $main = $process.ExecutablePath -eq '__TARGET__\feathercode.exe' -and "$($process.CommandLine)" -notmatch '--crash-handler'
+    $main = $process.ExecutablePath -eq '__TARGET__\feathercode.exe' -and "$($process.CommandLine)" -notmatch '--crash-handler|--agent-tools'
     $line = "$($process.CommandLine)" -replace '\s+', ' '
     'process={0}|{1}|{2}|{3}|{4}' -f $number, $process.CreationDate.ToFileTimeUtc(), $main, $process.Name, $line.Substring(0, [Math]::Min(300, $line.Length))
     $all | Where-Object { $_.ParentProcessId -eq $number -and $_.Name -ne 'feathercode-tray.exe' -and $_.CreationDate -ge $process.CreationDate } | ForEach-Object { $queue.Enqueue($_) }

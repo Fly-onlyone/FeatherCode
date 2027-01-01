@@ -17,6 +17,7 @@ Press **New Session** in the main toolbar to start one. The **Agent Sessions** t
 * [Connect an agent](connect.md)
 * [Agent sessions](sessions.md): the list, the tabs, worktrees, review and cost.
 * [Closing the window while agents work](closing.md)
+* [Code tools for Claude Code](code-tools.md): problems of a file, formatting and renaming for Claude Code in a terminal.
 
 ![The Agent Sessions window with a session that works, one that waits and one that is done](../.gitbook/assets/agent-sessions.png)
 

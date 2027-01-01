@@ -1,7 +1,7 @@
 //! Feather: decides what happens to a window that was closed while its agents worked. It knows no
 //! window and no process, only what the sessions of the window do at each check.
 
-use agent_ui::ThreadWork;
+use agent_ui::{KeptRunning, ThreadWork};
 use collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -12,6 +12,8 @@ pub const IDLE_TIME: Duration = Duration::from_secs(60);
 const COMMANDS_SETTLE_TIME: Duration = Duration::from_secs(30);
 /// An agent plans its jobs one after the other.
 const JOBS_SETTLE_TIME: Duration = Duration::from_secs(10);
+/// What an agent waits for can come at once.
+const KEEP_SETTLE_TIME: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionReport {
@@ -21,6 +23,25 @@ pub struct SessionReport {
     pub commands: Vec<String>,
     /// The jobs that an idle agent waits for. They run only while its process runs.
     pub jobs: Vec<WaitingJob>,
+    /// Who wants the session to go on while its agent is idle, whatever it does now.
+    pub kept: KeptRunning,
+    /// Whether no other session can share the process of its agent, as in a terminal.
+    pub has_own_process: bool,
+}
+
+impl SessionReport {
+    fn is_done(&self) -> bool {
+        self.work == ThreadWork::Idle
+            && self.commands.is_empty()
+            && self.jobs.is_empty()
+            && !self.kept.is_kept()
+    }
+
+    /// What the agent of an idle session waits for by its own words.
+    fn reason_of_agent(&self) -> Option<&str> {
+        let keep = self.kept.by_agent.as_ref()?;
+        (self.work == ThreadWork::Idle).then_some(keep.reason.as_str())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +62,10 @@ pub enum Step {
     ShowCommands(Vec<String>),
     /// Name the jobs that an agent waits for.
     ShowJobs(Vec<String>),
+    /// Say that the agents of these sessions keep them.
+    ShowKept(Vec<u64>),
+    /// This session is done, and the window goes on for others.
+    End(u64),
     /// Everything is done: remove the window.
     Close,
 }
@@ -49,11 +74,16 @@ pub enum Step {
 #[derive(Debug, Default)]
 pub struct WindowWatch {
     idle_since: Option<Instant>,
+    /// Since when each session with a process of its own is done.
+    done_since: HashMap<u64, Instant>,
     commands_since: HashMap<String, Instant>,
     jobs_since: Option<Instant>,
+    kept_since: Option<Instant>,
     waiting_since: HashMap<u64, Instant>,
     shown_commands: HashSet<String>,
     shown_jobs: HashSet<String>,
+    /// The sessions that their agents keep, with the reasons. A later end is no news.
+    shown_reasons: HashSet<(u64, String)>,
     ended_sessions: HashSet<u64>,
     /// A session was ended on purpose, and nothing has worked since.
     skips_idle_time: bool,
@@ -70,6 +100,14 @@ impl WindowWatch {
                 .iter()
                 .filter(|session| session.work == ThreadWork::Idle)
                 .map(|session| session.id)
+                .collect(),
+            // The user was there when the agent said it.
+            shown_reasons: at_closing
+                .iter()
+                .filter_map(|session| {
+                    let keep = session.kept.by_agent.as_ref()?;
+                    Some((session.id, keep.reason.clone()))
+                })
                 .collect(),
             ..Self::default()
         }
@@ -107,6 +145,7 @@ impl WindowWatch {
         }
 
         let sessions = self.live_sessions(sessions);
+        steps.extend(self.done_sessions(&sessions, now));
         for session in &sessions {
             if session.work != ThreadWork::Idle {
                 self.done_at_closing.remove(&session.id);
@@ -124,6 +163,7 @@ impl WindowWatch {
             self.idle_since = None;
             self.commands_since.clear();
             self.jobs_since = None;
+            self.kept_since = None;
             if sessions
                 .iter()
                 .any(|session| session.work == ThreadWork::Working)
@@ -140,8 +180,9 @@ impl WindowWatch {
             .collect::<Vec<_>>();
         self.commands_since
             .retain(|name, _| commands.contains(name));
-        if !commands.is_empty() || !jobs.is_empty() {
+        if sessions.iter().any(|session| !session.is_done()) {
             self.idle_since = None;
+            steps.extend(self.news_about_keeps(&sessions, now));
             let mut lasting = Vec::new();
             for command in commands {
                 let since = *self.commands_since.entry(command.clone()).or_insert(now);
@@ -174,6 +215,7 @@ impl WindowWatch {
         }
 
         self.jobs_since = None;
+        self.kept_since = None;
         let idle_since = *self.idle_since.get_or_insert(now);
         let idle_time = if self.skips_idle_time {
             Duration::ZERO
@@ -185,6 +227,47 @@ impl WindowWatch {
             steps.push(Step::Close);
         }
         steps
+    }
+
+    /// The sessions that end alone. Nobody sees or can stop one that stays with the others, and its
+    /// process would stay as long as they do. A process that others share ends by its own limit.
+    fn done_sessions(&mut self, sessions: &[SessionReport], now: Instant) -> Vec<Step> {
+        self.done_since.retain(|id, _| {
+            sessions
+                .iter()
+                .any(|session| session.id == *id && session.is_done())
+        });
+        // The window ends soon with all that is in it.
+        let goes_on = sessions.iter().any(|session| !session.is_done());
+        let mut ended = Vec::new();
+        for session in sessions {
+            if !session.has_own_process || !session.is_done() {
+                continue;
+            }
+            let since = *self.done_since.entry(session.id).or_insert(now);
+            if goes_on && now.duration_since(since) >= IDLE_TIME {
+                ended.push(Step::End(session.id));
+            }
+        }
+        ended
+    }
+
+    fn news_about_keeps(&mut self, sessions: &[SessionReport], now: Instant) -> Option<Step> {
+        let kept = sessions
+            .iter()
+            .filter_map(|session| Some((session.id, session.reason_of_agent()?.to_string())))
+            .collect::<Vec<_>>();
+        if kept.is_empty() {
+            self.kept_since = None;
+            return None;
+        }
+        let since = *self.kept_since.get_or_insert(now);
+        let is_news = kept.iter().any(|kept| !self.shown_reasons.contains(kept));
+        if !is_news || now.duration_since(since) < KEEP_SETTLE_TIME {
+            return None;
+        }
+        self.shown_reasons.extend(kept.iter().cloned());
+        Some(Step::ShowKept(kept.into_iter().map(|(id, _)| id).collect()))
     }
 
     /// The user, or a limit, ended this session. It does not count any more, whatever its agent
@@ -222,21 +305,17 @@ pub fn keeps_window_alive(sessions: &[SessionReport]) -> bool {
     working_sessions(sessions) > 0
 }
 
-/// How many of the sessions work, wait for the user or for a job, or left commands running.
+/// How many of the sessions work, wait for the user or for a job, left commands running, or are
+/// kept running.
 pub fn working_sessions(sessions: &[SessionReport]) -> usize {
-    sessions
-        .iter()
-        .filter(|session| {
-            session.work != ThreadWork::Idle
-                || !session.commands.is_empty()
-                || !session.jobs.is_empty()
-        })
-        .count()
+    sessions.iter().filter(|session| !session.is_done()).count()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_ui::AgentKeep;
+    use chrono::{Local, TimeDelta};
 
     const LIMIT: Option<Duration> = Some(Duration::from_secs(30 * 60));
 
@@ -248,6 +327,38 @@ mod tests {
             work,
             commands: Vec::new(),
             jobs: Vec::new(),
+            kept: KeptRunning::default(),
+            has_own_process: false,
+        }
+    }
+
+    fn in_terminal(report: SessionReport) -> SessionReport {
+        SessionReport {
+            has_own_process: true,
+            ..report
+        }
+    }
+
+    fn kept_by_user(id: u64) -> SessionReport {
+        SessionReport {
+            kept: KeptRunning {
+                by_user: true,
+                by_agent: None,
+            },
+            ..session(id, ThreadWork::Idle)
+        }
+    }
+
+    fn kept_by_agent(id: u64, reason: &str) -> SessionReport {
+        SessionReport {
+            kept: KeptRunning {
+                by_user: false,
+                by_agent: Some(AgentKeep {
+                    reason: reason.into(),
+                    until: Local::now() + TimeDelta::hours(1),
+                }),
+            },
+            ..session(id, ThreadWork::Idle)
         }
     }
 
@@ -391,6 +502,141 @@ mod tests {
         watch.check(&waits, LIMIT, start);
         watch.end_session(1);
         assert_eq!(watch.check(&waits, LIMIT, after(start, 5)), [Step::Close]);
+    }
+
+    #[test]
+    fn test_a_session_that_the_user_keeps_stays_without_a_toast() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::new(&[session(1, ThreadWork::Working)]);
+        let kept = [kept_by_user(1), session(2, ThreadWork::Idle)];
+        assert_eq!(working_sessions(&kept), 1);
+        for seconds in [0, 10, 60, 1_000_000] {
+            assert_eq!(watch.check(&kept, LIMIT, after(start, seconds)), NOTHING);
+        }
+
+        // The user turned the switch off elsewhere, and the ordinary minute begins.
+        let idle = [session(1, ThreadWork::Idle), session(2, ThreadWork::Idle)];
+        assert_eq!(watch.check(&idle, LIMIT, after(start, 1_000_005)), NOTHING);
+        assert_eq!(watch.check(&idle, LIMIT, after(start, 1_000_060)), NOTHING);
+        assert_eq!(
+            watch.check(&idle, LIMIT, after(start, 1_000_065)),
+            [Step::Close]
+        );
+    }
+
+    #[test]
+    fn test_an_agent_that_keeps_its_session_after_the_closing_is_named_once() {
+        let start = Instant::now();
+        let working = [session(1, ThreadWork::Working), kept_by_user(2)];
+        let mut watch = WindowWatch::new(&working);
+        assert_eq!(watch.check(&working, LIMIT, start), NOTHING);
+        let kept = [kept_by_agent(1, "waits for a message"), kept_by_user(2)];
+        assert_eq!(watch.check(&kept, LIMIT, after(start, 5)), NOTHING);
+        assert_eq!(
+            watch.check(&kept, LIMIT, after(start, 15)),
+            [Step::ShowKept(vec![1])]
+        );
+        // Its next turn keeps it for the same reason.
+        assert_eq!(watch.check(&working, LIMIT, after(start, 100)), NOTHING);
+        assert_eq!(watch.check(&kept, LIMIT, after(start, 105)), NOTHING);
+        assert_eq!(watch.check(&kept, LIMIT, after(start, 1000)), NOTHING);
+        let other = [kept_by_agent(1, "waits for the review"), kept_by_user(2)];
+        assert_eq!(
+            watch.check(&other, LIMIT, after(start, 1005)),
+            [Step::ShowKept(vec![1])]
+        );
+
+        watch.end_session(1);
+        assert_eq!(watch.check(&other, LIMIT, after(start, 1010)), NOTHING);
+        watch.end_session(2);
+        assert_eq!(
+            watch.check(&other, LIMIT, after(start, 1015)),
+            [Step::Close]
+        );
+    }
+
+    #[test]
+    fn test_a_session_that_nobody_keeps_ends_beside_a_kept_one() {
+        let start = Instant::now();
+        let working = [
+            in_terminal(session(1, ThreadWork::Working)),
+            in_terminal(kept_by_user(2)),
+            // Its process can be shared.
+            session(3, ThreadWork::Idle),
+        ];
+        let done = [
+            in_terminal(session(1, ThreadWork::Idle)),
+            working[1].clone(),
+            working[2].clone(),
+        ];
+        let mut watch = WindowWatch::new(&working);
+        assert_eq!(watch.check(&working, LIMIT, start), NOTHING);
+        assert_eq!(watch.check(&done, LIMIT, after(start, 5)), NOTHING);
+        assert_eq!(watch.check(&done, LIMIT, after(start, 60)), NOTHING);
+        // New work starts the minute again.
+        assert_eq!(watch.check(&working, LIMIT, after(start, 65)), NOTHING);
+        assert_eq!(watch.check(&done, LIMIT, after(start, 70)), NOTHING);
+        assert_eq!(watch.check(&done, LIMIT, after(start, 125)), NOTHING);
+        assert_eq!(watch.check(&done, LIMIT, after(start, 130)), [Step::End(1)]);
+        let left = [working[1].clone(), working[2].clone()];
+        assert_eq!(watch.check(&left, LIMIT, after(start, 135)), NOTHING);
+
+        // Commands, jobs and a keep are something to stay for.
+        for goes_on in [
+            with_commands(1, &["vite"]),
+            with_job(1, "Check the build", "today at 15:10"),
+            kept_by_agent(1, "waits for a message"),
+        ] {
+            let sessions = [in_terminal(goes_on), working[1].clone()];
+            let mut watch = WindowWatch::new(&sessions);
+            for seconds in [0, 60, 120, 1_000_000] {
+                assert_eq!(
+                    watch.check(&sessions, LIMIT, after(start, seconds)),
+                    NOTHING
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_the_last_sessions_end_with_their_window() {
+        let start = Instant::now();
+        let mut watch = WindowWatch::default();
+        let done = [
+            in_terminal(session(1, ThreadWork::Idle)),
+            in_terminal(session(2, ThreadWork::Idle)),
+        ];
+        assert_eq!(watch.check(&done, LIMIT, start), NOTHING);
+        assert_eq!(watch.check(&done, LIMIT, after(start, 60)), [Step::Close]);
+    }
+
+    #[test]
+    fn test_what_an_agent_kept_before_the_closing_is_no_news() {
+        let start = Instant::now();
+        let mut in_its_turn = kept_by_agent(1, "waits for a message");
+        in_its_turn.work = ThreadWork::Working;
+        let kept = [kept_by_agent(1, "waits for a message")];
+        for at_closing in [[in_its_turn], kept.clone()] {
+            let mut watch = WindowWatch::new(&at_closing);
+            for seconds in [0, 10, 60, 1_000_000] {
+                assert_eq!(watch.check(&kept, LIMIT, after(start, seconds)), NOTHING);
+            }
+        }
+    }
+
+    #[test]
+    fn test_a_question_in_a_kept_session_has_the_same_limit() {
+        let start = Instant::now();
+        let mut asks = kept_by_user(1);
+        asks.work = ThreadWork::WaitingForAnswer;
+        let asks = [asks];
+        let mut watch = WindowWatch::new(&asks);
+        assert_eq!(watch.check(&asks, LIMIT, start), [Step::AskForAnswer(1)]);
+        assert_eq!(
+            watch.check(&asks, LIMIT, after(start, 1800)),
+            [Step::GiveUp(1)]
+        );
+        assert_eq!(watch.check(&asks, LIMIT, after(start, 1805)), [Step::Close]);
     }
 
     #[test]

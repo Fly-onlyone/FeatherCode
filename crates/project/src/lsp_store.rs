@@ -16,6 +16,7 @@ mod document_links;
 mod document_symbols;
 mod dynamic_registration;
 pub mod emmet_ext;
+mod feather_checks;
 mod feather_trim;
 mod folding_ranges;
 mod inlay_hints;
@@ -66,7 +67,7 @@ use futures::{
     AsyncWriteExt, Future, FutureExt, StreamExt,
     channel::oneshot,
     future::{Shared, join_all},
-    select, select_biased,
+    pin_mut, select, select_biased,
     stream::FuturesUnordered,
 };
 use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
@@ -155,6 +156,10 @@ pub use document_colors::DocumentColors;
 pub use document_links::{
     BufferDocumentLinks, DocumentLinkId, DocumentLinkResolveTask, LspDocumentLink,
     ResolvedDocumentLink,
+};
+use feather_checks::AppliedWorkspaceEdit;
+pub use feather_checks::{
+    EditCheck, FileServer, FileServerState, FormatReport, Publish, TAILWIND_SERVER,
 };
 pub use folding_ranges::LspFoldingRange;
 pub use fs::*;
@@ -970,8 +975,10 @@ impl LocalLspStore {
                     if let Some(this) = this.upgrade() {
                         this.update(cx, |this, cx| {
                             adapter.process_diagnostics(&mut params, server_id);
+                            let publish =
+                                feather_checks::PublishedFile::new(&params, &adapter.name);
 
-                            this.merge_lsp_diagnostics(
+                            let merged = this.merge_lsp_diagnostics(
                                 DiagnosticSourceKind::Pushed,
                                 vec![DocumentDiagnosticsUpdate {
                                     server_id,
@@ -989,8 +996,12 @@ impl LocalLspStore {
                                     DiagnosticSourceKind::Pulled => true,
                                 },
                                 cx,
-                            )
-                            .log_err();
+                            );
+                            if merged.log_err().is_some()
+                                && let Some(publish) = publish
+                            {
+                                this.remember_publish(server_id, publish, cx);
+                            }
                         });
                     }
                 }
@@ -1408,6 +1419,7 @@ impl LocalLspStore {
         vue_language_server_ext::register_requests(lsp_store.clone(), language_server);
         json_language_server_ext::register_requests(lsp_store.clone(), language_server);
         rust_analyzer_ext::register_notifications(lsp_store.clone(), language_server);
+        feather_checks::register_notifications(lsp_store.clone(), language_server);
         clangd_ext::register_notifications(lsp_store, language_server, adapter);
     }
 
@@ -1865,6 +1877,11 @@ impl LocalLspStore {
         // auto-resolved ones stay silent so a missing optional tool
         // (e.g. prettier) does not warn on every save.
         let mut format_error = None;
+        let mut report = FormatReport {
+            transaction_id: formatting_transaction_id,
+            has_formatter: false,
+            error: None,
+        };
         for formatter in formatters {
             let is_auto = formatter == &Formatter::Auto;
             let formatter = if is_auto {
@@ -1878,7 +1895,7 @@ impl LocalLspStore {
             } else {
                 formatter
             };
-            if let Err(err) = Self::apply_formatter(
+            match Self::apply_formatter(
                 formatter,
                 &lsp_store,
                 buffer,
@@ -1892,12 +1909,21 @@ impl LocalLspStore {
             )
             .await
             {
-                zlog::error!(logger => "Formatter failed, skipping: {err:#}");
-                if !is_auto {
-                    format_error.get_or_insert(err);
+                Ok(is_formatter) => report.has_formatter |= is_formatter,
+                Err(err) => {
+                    zlog::error!(logger => "Formatter failed, skipping: {err:#}");
+                    report.has_formatter = true;
+                    report.error.get_or_insert_with(|| format!("{err:#}"));
+                    if !is_auto {
+                        format_error.get_or_insert(err);
+                    }
                 }
             }
         }
+        lsp_store.update(cx, |lsp_store, cx| {
+            let buffer_id = buffer.handle.read(cx).remote_id();
+            lsp_store.feather_reports.remember_format(buffer_id, report);
+        })?;
 
         match format_error {
             Some(err) => Err(err),
@@ -1905,6 +1931,7 @@ impl LocalLspStore {
         }
     }
 
+    /// Whether there was a formatter. It may have had nothing to change.
     async fn apply_formatter(
         formatter: &Formatter,
         lsp_store: &WeakEntity<LspStore>,
@@ -1916,15 +1943,15 @@ impl LocalLspStore {
         trigger: FormatTrigger,
         logger: zlog::Logger,
         cx: &mut AsyncApp,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         match formatter {
             Formatter::None => {
                 zlog::trace!(logger => "skipping formatter 'none'");
-                return Ok(());
+                return Ok(false);
             }
             Formatter::Auto => {
                 debug_panic!("Auto resolved above");
-                return Ok(());
+                return Ok(false);
             }
             Formatter::Prettier => {
                 let logger = zlog::scoped!(logger => "prettier");
@@ -1973,7 +2000,7 @@ impl LocalLspStore {
                 .transpose()?;
                 let Some(mut diff) = diff else {
                     zlog::trace!(logger => "No changes");
-                    return Ok(());
+                    return Ok(false);
                 };
 
                 if let Some(byte_ranges) = byte_ranges {
@@ -1985,7 +2012,7 @@ impl LocalLspStore {
                     });
                     if diff.edits.is_empty() {
                         zlog::trace!(logger => "No changes within selection");
-                        return Ok(());
+                        return Ok(true);
                     }
                 }
 
@@ -2003,21 +2030,29 @@ impl LocalLspStore {
 
                 if buffer.ranges.is_some() {
                     zlog::debug!(logger => "External formatter does not support range formatting; skipping");
-                    return Ok(());
+                    return Ok(false);
                 }
 
                 zlog::trace!(logger => "formatting");
                 let _timer = zlog::time!(logger => "Formatting buffer via external command");
 
-                let diff =
-                    Self::format_via_external_command(buffer, &command, arguments.as_deref(), cx)
-                        .await
-                        .with_context(|| {
-                            format!("Failed to format buffer via external command: {}", command)
-                        })?;
+                let buffer_id = buffer.handle.read_with(cx, |buffer, _| buffer.remote_id());
+                let limit =
+                    lsp_store.read_with(cx, |lsp_store, _| lsp_store.formatter_limit(buffer_id))?;
+                let diff = Self::format_via_external_command(
+                    buffer,
+                    &command,
+                    arguments.as_deref(),
+                    limit,
+                    cx,
+                )
+                .await
+                .with_context(|| {
+                    format!("Failed to format buffer via external command: {}", command)
+                })?;
                 let Some(diff) = diff else {
                     zlog::trace!(logger => "No changes");
-                    return Ok(());
+                    return Ok(true);
                 };
 
                 extend_formatting_transaction(
@@ -2036,7 +2071,7 @@ impl LocalLspStore {
 
                 let Some(buffer_path_abs) = buffer.abs_path.as_ref() else {
                     zlog::warn!(logger => "Cannot format buffer that is not backed by a file on disk using language servers. Skipping");
-                    return Ok(());
+                    return Ok(false);
                 };
 
                 let adapter_and_server = match specifier {
@@ -2107,7 +2142,7 @@ impl LocalLspStore {
                         logger =>
                         "No language server found to format buffer {buffer_path_abs:?}. Skipping",
                     );
-                    return Ok(());
+                    return Ok(false);
                 };
 
                 zlog::trace!(
@@ -2116,6 +2151,12 @@ impl LocalLspStore {
                     language_server.name()
                 );
 
+                // A server that the settings name may not format at all.
+                let is_formatter = lsp_store.read_with(cx, |lsp_store, cx| {
+                    lsp_store.as_local().is_some_and(|local| {
+                        local.can_format(buffer.handle.read(cx), &adapter, &language_server, cx)
+                    })
+                })?;
                 let edits = if let Some(ranges) = buffer.ranges.as_ref() {
                     zlog::trace!(logger => "formatting ranges");
                     let range_edits = Self::format_ranges_via_lsp(
@@ -2179,7 +2220,7 @@ impl LocalLspStore {
 
                 if edits.is_empty() {
                     zlog::trace!(logger => "No changes");
-                    return Ok(());
+                    return Ok(is_formatter);
                 }
                 extend_formatting_transaction(
                     buffer,
@@ -2197,7 +2238,7 @@ impl LocalLspStore {
 
                 let Some(buffer_path_abs) = buffer.abs_path.as_ref() else {
                     zlog::warn!(logger => "Cannot format buffer that is not backed by a file on disk using code actions. Skipping");
-                    return Ok(());
+                    return Ok(false);
                 };
 
                 let code_action_kind: CodeActionKind = code_action_name.clone().into();
@@ -2239,7 +2280,7 @@ impl LocalLspStore {
 
                 if actions_and_servers.is_empty() {
                     zlog::warn!(logger => "No code actions were resolved, continuing");
-                    return Ok(());
+                    return Ok(false);
                 }
 
                 'actions: for (mut action, server_index) in actions_and_servers {
@@ -2563,7 +2604,7 @@ impl LocalLspStore {
             }
         }
 
-        Ok(())
+        Ok(true)
     }
 
     pub async fn format_ranges_via_lsp(
@@ -2838,6 +2879,7 @@ impl LocalLspStore {
         buffer: &FormattableBuffer,
         command: &str,
         arguments: Option<&[String]>,
+        limit: Option<Duration>,
         cx: &mut AsyncApp,
     ) -> Result<Option<Diff>> {
         let working_dir_path = buffer.handle.update(cx, |buffer, cx| {
@@ -2875,18 +2917,55 @@ impl LocalLspStore {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(limit.is_some())
             .spawn()?;
 
-        let stdin = child.stdin.as_mut().context("failed to acquire stdin")?;
+        #[cfg(windows)]
+        let process_id = child.id();
+        let mut stdin = child.stdin.take().context("failed to acquire stdin")?;
         let text = buffer
             .handle
             .read_with(cx, |buffer, _| buffer.as_rope().clone());
-        for chunk in text.chunks() {
-            stdin.write_all(chunk.as_bytes()).await?;
-        }
-        stdin.flush().await?;
-
-        let output = child.output().await?;
+        // Feather: write and read side by side. A formatter that writes while it reads would wait
+        // for ever as soon as the text is larger than a pipe.
+        let run = {
+            let text = text.clone();
+            async move {
+                let write = async move {
+                    for chunk in text.chunks() {
+                        stdin.write_all(chunk.as_bytes()).await?;
+                    }
+                    stdin.flush().await
+                };
+                futures::join!(write, child.output())
+            }
+        };
+        let (written, output) = match limit {
+            Some(limit) => {
+                let run = run.fuse();
+                let mut timer = cx.background_executor().timer(limit).fuse();
+                pin_mut!(run);
+                select_biased! {
+                    result = run => result,
+                    _ = timer => {
+                        // The program can be a script of npm, whose own end does not end what it
+                        // has started.
+                        #[cfg(windows)]
+                        util::command::new_command("taskkill")
+                            .args(["/T", "/F", "/PID", &process_id.to_string()])
+                            .output()
+                            .await
+                            .log_err();
+                        anyhow::bail!(
+                            "it was still running after {} seconds, and was ended",
+                            limit.as_secs()
+                        )
+                    }
+                }
+            }
+            None => run.await,
+        };
+        let output = output?;
         anyhow::ensure!(
             output.status.success(),
             "command failed with exit code {:?}:\nstdout: {}\nstderr: {}",
@@ -2894,6 +2973,7 @@ impl LocalLspStore {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
         );
+        written?;
 
         let stdout = String::from_utf8(output.stdout)?;
         if stdout.is_empty() && !text.is_empty() {
@@ -3828,6 +3908,27 @@ impl LocalLspStore {
         language_server: Arc<LanguageServer>,
         cx: &mut AsyncApp,
     ) -> Result<ProjectTransaction> {
+        let mut applied = AppliedWorkspaceEdit::default();
+        Self::apply_workspace_edit(
+            this,
+            edit,
+            push_to_history,
+            language_server,
+            &mut applied,
+            cx,
+        )
+        .await?;
+        Ok(applied.transaction)
+    }
+
+    async fn apply_workspace_edit(
+        this: Entity<LspStore>,
+        edit: lsp::WorkspaceEdit,
+        push_to_history: bool,
+        language_server: Arc<LanguageServer>,
+        applied: &mut AppliedWorkspaceEdit,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
         let fs = this.read_with(cx, |this, _| this.as_local().unwrap().fs.clone());
 
         let mut operations = Vec::new();
@@ -3850,7 +3951,6 @@ impl LocalLspStore {
             }));
         }
 
-        let mut project_transaction = ProjectTransaction::default();
         for operation in operations {
             match operation {
                 lsp::DocumentChangeOperation::Op(lsp::ResourceOp::Create(op)) => {
@@ -3923,6 +4023,9 @@ impl LocalLspStore {
 
                     fs.rename(&source_abs_path, &target_abs_path, options)
                         .await?;
+                    applied
+                        .moved
+                        .push((source_abs_path.clone(), target_abs_path.clone()));
 
                     // Preserve the entry id across the rename so an open buffer follows it
                     // to the new path, instead of being stranded at the old path when the
@@ -4086,14 +4189,26 @@ impl LocalLspStore {
                             }
                         })
                     });
-                    if let Some(transaction) = transaction {
-                        project_transaction.0.insert(buffer_to_edit, transaction);
+                    if let Some(mut transaction) = transaction {
+                        // Feather: a second edit of the same file belongs to the first, so that
+                        // one step undoes both.
+                        if push_to_history
+                            && let Some(first) = applied.transaction.0.get(&buffer_to_edit)
+                        {
+                            buffer_to_edit.update(cx, |buffer, _| {
+                                buffer.merge_transactions(transaction.id, first.id);
+                                if let Some(merged) = buffer.get_transaction(first.id) {
+                                    transaction = merged.clone();
+                                }
+                            });
+                        }
+                        applied.transaction.0.insert(buffer_to_edit, transaction);
                     }
                 }
             }
         }
 
-        Ok(project_transaction)
+        Ok(())
     }
 
     fn cursor_line_edits(
@@ -4440,6 +4555,14 @@ impl LocalLspStore {
         let language_server = this
             .read_with(cx, |this, _| this.language_server_for_id(server_id))
             .context("language server not found")?;
+        if let Err(error) = LspStore::ensure_edit_is_allowed(&this, &params.edit, cx).await {
+            log::warn!("refused an edit of {}: {error:#}", language_server.name());
+            return Ok(lsp::ApplyWorkspaceEditResponse {
+                applied: false,
+                failed_change: None,
+                failure_reason: Some(format!("{error:#}")),
+            });
+        }
         let transaction = Self::deserialize_workspace_edit(
             this.clone(),
             params.edit,
@@ -5004,6 +5127,8 @@ pub struct LspStore {
     next_hint_id: Arc<AtomicUsize>,
     // Feather: a save that trims the changed lines asks Git which those are.
     feather_git_store: Option<WeakEntity<crate::git_store::GitStore>>,
+    // Feather: what a tool has to know to say honestly that a file was checked.
+    feather_reports: feather_checks::ServerReports,
 }
 
 #[derive(Debug)]
@@ -5410,6 +5535,7 @@ impl LspStore {
             buffer_reload_tasks: HashMap::default(),
             next_hint_id: Arc::default(),
             feather_git_store: None,
+            feather_reports: Default::default(),
             active_entry: None,
             _maintain_workspace_config,
             _maintain_buffer_languages: Self::maintain_buffer_languages(languages, cx),
@@ -5476,6 +5602,7 @@ impl LspStore {
             semantic_token_config: SemanticTokenConfig::new(cx),
             next_hint_id: Arc::default(),
             feather_git_store: None,
+            feather_reports: Default::default(),
             lsp_data: HashMap::default(),
             buffer_reload_tasks: HashMap::default(),
             active_entry: None,
@@ -5676,11 +5803,13 @@ impl LspStore {
             }
 
             language::BufferEvent::Saved => {
-                self.on_buffer_saved(buffer, cx);
+                self.on_buffer_saved(buffer.clone(), cx);
+                self.wake_silent_tailwind(&buffer, cx);
             }
 
             language::BufferEvent::Reloaded => {
-                self.on_buffer_reloaded(buffer, cx);
+                self.on_buffer_reloaded(buffer.clone(), cx);
+                self.wake_silent_tailwind(&buffer, cx);
             }
 
             language::BufferEvent::SettingsChanged => {
@@ -9154,6 +9283,15 @@ impl LspStore {
         buffer: Entity<Buffer>,
         cx: &mut Context<Self>,
     ) -> Task<Result<Option<Vec<LspPullDiagnostics>>>> {
+        self.pull_diagnostics_from(buffer, None, cx)
+    }
+
+    fn pull_diagnostics_from(
+        &mut self,
+        buffer: Entity<Buffer>,
+        only_server: Option<LanguageServerId>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Option<Vec<LspPullDiagnostics>>>> {
         let buffer_id = buffer.read(cx).remote_id();
 
         if let Some((client, upstream_project_id)) = self.upstream_client() {
@@ -9186,6 +9324,7 @@ impl LspStore {
         } else {
             let servers = buffer.update(cx, |buffer, cx| {
                 self.running_language_servers_for_local_buffer(buffer, cx)
+                    .filter(|(_, server)| only_server.is_none_or(|id| id == server.server_id()))
                     .map(|(adapter, server)| (adapter.clone(), server.clone()))
                     .collect::<Vec<_>>()
             });
@@ -9609,13 +9748,27 @@ impl LspStore {
         buffer: Entity<Buffer>,
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<()>> {
-        let mut diagnostics_task = self.pull_diagnostics(buffer.clone(), cx);
+        let pull = self.pull_diagnostics_for_buffer_from(buffer, None, cx);
+        cx.background_spawn(async move { pull.await.map(|_| ()) })
+    }
+
+    /// Feather: also tells which servers answered for the file itself. It is not an error when
+    /// none did.
+    pub fn pull_diagnostics_for_buffer_from(
+        &mut self,
+        buffer: Entity<Buffer>,
+        only_server: Option<LanguageServerId>,
+        cx: &mut Context<Self>,
+    ) -> Task<anyhow::Result<HashSet<LanguageServerId>>> {
+        let buffer_uri = File::from_dyn(buffer.read(cx).file())
+            .and_then(|file| file_path_to_lsp_url(&file.abs_path(cx)).ok());
+        let mut diagnostics_task = self.pull_diagnostics_from(buffer.clone(), only_server, cx);
         cx.spawn(async move |lsp_store, cx| {
             let mut retriggers_left = DOCUMENT_DIAGNOSTICS_RETRIGGER_LIMIT;
             let diagnostics = loop {
                 match diagnostics_task.await {
                     Ok(Some(diagnostics)) => break diagnostics,
-                    Ok(None) => return Ok(()),
+                    Ok(None) => return Ok(HashSet::default()),
                     Err(error)
                         if retriggers_left > 0 && lsp_pull_cancelled_with_retrigger(&error) =>
                     {
@@ -9624,7 +9777,7 @@ impl LspStore {
                             .timer(DOCUMENT_DIAGNOSTICS_RETRIGGER_DELAY)
                             .await;
                         diagnostics_task = lsp_store.update(cx, |lsp_store, cx| {
-                            lsp_store.pull_diagnostics(buffer.clone(), cx)
+                            lsp_store.pull_diagnostics_from(buffer.clone(), only_server, cx)
                         })?;
                     }
                     Err(error)
@@ -9633,9 +9786,20 @@ impl LspStore {
                     {
                         return Err(error).context("pulling diagnostics");
                     }
-                    Err(_) => return Ok(()),
+                    Err(_) => return Ok(HashSet::default()),
                 }
             };
+            let answered = diagnostics
+                .iter()
+                .filter_map(|diagnostics| match diagnostics {
+                    LspPullDiagnostics::Response { server_id, uri, .. }
+                        if Some(uri) == buffer_uri.as_ref() =>
+                    {
+                        Some(*server_id)
+                    }
+                    _ => None,
+                })
+                .collect();
             lsp_store.update(cx, |lsp_store, cx| {
                 if lsp_store.as_local().is_none() {
                     return;
@@ -9723,7 +9887,8 @@ impl LspStore {
                             .log_err();
                     }
                 }
-            })
+            })?;
+            Ok(answered)
         })
     }
 
@@ -10225,7 +10390,15 @@ impl LspStore {
 
             let build_change = || {
                 if line_ending_changed {
-                    build_full_change()
+                    // Feather: vtsls ends itself after a change without a range.
+                    vec![lsp::TextDocumentContentChangeEvent {
+                        range: Some(lsp::Range::new(
+                            lsp::Position::new(0, 0),
+                            point_to_lsp(previous_snapshot.snapshot.max_point_utf16()),
+                        )),
+                        range_length: None,
+                        text: next_snapshot.text_with_line_endings(),
+                    }]
                 } else {
                     build_incremental_change()
                 }
@@ -13676,6 +13849,8 @@ impl LspStore {
         }
         let buffers = self.buffer_store.read(cx).buffers().collect();
         self.restart_language_servers_for_buffers(buffers, HashSet::default(), cx);
+        // Feather: those without an open file would stay dead.
+        self.take_out_dead_servers(cx);
     }
 
     pub fn restart_language_servers_for_buffers(
@@ -14893,6 +15068,7 @@ impl LspStore {
         self.lsp_server_text_document_registrations
             .remove(&for_server);
         self.semantic_token_config.remove_server_data(for_server);
+        self.feather_reports.forget_server(for_server);
         for lsp_data in self.lsp_data.values_mut() {
             lsp_data.remove_server_data(for_server);
         }
@@ -14910,6 +15086,7 @@ impl LspStore {
     fn cleanup_buffer_lsp_data(&mut self, buffer_id: BufferId) {
         self.lsp_data.remove(&buffer_id);
         self.buffer_reload_tasks.remove(&buffer_id);
+        self.feather_reports.forget_buffer(buffer_id);
     }
 
     pub fn result_id_for_buffer_pull(
@@ -16423,6 +16600,9 @@ fn subscribe_to_binary_statuses(
                         return;
                     }
 
+                    lsp_store
+                        .feather_reports
+                        .remember_binary(&server_name, &binary_status);
                     let mut message = None;
                     let binary_status = match binary_status {
                         BinaryStatus::None => proto::ServerBinaryStatus::None,

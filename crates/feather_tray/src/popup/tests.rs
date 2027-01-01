@@ -7,7 +7,7 @@ use futures::{FutureExt as _, channel::mpsc::UnboundedSender, future::BoxFuture}
 use gpui::{Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 
 use super::{
-    page::{RowKey, state_in_words},
+    page::{RowKey, notes_while_waiting, state_in_words},
     *,
 };
 use crate::releases::KnownReleases;
@@ -419,6 +419,7 @@ fn every_page_can_be_drawn(cx: &mut TestAppContext) {
         BackgroundAgentState::CommandsLeft {
             commands: vec!["npm run dev".into()],
             jobs: vec!["Check the build, every hour at :23".into()],
+            kept: Vec::new(),
         },
     )];
     pass_time(2, cx);
@@ -793,6 +794,39 @@ fn an_update_waits_until_the_agents_finish(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_update_says_that_kept_sessions_hold_it_back(cx: &mut TestAppContext) {
+    let kept = |id| {
+        let text = "Kept running by you".to_string();
+        let state = BackgroundAgentState::CommandsLeft {
+            commands: Vec::new(),
+            jobs: vec![text.clone()],
+            kept: vec![text],
+        };
+        agent(id, state)
+    };
+    let backend = backend_with_hidden_agents();
+    backend.state().agents.push(kept(3));
+    // Its window closes with Feather, so nothing waits for it.
+    backend.state().open_agents = vec![kept(4)];
+    let (popup, cx) = open_popup(&backend, Page::Tools, cx);
+    ask_to_change(&popup, "0.1.0-pre.4", cx);
+    accept(&popup, cx);
+    assert_waits_for_agents(&popup, 3, cx);
+    popup.read_with(cx, |popup, _| assert_eq!(popup.kept_sessions(), 1));
+
+    assert_eq!(
+        notes_while_waiting(1, "Update Now"),
+        [
+            "1 session is kept running. Feather does not close by itself while a session is kept.",
+            "“Update Now” ends all agents in closed windows, the kept ones too. Their \
+             conversations are saved first.",
+        ]
+    );
+    assert!(notes_while_waiting(2, "Go Back Now")[0].starts_with("2 sessions are kept running."));
+    assert!(!notes_while_waiting(0, "Update Now")[0].contains("kept"));
+}
+
+#[gpui::test]
 fn update_now_ends_the_agents_and_goes_on(cx: &mut TestAppContext) {
     let backend = backend_with_hidden_agents();
     let (popup, cx) = open_popup(&backend, Page::Tools, cx);
@@ -906,6 +940,7 @@ fn an_idle_session_with_unknown_jobs_is_not_said_to_wait_for_a_run() {
         state_in_words(&BackgroundAgentState::CommandsLeft {
             commands: commands.iter().map(ToString::to_string).collect(),
             jobs: jobs.iter().map(ToString::to_string).collect(),
+            kept: Vec::new(),
         })
     };
     assert_eq!(
@@ -922,12 +957,43 @@ fn an_idle_session_with_unknown_jobs_is_not_said_to_wait_for_a_run() {
     );
 }
 
+#[test]
+fn a_kept_session_is_shown_in_its_own_words() {
+    let in_words = |commands: &[&str], jobs: &[&str], kept: &[&str]| {
+        let texts = |texts: &[&str]| texts.iter().map(ToString::to_string).collect::<Vec<_>>();
+        state_in_words(&BackgroundAgentState::CommandsLeft {
+            commands: texts(commands),
+            // The IDE writes them in both places.
+            jobs: [texts(jobs), texts(kept)].concat(),
+            kept: texts(kept),
+        })
+    };
+    let by_agent = "Kept running by Claude Code until 18:40: waits for a message";
+    assert_eq!(
+        in_words(&[], &[], &["Kept running by you"]),
+        "Kept running by you"
+    );
+    assert_eq!(
+        in_words(&["npm run dev"], &[], &["Kept running by you", by_agent]),
+        format!("Still running: npm run dev. Kept running by you. {by_agent}")
+    );
+    assert_eq!(
+        in_words(&[], &["Check the build, every hour at :23"], &[by_agent]),
+        format!("Waits for its next scheduled run: Check the build, every hour at :23. {by_agent}")
+    );
+    assert_eq!(
+        in_words(&[], &[UNKNOWN_JOBS], &["Kept running by you"]),
+        "Kept running by you. It may have scheduled jobs."
+    );
+}
+
 #[gpui::test]
 fn sessions_of_open_and_closed_windows_are_listed_by_what_they_need(cx: &mut TestAppContext) {
     let backend = FakeBackend::new();
     let done = BackgroundAgentState::CommandsLeft {
         commands: vec!["npm run dev".into()],
         jobs: Vec::new(),
+        kept: Vec::new(),
     };
     {
         let mut state = backend.state();

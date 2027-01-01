@@ -8,8 +8,8 @@ use std::{
 };
 
 use agent_ui::{
-    AgentPanel, SessionConversation, SessionGroupId, SessionStore, ThreadId, ThreadWork,
-    draft_prompt_store, terminal_thread_metadata_store::TerminalThreadMetadataStore,
+    AgentPanel, KeptRunning, SessionConversation, SessionGroupId, SessionStore, ThreadId,
+    ThreadWork, draft_prompt_store, terminal_thread_metadata_store::TerminalThreadMetadataStore,
     thread_metadata_store::ThreadMetadataStore,
 };
 use collections::{HashMap, HashSet};
@@ -86,6 +86,8 @@ pub(crate) struct SessionList {
     pub(crate) work: HashMap<SessionConversation, ThreadWork>,
     /// What the agent of a loaded session has planned to do by itself.
     jobs: HashMap<SessionConversation, Vec<ScheduledJob>>,
+    /// The loaded sessions that go on without their window, with the names of their agents.
+    kept: HashMap<SessionConversation, (SharedString, KeptRunning)>,
     changed: Option<Changed>,
     refresh_task: Task<()>,
     recent_task: Task<()>,
@@ -146,6 +148,7 @@ impl SessionList {
             panels: HashMap::default(),
             work: HashMap::default(),
             jobs: HashMap::default(),
+            kept: HashMap::default(),
             changed: None,
             refresh_task: Task::ready(()),
             recent_task: Task::ready(()),
@@ -380,6 +383,11 @@ impl SessionList {
             self.jobs = jobs;
             cx.notify();
         }
+        let kept = self.loaded_kept(cx);
+        if kept != self.kept {
+            self.kept = kept;
+            cx.notify();
+        }
         let has_same_sessions = work.len() == self.work.len()
             && work
                 .keys()
@@ -427,6 +435,23 @@ impl SessionList {
             .filter(|session| !session.jobs.is_empty())
             .map(|session| (session.conversation, session.jobs))
             .collect()
+    }
+
+    fn loaded_kept(&self, cx: &App) -> HashMap<SessionConversation, (SharedString, KeptRunning)> {
+        self.panels
+            .values()
+            .filter_map(|observed| observed.panel.upgrade())
+            .flat_map(|panel| panel.read(cx).loaded_sessions(cx))
+            .filter(|session| session.kept.is_kept())
+            .map(|session| (session.conversation, (session.agent, session.kept)))
+            .collect()
+    }
+
+    /// Who keeps a loaded session running, and why. Empty for one that ends with its window.
+    pub fn keep_texts(&self, conversation: SessionConversation) -> Vec<String> {
+        self.kept
+            .get(&conversation)
+            .map_or_else(Vec::new, |(agent, kept)| kept.texts(agent))
     }
 
     /// The jobs that a session still waits for. Time passes without a change of the list.

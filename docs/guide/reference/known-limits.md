@@ -55,5 +55,7 @@ There is no remote development in Feather 1.0: it cannot open a project over SSH
 * **Codex** was not tested with the real program.
 * GitHub Copilot CLI, Gemini CLI and OpenCode do not show in Feather whether they work, wait for you or are done. Gemini CLI and OpenCode start anew after a restart.
 * Agents in a terminal show no cost.
+* The [code tools](../agents/code-tools.md) are only for Claude Code in a terminal that Feather started.
+* [Keeping an idle session](../agents/closing.md#keep-an-idle-session) works on Windows only. GitHub Copilot CLI, Gemini CLI and OpenCode cannot be kept.
 * Feather has no price list. It shows only a cost that a provider or an agent reports.
 * A session with its own worktree is **not a sandbox**.

@@ -294,6 +294,486 @@ async fn test_the_jobs_of_a_conversation_from_elsewhere_are_not_known(cx: &mut T
     assert!(!report("claude", None, cx));
 }
 
+/// Asks through the keeper that the tools of this terminal get.
+fn keep(
+    panel: &Entity<AgentPanel>,
+    terminal_id: TerminalId,
+    reason: &str,
+    until: DateTime<Local>,
+    cx: &mut VisualTestContext,
+) -> Result<()> {
+    let keeper = panel.update(cx, |panel, cx| panel.session_keeper(terminal_id, cx));
+    let result = cx.update(|_, cx| keeper.keep(reason.to_string(), until, cx));
+    cx.run_until_parked();
+    result
+}
+
+fn release(
+    panel: &Entity<AgentPanel>,
+    terminal_id: TerminalId,
+    cx: &mut VisualTestContext,
+) -> (bool, bool) {
+    let keeper = panel.update(cx, |panel, cx| panel.session_keeper(terminal_id, cx));
+    let released = cx.update(|_, cx| keeper.release(cx)).unwrap();
+    cx.run_until_parked();
+    (released.was_kept, released.is_kept_by_user)
+}
+
+/// Why the agent of this terminal keeps its session.
+fn reason(
+    panel: &Entity<AgentPanel>,
+    terminal_id: TerminalId,
+    cx: &mut VisualTestContext,
+) -> Option<String> {
+    panel.read_with(cx, |panel, cx| {
+        let session = panel
+            .agent_sessions(cx)
+            .into_iter()
+            .find(|session| session.conversation == SessionConversation::Terminal(terminal_id))?;
+        Some(session.kept.by_agent?.reason)
+    })
+}
+
+fn in_an_hour() -> DateTime<Local> {
+    Local::now() + chrono::TimeDelta::hours(1)
+}
+
+#[gpui::test]
+async fn test_an_agent_keeps_only_its_own_session(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    let other = insert(&panel, "claude", "Test it", cx);
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    report(&panel, other, ReportedState::Working, cx);
+
+    // Where a window takes its agents along, nothing is kept.
+    let error = keep(&panel, terminal_id, "waits", in_an_hour(), cx).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Feather cannot keep a session without its window on this system."
+    );
+    assert_eq!(reason(&panel, terminal_id, cx), None);
+
+    cx.update(|_, cx| cx.set_global(ClosedWindowsGoOn));
+    keep(&panel, terminal_id, "waits", in_an_hour(), cx).unwrap();
+    keep(
+        &panel,
+        terminal_id,
+        "waits for the review",
+        in_an_hour(),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(
+        reason(&panel, terminal_id, cx).as_deref(),
+        Some("waits for the review"),
+        "a new call replaces the old one"
+    );
+    assert_eq!(reason(&panel, other, cx), None);
+    assert_eq!(release(&panel, other, cx), (false, false));
+    assert!(reason(&panel, terminal_id, cx).is_some());
+
+    // Feather would not see the end of an agent that has reported nothing.
+    let silent = insert(&panel, "claude", "Silent", cx);
+    assert!(keep(&panel, silent, "waits", in_an_hour(), cx).is_err());
+    panel.update_in(cx, |panel, window, cx| {
+        panel.close_terminal_without_activating_draft(other, window, cx);
+    });
+    assert!(keep(&panel, other, "waits", in_an_hour(), cx).is_err());
+}
+
+#[gpui::test]
+async fn test_what_ends_the_keep_of_an_agent(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        cx.set_global(ClosedWindowsGoOn);
+        SessionStore::init_global(cx);
+    });
+    cx.run_until_parked();
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    let conversation = SessionConversation::Terminal(terminal_id);
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    let keep_again = |cx: &mut VisualTestContext| {
+        keep(&panel, terminal_id, "waits", in_an_hour(), cx).unwrap();
+        assert!(reason(&panel, terminal_id, cx).is_some());
+    };
+
+    // The end of a turn does not end it, and the user's switch is another one.
+    keep_again(cx);
+    report(&panel, terminal_id, ReportedState::Done, cx);
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    assert!(reason(&panel, terminal_id, cx).is_some());
+    cx.update(|_, cx| {
+        SessionStore::global(cx).update(cx, |store, cx| {
+            store.update_extras(conversation, |extras| extras.keeps_running = true, cx);
+        });
+    });
+    assert_eq!(release(&panel, terminal_id, cx), (true, true));
+    assert_eq!(reason(&panel, terminal_id, cx), None);
+    assert_eq!(release(&panel, terminal_id, cx), (false, true));
+
+    // Its time is over, as after a sleep of the computer.
+    keep_again(cx);
+    let past = Local::now() - chrono::TimeDelta::minutes(1);
+    keep(&panel, terminal_id, "waits", past, cx).unwrap();
+    assert_eq!(reason(&panel, terminal_id, cx), None);
+    panel.read_with(cx, |panel, _| {
+        assert!(panel.terminal_agents.sessions[&terminal_id].keep.is_none());
+    });
+
+    // `/clear` tells no new id, and a report after it keeps the time of the beginning.
+    let next_report = |conversation: &str, conversation_began, cx: &mut VisualTestContext| {
+        panel.update_in(cx, |panel, window, cx| {
+            let session = &panel.terminal_agents.sessions[&terminal_id];
+            let report = AgentReport {
+                state: ReportedState::Ready,
+                conversation: Some(conversation.to_string()),
+                time: session.report_time + 1,
+                total_cost_usd: None,
+                jobs: Some(Vec::new()),
+                conversation_began,
+            };
+            panel.apply_report(terminal_id, report, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    next_report("conversation-1", Some(1), cx);
+    keep_again(cx);
+    next_report("conversation-1", Some(1), cx);
+    assert!(reason(&panel, terminal_id, cx).is_some());
+    next_report("conversation-1", Some(2), cx);
+    assert_eq!(reason(&panel, terminal_id, cx), None);
+    // The first message only tells the id of the conversation that has begun.
+    keep_again(cx);
+    next_report("conversation-2", Some(2), cx);
+    assert!(reason(&panel, terminal_id, cx).is_some());
+
+    let has_keep = |cx: &mut VisualTestContext| {
+        panel.read_with(cx, |panel, _| {
+            panel.terminal_agents.sessions[&terminal_id].keep.is_some()
+        })
+    };
+    // The agent says that it ends, or its process is gone without a word.
+    keep_again(cx);
+    panel.update_in(cx, |panel, window, cx| {
+        let session = &panel.terminal_agents.sessions[&terminal_id];
+        let report = AgentReport {
+            state: ReportedState::Ended,
+            conversation: session.conversation.clone(),
+            time: session.report_time + 1,
+            total_cost_usd: None,
+            jobs: Some(Vec::new()),
+            conversation_began: session.conversation_began,
+        };
+        panel.apply_report(terminal_id, report, window, cx);
+    });
+    assert!(!has_keep(cx));
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    keep_again(cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.agent_checked(terminal_id, false, window, cx);
+    });
+    assert!(!has_keep(cx));
+
+    // Another conversation, of a program that does not tell when it began.
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    keep_again(cx);
+    next_report("conversation-3", None, cx);
+    assert!(!has_keep(cx));
+
+    // A terminal that comes back does not go on with it. The switch of the user does.
+    keep_again(cx);
+    install(&panel, &["claude"], cx).await;
+    panel.update_in(cx, |panel, window, cx| {
+        panel.stop_session(conversation, window, cx);
+        assert!(panel.show_session(conversation, window, cx));
+    });
+    cx.run_until_parked();
+    report(&panel, terminal_id, ReportedState::Ready, cx);
+    assert_eq!(release(&panel, terminal_id, cx), (false, true));
+}
+
+fn set_kept_by_user(session: SessionConversation, is_kept: bool, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        SessionStore::global(cx).update(cx, |store, cx| {
+            store.update_extras(session, |extras| extras.keeps_running = is_kept, cx);
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn test_the_keep_of_an_agent_ends_with_its_tools(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        cx.set_global(ClosedWindowsGoOn);
+        SessionStore::init_global(cx);
+    });
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    set_kept_by_user(SessionConversation::Terminal(terminal_id), true, cx);
+    keep(&panel, terminal_id, "waits", in_an_hour(), cx).unwrap();
+    let set_tools = |are_on: bool, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.agent.get_or_insert_default().terminal_code_tools = Some(are_on);
+                });
+            });
+        });
+        cx.run_until_parked();
+    };
+    set_tools(true, cx);
+    assert!(reason(&panel, terminal_id, cx).is_some());
+    set_tools(false, cx);
+    assert_eq!(reason(&panel, terminal_id, cx), None);
+    set_tools(true, cx);
+    assert_eq!(release(&panel, terminal_id, cx), (false, true));
+}
+
+#[gpui::test]
+async fn test_a_silent_agent_counts_while_the_user_keeps_it_and_it_runs(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        cx.set_global(ClosedWindowsGoOn);
+        SessionStore::init_global(cx);
+    });
+    let terminal_id = insert(&panel, "codex", "Fix it", cx);
+    let conversation = SessionConversation::Terminal(terminal_id);
+    // Its place among the sessions, and among the terminals that end with the window.
+    let counts = |cx: &mut VisualTestContext| {
+        panel.read_with(cx, |panel, cx| {
+            let sessions = panel.agent_sessions(cx);
+            assert!(
+                sessions
+                    .iter()
+                    .all(|session| { session.work == ThreadWork::Idle && session.kept.by_user })
+            );
+            (sessions.len(), panel.terminals_without_reports(cx).len())
+        })
+    };
+    let look = |is_running: bool, cx: &mut VisualTestContext| {
+        panel.update_in(cx, |panel, window, cx| {
+            panel.agent_checked(terminal_id, is_running, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    assert_eq!(counts(cx), (0, 1), "without the switch nothing changes");
+    set_kept_by_user(conversation, true, cx);
+    assert_eq!(counts(cx), (1, 0));
+
+    // One look is too early on a slow computer. After it ran, one look is enough.
+    look(false, cx);
+    assert_eq!(counts(cx), (1, 0));
+    look(true, cx);
+    assert_eq!(counts(cx), (1, 0));
+    look(false, cx);
+    assert_eq!(counts(cx), (0, 1));
+    look(true, cx);
+    assert_eq!(counts(cx), (0, 1), "another program runs there");
+
+    // An agent that never came up, and one that said that it ends.
+    let missing = insert(&panel, "codex", "Fix it", cx);
+    set_kept_by_user(SessionConversation::Terminal(missing), true, cx);
+    assert_eq!(counts(cx), (1, 1));
+    for _ in 0..2 {
+        panel.update_in(cx, |panel, window, cx| {
+            panel.agent_checked(missing, false, window, cx);
+        });
+    }
+    assert_eq!(counts(cx), (0, 2));
+    let ended = insert(&panel, "claude", "Fix it", cx);
+    set_kept_by_user(SessionConversation::Terminal(ended), true, cx);
+    report(&panel, ended, ReportedState::Ready, cx);
+    assert_eq!(counts(cx), (1, 2));
+    report(&panel, ended, ReportedState::Ended, cx);
+    assert_eq!(counts(cx), (0, 3));
+}
+
+#[gpui::test]
+async fn test_an_agent_that_did_not_start_is_not_kept(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        cx.set_global(ClosedWindowsGoOn);
+        SessionStore::init_global(cx);
+    });
+    let start = |cx: &mut VisualTestContext| {
+        let agent = TerminalAgent::by_id("codex").unwrap();
+        panel.update_in(cx, |panel, window, cx| {
+            panel.new_agent_terminal(agent, None, AgentThreadSource::AgentPanel, window, cx);
+        });
+        cx.run_until_parked();
+        let terminal_id = panel.read_with(cx, |panel, _| panel.active_terminal_id());
+        set_kept_by_user(
+            SessionConversation::Terminal(terminal_id.unwrap()),
+            true,
+            cx,
+        );
+        panel.read_with(cx, |panel, cx| panel.agent_sessions(cx).len())
+    };
+    // It is not installed, and its terminal opens without it.
+    assert_eq!(start(cx), 0);
+    install(&panel, &["codex"], cx).await;
+    assert_eq!(start(cx), 1);
+}
+
+#[gpui::test]
+async fn test_the_switch_starts_the_ended_process_of_a_chat_again(cx: &mut TestAppContext) {
+    // Before the panel, which follows the switch from its start on.
+    cx.update(|cx| {
+        cx.set_global(ClosedWindowsGoOn);
+        crate::feather_session_store::init(cx);
+    });
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let agent = agent_servers::FakeIdleAgent::new(true, true);
+    crate::test_support::open_thread_with_server(&panel, Rc::new(agent.clone()), cx);
+    crate::test_support::send_message(&panel, cx);
+    let session = panel.read_with(cx, |panel, cx| {
+        SessionConversation::Thread(panel.active_thread_id(cx).unwrap())
+    });
+    let is_kept = |cx: &mut VisualTestContext| {
+        panel.read_with(cx, |panel, cx| {
+            let sessions = panel.loaded_sessions(cx);
+            sessions
+                .iter()
+                .any(|loaded| loaded.conversation == session && loaded.kept.by_user)
+        })
+    };
+    let wait = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_secs(11 * 60));
+        cx.run_until_parked();
+    };
+    wait(cx);
+    assert_eq!((agent.started(), agent.ended()), (1, 1));
+
+    // Nothing can reach an agent that does not start again.
+    agent.fail_starts(Some("the program is missing"));
+    set_kept_by_user(session, true, cx);
+    assert!(!is_kept(cx));
+    set_kept_by_user(session, false, cx);
+    agent.fail_starts(None);
+    set_kept_by_user(session, true, cx);
+    assert!(is_kept(cx));
+    assert_eq!(agent.started(), 2);
+
+    wait(cx);
+    wait(cx);
+    assert_eq!(agent.ended(), 1, "it stays while the user keeps the chat");
+    set_kept_by_user(session, false, cx);
+    wait(cx);
+    assert_eq!(agent.ended(), 2);
+}
+
+#[gpui::test]
+async fn test_only_sessions_that_can_go_on_have_the_switch_of_the_user(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let sessions = ["claude", "codex", "gemini"]
+        .map(|agent| SessionConversation::Terminal(insert(&panel, agent, "Fix it", cx)));
+    let chat = SessionConversation::Thread(ThreadId::new());
+    let have_it = |cx: &mut VisualTestContext| {
+        panel.read_with(cx, |panel, cx| {
+            [sessions[0], sessions[1], sessions[2], chat]
+                .map(|session| panel.has_keep_entry(session, cx))
+        })
+    };
+    assert_eq!(have_it(cx), [false; 4]);
+    cx.update(|_, cx| cx.set_global(ClosedWindowsGoOn));
+    // Gemini does not tell what it does.
+    assert_eq!(have_it(cx), [true, true, false, true]);
+}
+
+/// Starts Claude Code in a terminal, and returns what was typed there.
+fn start_claude(panel: &Entity<AgentPanel>, cx: &mut VisualTestContext) -> (TerminalId, String) {
+    let agent = TerminalAgent::by_id("claude").unwrap();
+    panel.update_in(cx, |panel, window, cx| {
+        panel.new_agent_terminal(agent, None, AgentThreadSource::AgentPanel, window, cx);
+    });
+    cx.run_until_parked();
+    let terminal_id = panel
+        .read_with(cx, |panel, _| panel.active_terminal_id())
+        .unwrap();
+    let command = typed(panel, terminal_id, cx);
+    (terminal_id, command)
+}
+
+/// The rules in the settings that Claude Code starts with.
+async fn permissions(
+    panel: &Entity<AgentPanel>,
+    terminal_id: TerminalId,
+    cx: &mut VisualTestContext,
+) -> serde_json::Value {
+    let (fs, file_id) = panel.read_with(cx, |panel, _| {
+        let session = &panel.terminal_agents.sessions[&terminal_id];
+        (panel.fs.clone(), session.file_id)
+    });
+    let settings = fs.load(&settings_path(file_id)).await.unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+    settings["permissions"]["allow"].clone()
+}
+
+#[gpui::test]
+async fn test_claude_code_starts_with_the_tools_of_feather_until_its_terminal_closes(
+    cx: &mut TestAppContext,
+) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| ::feather_agent_tools::init(cx));
+    install(&panel, &["claude"], cx).await;
+    let (terminal_id, command) = start_claude(&panel, cx);
+    let config_path = panel.read_with(cx, |panel, _| {
+        let session = &panel.terminal_agents.sessions[&terminal_id];
+        let code_tools = session._code_tools.as_ref();
+        code_tools.unwrap().config_path().to_path_buf()
+    });
+    assert!(config_path.is_file());
+    let name = config_path.file_name().unwrap().to_str().unwrap();
+    let positions = ["--mcp-config", name, "--settings"].map(|word| command.find(word).unwrap());
+    assert!(positions.is_sorted(), "{command}");
+    let rules = permissions(&panel, terminal_id, cx).await;
+    assert_eq!(rules, json!(rules_for_tools()));
+    assert_eq!(rules[0], "mcp__feather__get_file_problems");
+    assert!(!rules.to_string().contains("reformat_file"));
+
+    panel.update_in(cx, |panel, window, cx| {
+        panel.close_terminal_without_activating_draft(terminal_id, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!config_path.exists(), "the access ends with the terminal");
+}
+
+#[gpui::test]
+async fn test_claude_code_starts_without_the_tools_when_they_are_off_or_fail(
+    cx: &mut TestAppContext,
+) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    // Nobody has started the server of the tools, so the registration fails.
+    let failed = start_claude(&panel, cx);
+
+    cx.update(|_, cx| {
+        ::feather_agent_tools::init(cx);
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.agent.get_or_insert_default().terminal_code_tools = Some(false);
+            });
+        });
+    });
+    let turned_off = start_claude(&panel, cx);
+    for (terminal_id, command) in [failed, turned_off] {
+        assert!(command.contains("--settings"), "{command}");
+        assert!(!command.contains("--mcp-config"), "{command}");
+        assert!(permissions(&panel, terminal_id, cx).await.is_null());
+    }
+}
+
 /// Starts Claude Code, writes these lines as the file of its session, and continues the session in a
 /// terminal where the jobs of its conversation are not remembered.
 async fn continue_with_file(
@@ -319,6 +799,7 @@ async fn continue_with_file(
                 time: 1,
                 total_cost_usd: None,
                 jobs: None,
+                conversation_began: None,
             };
             panel.apply_report(terminal_id, report, window, cx);
         });
@@ -399,6 +880,7 @@ async fn test_a_continued_session_has_the_job_that_its_file_names(cx: &mut TestA
             time,
             total_cost_usd: None,
             jobs: None,
+            conversation_began: None,
         };
         let other = "0b7f1c5e-3a52-4d0e-9d0a-2f6f1f8f6a11";
         panel.apply_report(terminal_id, report(other, 2), window, cx);
@@ -983,7 +1465,7 @@ async fn test_only_agents_that_work_or_wait_outlive_the_window(cx: &mut TestAppC
 
     panel.read_with(cx, |panel, cx| {
         let silent_view = panel.terminals[&silent].view.clone();
-        assert_eq!(panel.terminals_without_reports(), [silent_view]);
+        assert_eq!(panel.terminals_without_reports(cx), [silent_view]);
         assert_eq!(panel.agent_sessions(cx).len(), 4);
     });
     panel.update_in(cx, |panel, window, cx| {

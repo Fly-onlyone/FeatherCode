@@ -513,6 +513,7 @@ dependencies = [
  "eval_utils",
  "extension",
  "extension_host",
+ "feather_agent_tools",
  "feather_efficiency",
  "feather_schedules",
  "feather_terminal_agents",
@@ -6518,6 +6519,40 @@ dependencies = [
  "util",
  "workspace",
  "zed_actions",
+]
+
+[[package]]
+name = "feather_agent_tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clock",
+ "collections",
+ "context_server",
+ "db",
+ "feather_idea",
+ "feather_run",
+ "fs",
+ "futures 0.3.34",
+ "gpui",
+ "language",
+ "log",
+ "lsp",
+ "net",
+ "paths",
+ "project",
+ "rand 0.9.4",
+ "release_channel",
+ "schemars 1.0.4",
+ "serde",
+ "serde_json",
+ "settings",
+ "sha2 0.10.9",
+ "tempfile",
+ "util",
+ "uuid",
+ "workspace",
 ]
 
 [[package]]
@@ -24925,6 +24960,7 @@ dependencies = [
  "extension_host",
  "extensions_ui",
  "feather_agent_sessions",
+ "feather_agent_tools",
  "feather_backdrop",
  "feather_background",
  "feather_bookmarks",

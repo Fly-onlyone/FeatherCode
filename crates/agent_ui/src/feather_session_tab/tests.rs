@@ -630,6 +630,56 @@ async fn test_a_project_is_unloaded_some_time_after_its_last_tab(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn test_a_kept_session_keeps_its_project_after_its_tab_closed(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    cx.update(|_, cx| cx.set_global(crate::ClosedWindowsGoOn));
+    let session = save_terminal(path!("/other"), "Elsewhere", cx);
+    let tab = open(&window, session, path!("/other"), true, cx)
+        .await
+        .unwrap();
+    let owner = tab.read_with(cx, |tab, _| tab.owner().unwrap());
+    let panel = panel_of(&owner, cx);
+    let SessionConversation::Terminal(terminal_id) = session else {
+        unreachable!();
+    };
+    drop(owner);
+    report(&panel, terminal_id, ReportedState::Done, cx);
+    let keep = |keeps_running: bool, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            SessionStore::global(cx).update(cx, |store, cx| {
+                store.update_extras(session, |extras| extras.keeps_running = keeps_running, cx);
+            });
+        });
+    };
+    let wait = |cx: &mut VisualTestContext| {
+        cx.executor()
+            .advance_clock(UNLOAD_DELAY + Duration::from_secs(1));
+        cx.run_until_parked();
+    };
+
+    keep(true, cx);
+    close(&tab, cx).await;
+    drop(tab);
+    wait(cx);
+    wait(cx);
+    assert_eq!(open_projects(&window, cx), 2, "the user keeps its session");
+
+    keep(false, cx);
+    let keeper = panel.update(cx, |panel, cx| panel.session_keeper(terminal_id, cx));
+    let until = chrono::Local::now() + chrono::TimeDelta::hours(1);
+    cx.update(|_, cx| keeper.keep("waits for a message".into(), until, cx))
+        .unwrap();
+    drop(panel);
+    wait(cx);
+    assert_eq!(open_projects(&window, cx), 2, "its agent keeps its session");
+
+    cx.update(|_, cx| keeper.release(cx)).unwrap();
+    wait(cx);
+    assert_eq!(open_projects(&window, cx), 1);
+}
+
+#[gpui::test]
 async fn test_an_unsaved_file_keeps_a_project_loaded(cx: &mut TestAppContext) {
     let (window, mut cx) = open_window(cx).await;
     let cx = &mut cx;

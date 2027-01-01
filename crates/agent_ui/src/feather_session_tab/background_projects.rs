@@ -325,7 +325,7 @@ fn check_unload(
         .collect::<Vec<_>>();
     // An agent that does not report what it does can still work.
     let shells = panel
-        .terminals_without_reports()
+        .terminals_without_reports(cx)
         .iter()
         .filter_map(|terminal| {
             let terminal = terminal.read(cx).terminal().read(cx);
@@ -359,7 +359,8 @@ fn unload(workspace: &WeakEntity<Workspace>, window: &Window, cx: &mut App) {
 }
 
 impl AgentPanel {
-    /// Whether a session works, waits, starts, has planned a job, or holds something that is saved nowhere.
+    /// Whether a session works, waits, starts, has planned a job, is kept running, or holds
+    /// something that is saved nowhere.
     fn would_lose_something(&self, cx: &App) -> bool {
         self.pending_terminal_spawn.is_some()
             || self.starts_agents()
@@ -367,6 +368,7 @@ impl AgentPanel {
                 session.work != ThreadWork::Idle
                     || !session.jobs.is_empty()
                     || session.may_have_jobs
+                    || session.kept.is_kept()
             })
             || self.conversation_views().iter().any(|view| {
                 let view = view.read(cx);

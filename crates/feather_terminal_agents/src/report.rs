@@ -55,6 +55,11 @@ pub struct AgentReport {
     /// names them only at the end of a turn, and has brought back those of its conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jobs: Option<Vec<ScheduledJob>>,
+    /// When the program began the conversation that it is in, in nanoseconds since 1970. The id
+    /// above stays that of the last one until the new one has a message. `None` for a program that
+    /// does not say when it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_began: Option<u64>,
 }
 
 /// Claude Code and Codex use the same names.
@@ -117,6 +122,7 @@ impl AgentReport {
             serde_json::from_slice(event).context("the event of the agent is not readable")?;
         let is_waiting = previous.is_some_and(|report| report.state == ReportedState::Waiting);
         let mut has_conversation = true;
+        let mut conversation_began = previous.and_then(|report| report.conversation_began);
         let mut jobs = previous.and_then(|report| report.jobs.clone());
         match event.hook_event_name.as_str() {
             "Stop" => {
@@ -141,6 +147,7 @@ impl AgentReport {
                     }
                     // A new conversation cannot be continued before it has a message.
                     has_conversation = matches!(source, Some("resume" | "fork"));
+                    conversation_began = Some(time);
                     ReportedState::Ready
                 }
                 "UserPromptSubmit" => ReportedState::Working,
@@ -192,6 +199,7 @@ impl AgentReport {
             time,
             total_cost_usd: previous.and_then(|report| report.total_cost_usd),
             jobs,
+            conversation_began,
         }))
     }
 
@@ -275,6 +283,7 @@ mod tests {
             time: 1,
             total_cost_usd: None,
             jobs: None,
+            conversation_began: None,
         });
         next(event, previous.as_ref()).map(|report| report.state)
     }
@@ -404,6 +413,31 @@ mod tests {
     }
 
     #[test]
+    fn test_a_cleared_conversation_is_told_before_its_first_prompt() {
+        let event = |event: Value, previous: Option<&AgentReport>, time| {
+            AgentReport::from_event(event.to_string().as_bytes(), previous, time).unwrap()
+        };
+        let start = |source: &str| json!({ "hook_event_name": "SessionStart", "source": source });
+        let prompt = json!({ "hook_event_name": "UserPromptSubmit", "session_id": "one" });
+
+        let started = event(start("startup"), None, 1).unwrap();
+        assert_eq!(started.conversation_began, Some(1));
+        let working = event(prompt.clone(), Some(&started), 2).unwrap();
+        assert_eq!(working.conversation_began, Some(1));
+        // The conversation goes on after it was summed up.
+        assert_eq!(event(start("compact"), Some(&working), 3), None);
+
+        let cleared = event(start("clear"), Some(&working), 4).unwrap();
+        assert_eq!(cleared.conversation.as_deref(), Some("one"));
+        assert_eq!(cleared.conversation_began, Some(4));
+        // Feather can miss the report before this one.
+        let working = event(prompt.clone(), Some(&cleared), 5).unwrap();
+        assert_eq!(working.conversation_began, Some(4));
+        // Codex does not tell its start.
+        assert_eq!(event(prompt, None, 6).unwrap().conversation_began, None);
+    }
+
+    #[test]
     fn test_a_report_holds_no_text_of_the_conversation() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("report.json");
@@ -426,6 +460,7 @@ mod tests {
                 time: 2,
                 total_cost_usd: None,
                 jobs: None,
+                conversation_began: None,
             }
         );
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
@@ -542,7 +577,8 @@ mod tests {
     #[test]
     fn test_an_older_report_and_a_past_job_can_be_read() {
         let old = AgentReport::from_file(r#"{"state":"done","conversation":"one","time":5}"#);
-        assert_eq!(old.unwrap().jobs, None);
+        let old = old.unwrap();
+        assert_eq!((old.jobs, old.conversation_began), (None, None));
 
         let report = stop(json!([cron("once", "53 15 * * *", false)]), None);
         let written = serde_json::to_string(&report).unwrap();

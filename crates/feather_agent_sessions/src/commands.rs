@@ -5,9 +5,9 @@ use std::{path::PathBuf, rc::Rc, time::Duration};
 use agent::ThreadStore;
 use agent_ui::{
     Agent, AgentPanel, AgentSessionTab, SessionConversation, SessionExtras, SessionGroupId,
-    SessionProject, SessionStore, draft_prompt_store,
+    SessionProject, SessionStore, can_keep_running, draft_prompt_store,
     feather_outside_sessions::ContinueAs,
-    load_project, open_session,
+    keep_entry, load_project, open_session,
     terminal_thread_metadata_store::TerminalThreadMetadataStore,
     thread_metadata_store::{ThreadMetadata, ThreadMetadataStore},
     thread_worktree_archive::cleanup_thread_archived_worktrees,
@@ -29,7 +29,8 @@ use workspace::{
     notifications::NotifyTaskExt as _,
 };
 use zed_actions::feather_agent_sessions::{
-    CopySessionId, DeleteSelected, RenameSelected, ToggleArchived, TogglePinned, ToggleUnread,
+    CopySessionId, DeleteSelected, RenameSelected, ToggleArchived, ToggleKeepRunning, TogglePinned,
+    ToggleUnread,
 };
 
 use crate::{
@@ -286,6 +287,35 @@ impl AgentSessionsPanel {
         self.change_extras(&targets, |extras| extras.unread = !is_unread, cx);
     }
 
+    /// Those of the sessions that can go on when their window closes.
+    fn that_can_keep_running(
+        &self,
+        targets: &[SessionConversation],
+        cx: &App,
+    ) -> Vec<SessionConversation> {
+        let list = self.list.read(cx);
+        targets
+            .iter()
+            .copied()
+            .filter(|conversation| {
+                list.session(*conversation).is_some_and(|session| {
+                    !session.elsewhere.is_unopened
+                        && can_keep_running(*conversation, &session.agent, cx)
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn toggle_keep_running(
+        &mut self,
+        targets: Vec<SessionConversation>,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = self.that_can_keep_running(&targets, cx);
+        let is_kept = self.all_are(&targets, |session| session.extras.keeps_running, cx);
+        self.change_extras(&targets, |extras| extras.keeps_running = !is_kept, cx);
+    }
+
     fn move_to_group(
         &mut self,
         targets: Vec<SessionConversation>,
@@ -347,25 +377,44 @@ impl AgentSessionsPanel {
                     && !list.waiting_jobs(**conversation).is_empty()
             })
             .count();
-        if !archive || busy + waiting == 0 {
+        let only_kept = targets
+            .iter()
+            .filter(|conversation| {
+                !list.session(**conversation).is_some_and(Session::is_busy)
+                    && list.waiting_jobs(**conversation).is_empty()
+                    && !list.keep_texts(**conversation).is_empty()
+            })
+            .count();
+        if !archive || busy + waiting + only_kept == 0 {
             self.set_archived(targets, archive, window, cx);
             return;
         }
-        let question = match (busy, waiting) {
-            (1, 0) => "An agent is still working. Archive and stop it?".to_string(),
-            (_, 0) => format!("{busy} agents are still working. Archive and stop them?"),
-            (0, 1) => {
+        let question = match (busy, waiting, only_kept) {
+            (1, 0, 0) => "An agent is still working. Archive and stop it?".to_string(),
+            (_, 0, 0) => format!("{busy} agents are still working. Archive and stop them?"),
+            (0, 1, 0) => {
                 "An agent waits for its next scheduled run. Archive and end its jobs?".to_string()
             }
-            (0, _) => format!(
+            (0, _, 0) => format!(
                 "{waiting} agents wait for their next scheduled runs. Archive and end their jobs?"
             ),
-            _ => format!(
+            (0, 0, 1) => "A session is kept running. Archive and end it?".to_string(),
+            (0, 0, _) => format!("{only_kept} sessions are kept running. Archive and end them?"),
+            (_, _, 0) => format!(
                 "{} agents are still working or have scheduled jobs. Archive and stop them?",
                 busy + waiting
             ),
+            _ => format!(
+                "{} sessions are still working, have scheduled jobs or are kept running. Archive \
+                 and end them?",
+                busy + waiting + only_kept
+            ),
         };
-        let detail = jobs_detail(&self.jobs_of(&targets, cx));
+        let details = jobs_detail(&self.jobs_of(&targets, cx))
+            .into_iter()
+            .chain(kept_detail(&self.keep_texts_of(&targets, cx)))
+            .collect::<Vec<_>>();
+        let detail = (!details.is_empty()).then(|| details.join(" "));
         let answer = window.prompt(
             PromptLevel::Warning,
             &question,
@@ -393,6 +442,21 @@ impl AgentSessionsPanel {
             .collect()
     }
 
+    /// Who keeps these sessions running. Each text once.
+    fn keep_texts_of(&self, targets: &[SessionConversation], cx: &App) -> Vec<String> {
+        let list = self.list.read(cx);
+        let mut texts = Vec::new();
+        for text in targets
+            .iter()
+            .flat_map(|conversation| list.keep_texts(*conversation))
+        {
+            if !texts.contains(&text) {
+                texts.push(text);
+            }
+        }
+        texts
+    }
+
     fn set_archived(
         &mut self,
         targets: Vec<SessionConversation>,
@@ -412,16 +476,17 @@ impl AgentSessionsPanel {
             let list = self.list.read(cx);
             let is_terminal = matches!(conversation, SessionConversation::Terminal(_));
             let is_busy = list.session(conversation).is_some_and(Session::is_busy);
-            let has_jobs = !list.waiting_jobs(conversation).is_empty();
+            let goes_on = !list.waiting_jobs(conversation).is_empty()
+                || !list.keep_texts(conversation).is_empty();
             // An archived session does not go on unseen. Its conversation is kept.
             if archive
-                && (is_terminal || is_busy || has_jobs)
+                && (is_terminal || is_busy || goes_on)
                 && let Some((panel, handle)) = list.loaded_panel(conversation, cx)
             {
                 in_window_of(handle, window, cx, move |window, cx| {
                     panel.update(cx, |panel, cx| {
                         panel.stop_session(conversation, window, cx);
-                        if has_jobs && let SessionConversation::Thread(thread_id) = conversation {
+                        if goes_on && let SessionConversation::Thread(thread_id) = conversation {
                             panel.end_thread(thread_id, window, cx);
                         }
                     });
@@ -577,7 +642,8 @@ impl AgentSessionsPanel {
             .iter()
             .any(|conversation| self.worktree_of(*conversation, cx).is_some());
         let jobs = self.jobs_of(&targets, cx);
-        let detail = delete_detail(&sessions, &jobs, has_worktree);
+        let kept = self.keep_texts_of(&targets, cx);
+        let detail = delete_detail(&sessions, &jobs, &kept, has_worktree);
         let answer = window.prompt(
             PromptLevel::Warning,
             &question,
@@ -928,6 +994,8 @@ impl AgentSessionsPanel {
         let is_pinned = self.all_are(&targets, |session| session.extras.pinned_at.is_some(), cx);
         let is_unread = self.all_are(&targets, |session| session.extras.unread, cx);
         let is_archived = self.all_are(&targets, |session| session.archived, cx);
+        let can_be_kept = self.that_can_keep_running(&targets, cx);
+        let is_kept = self.all_are(&can_be_kept, |session| session.extras.keeps_running, cx);
         let list = self.list.read(cx);
         let session = list.session(clicked)?;
         let has_id = session.external_id.is_some();
@@ -1039,6 +1107,15 @@ impl AgentSessionsPanel {
                     Some(Box::new(ToggleUnread)),
                     on_targets(|this, targets, _, cx| this.toggle_unread(targets, cx)),
                 )
+                .when(!can_be_kept.is_empty(), |menu| {
+                    menu.item(
+                        keep_entry(is_kept)
+                            .action(Box::new(ToggleKeepRunning))
+                            .handler(on_targets(|this, targets, _, cx| {
+                                this.toggle_keep_running(targets, cx)
+                            })),
+                    )
+                })
                 .separator()
                 .entry(
                     if is_archived {
@@ -1492,12 +1569,21 @@ fn jobs_detail(jobs: &[ScheduledJob]) -> Option<String> {
     (!names.is_empty()).then(|| format!("Scheduled jobs end: {}.", names.join("; ")))
 }
 
+/// `None` when nobody keeps one of the sessions running.
+fn kept_detail(texts: &[String]) -> Option<String> {
+    (!texts.is_empty()).then(|| format!("{}.", texts.join(". ")))
+}
+
 pub(crate) fn delete_detail(
     sessions: &[&Session],
     jobs: &[ScheduledJob],
+    kept: &[String],
     has_worktree: bool,
 ) -> String {
-    let jobs = jobs_detail(jobs).map(|jobs| format!(" {jobs}"));
+    let goes_on = jobs_detail(jobs)
+        .into_iter()
+        .chain(kept_detail(kept))
+        .map(|text| format!(" {text}"));
     const HIDDEN: &str = "Feather only takes it off the list, because it was not started in \
                           Feather. Its agent keeps it, and no file is deleted.";
     if sessions.iter().all(|session| began_elsewhere(session)) {
@@ -1505,7 +1591,7 @@ pub(crate) fn delete_detail(
         if sessions.iter().any(|session| session.is_busy()) {
             detail.push_str(" An agent is still working and is stopped.");
         }
-        detail.extend(jobs);
+        detail.extend(goes_on);
         return detail;
     }
     let is_mixed = sessions.iter().any(|session| began_elsewhere(session));
@@ -1534,7 +1620,7 @@ pub(crate) fn delete_detail(
     if sessions.iter().any(|session| session.is_busy()) {
         detail.push_str(" An agent is still working and is stopped.");
     }
-    detail.extend(jobs);
+    detail.extend(goes_on);
     detail.push_str(" Files that an agent changed stay as they are.");
     if has_worktree {
         detail.push_str(" A worktree of a session stays on the disk.");
