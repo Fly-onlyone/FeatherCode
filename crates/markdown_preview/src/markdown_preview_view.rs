@@ -4026,6 +4026,11 @@ mod tests {
                         Some(settings::ThemeSelection::Static(settings::ThemeName(
                             "PreviewTestTheme".into(),
                         )));
+                    // The wide table has to overflow the preview.
+                    settings
+                        .markdown_preview
+                        .get_or_insert_default()
+                        .limit_content_width = Some(true);
                 });
             });
             preview_theme
