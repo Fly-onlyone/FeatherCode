@@ -144,23 +144,11 @@ impl TerminalPanel {
                     .active_item()
                     .and_then(|item| item.downcast::<TerminalView>())
                     .is_some_and(|view| view.read(cx).rename_editor_is_focused(window, cx));
-                if !pane.has_focus(window, cx)
-                    && !pane.context_menu_focused(window, cx)
-                    && !has_focused_rename_editor
-                {
-                    // Feather: Options and Hide stay, as in every tool window header.
-                    return (
-                        None,
-                        Some(
-                            workspace::tool_window_actions(terminal_panel_id, cx)
-                                .into_any_element(),
-                        ),
-                    );
-                }
                 let focus_handle = pane.focus_handle(cx);
                 // Feather: "+" opens a tab at once, and the arrow beside it lists the shells.
+                // Both stay without the focus, at the place where they are with it.
                 let new_terminal_focus = focus_handle.clone();
-                let right_children = h_flex()
+                let new_terminal_buttons = h_flex()
                     .gap(DynamicSpacing::Base02.rems(cx))
                     .child(
                         IconButton::new("plus", IconName::Plus)
@@ -185,7 +173,25 @@ impl TerminalPanel {
                         terminal_panel.clone(),
                         pane.new_item_context_menu_handle.clone(),
                         focus_handle,
-                    ))
+                    ));
+                if !pane.has_focus(window, cx)
+                    && !pane.context_menu_focused(window, cx)
+                    && !has_focused_rename_editor
+                {
+                    // Feather: Options and Hide stay, as in every tool window header.
+                    return (
+                        None,
+                        Some(
+                            h_flex()
+                                .gap(DynamicSpacing::Base02.rems(cx))
+                                .child(new_terminal_buttons)
+                                .child(workspace::tool_window_actions(terminal_panel_id, cx))
+                                .into_any_element(),
+                        ),
+                    );
+                }
+                let right_children = h_flex()
+                    .gap(DynamicSpacing::Base02.rems(cx))
                     .when_some(split_context.as_ref(), |this, focus_handle| {
                         this.child(feather_terminal::tab_bar_buttons(focus_handle))
                     })
@@ -236,6 +242,7 @@ impl TerminalPanel {
                                 )
                             })
                     })
+                    .child(new_terminal_buttons)
                     // Feather: Options and Hide, as every tool window has them.
                     .child(workspace::tool_window_actions(terminal_panel_id, cx))
                     .into_any_element()
