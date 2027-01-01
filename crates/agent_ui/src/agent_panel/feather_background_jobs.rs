@@ -14,6 +14,7 @@ use util::ResultExt as _;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BackgroundJob {
     pub id: String,
+    pub has_ended: bool,
     state: RunningState,
     file: PathBuf,
 }
@@ -36,8 +37,13 @@ impl BackgroundJob {
                 && session.session_id == conversation
                 && let Some(id) = session.job_id.clone()
             {
-                let state = session.state;
-                jobs.push((session, Self { id, state, file }));
+                let job = Self {
+                    id,
+                    has_ended: false,
+                    state: session.state,
+                    file,
+                };
+                jobs.push((session, job));
             }
         }
         let process_ids = jobs
@@ -57,10 +63,11 @@ impl BackgroundJob {
 
     /// The same job as its file says it now. Without the file, it has ended.
     pub async fn look_again(mut self, fs: &dyn Fs) -> Self {
-        self.state = read(fs, &self.file)
+        let session = read(fs, &self.file)
             .await
-            .filter(|session| session.job_id.as_ref() == Some(&self.id))
-            .map_or(RunningState::Unknown, |session| session.state);
+            .filter(|session| session.job_id.as_ref() == Some(&self.id));
+        self.has_ended = session.is_none();
+        self.state = session.map_or(RunningState::Unknown, |session| session.state);
         self
     }
 

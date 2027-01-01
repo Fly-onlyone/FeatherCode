@@ -797,13 +797,57 @@ async fn test_a_session_in_the_background_is_left_without_a_question(cx: &mut Te
     cx.executor().advance_clock(JOB_CHECK_INTERVAL * 2);
     cx.run_until_parked();
     assert_eq!(work(cx), Some(ThreadWork::WaitingForAnswer));
-    say_running(&panel, None, cx).await;
-    cx.executor().advance_clock(JOB_CHECK_INTERVAL * 2);
-    cx.run_until_parked();
-    assert_eq!(work(cx), Some(ThreadWork::Idle));
 
     panel.update_in(cx, |panel, window, cx| panel.end_terminals(&[], window, cx));
     panel.read_with(cx, |panel, _| assert!(!panel.has_terminal(terminal_id)));
+}
+
+#[gpui::test]
+async fn test_a_session_that_ended_in_the_background_is_resumed_in_place_of_its_shell(
+    cx: &mut TestAppContext,
+) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    cx.update(|_, cx| cx.set_global(ClaudeFolder(PathBuf::from(path!("/claude")))));
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    report(&panel, terminal_id, ReportedState::Done, cx);
+    let in_background = json!({ "kind": "bg", "jobId": "671f77ee", "status": "busy" });
+    say_running(&panel, Some(in_background), cx).await;
+    open_again(&panel, terminal_id, cx);
+    let conversation = SessionConversation::Terminal(terminal_id);
+    let leave = async |cx: &mut VisualTestContext| {
+        let leaving = panel.update_in(cx, |panel, window, cx| {
+            panel.leave_ended_session(conversation, window, cx)
+        });
+        leaving.await;
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| panel.has_terminal(terminal_id))
+    };
+    // It still runs.
+    assert!(leave(cx).await);
+
+    say_running(&panel, None, cx).await;
+    cx.executor().advance_clock(JOB_CHECK_INTERVAL * 2);
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| {
+        assert!(panel.joined_session_has_ended(conversation));
+        assert_eq!(
+            panel.work_of_joined_session(terminal_id),
+            Some(ThreadWork::Idle)
+        );
+    });
+    assert!(!leave(cx).await);
+    let is_shown = panel.update_in(cx, |panel, window, cx| {
+        panel.show_session(conversation, window, cx)
+    });
+    assert!(is_shown);
+    cx.run_until_parked();
+    let command = typed(&panel, terminal_id, cx);
+    assert!(command.contains("--resume conversation-1"), "{command}");
+    panel.read_with(cx, |panel, _| {
+        assert!(!panel.joined_session_has_ended(conversation));
+    });
 }
 
 /// Starts Claude Code in a terminal, and returns what was typed there.

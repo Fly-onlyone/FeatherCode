@@ -921,6 +921,55 @@ impl AgentPanel {
         Some(session.joined.as_ref()?.job.work())
     }
 
+    /// Whether the session that a terminal had joined has ended, so that only the shell is left there.
+    pub fn joined_session_has_ended(&self, conversation: SessionConversation) -> bool {
+        let SessionConversation::Terminal(terminal_id) = conversation else {
+            return false;
+        };
+        let session = self.terminal_agents.sessions.get(&terminal_id);
+        session
+            .and_then(|session| session.joined.as_ref())
+            .is_some_and(|joined| joined.job.has_ended)
+    }
+
+    /// Ends the terminal of such a session, which then opens like every other one that is not open.
+    /// What the user runs in the shell meanwhile stays, and the terminal with it.
+    pub fn leave_ended_session(
+        &mut self,
+        conversation: SessionConversation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let SessionConversation::Terminal(terminal_id) = conversation else {
+            return Task::ready(());
+        };
+        let shell = self.terminals.get(&terminal_id).and_then(|terminal| {
+            let terminal = terminal.view.read(cx).terminal().read(cx);
+            terminal.shell_process_id()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let is_in_use = match shell {
+                Some(shell) => {
+                    cx.background_spawn(async move {
+                        feather_efficiency::any_process_has_children(&[shell])
+                    })
+                    .await
+                }
+                None => false,
+            };
+            if is_in_use {
+                return;
+            }
+            // The panel is gone, and its terminals with it.
+            this.update_in(cx, |this, window, cx| {
+                if this.joined_session_has_ended(conversation) {
+                    this.stop_session(conversation, window, cx);
+                }
+            })
+            .ok();
+        })
+    }
+
     /// `None` when the agent gets no tools.
     fn register_code_tools(
         &self,
