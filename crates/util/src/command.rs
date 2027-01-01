@@ -11,8 +11,8 @@ pub use darwin::{Child, Command, Stdio};
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000_u32;
 
-// Feather: a child started while Feather is in efficiency mode would inherit IDLE_PRIORITY_CLASS
-// and keep it after Feather leaves efficiency mode.
+// Feather: a child inherits an idle priority class. Feather does not give itself one, but Task
+// Manager or the program that started Feather can.
 #[cfg(target_os = "windows")]
 const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020_u32;
 

@@ -611,6 +611,7 @@ async fn an_idle_session_with_a_job_has_a_clock(cx: &mut TestAppContext) {
         prompt: "Check the build".into(),
         runs_at: None,
         planned_at: None,
+        after_limit: false,
     };
     let past = ScheduledJob {
         recurring: false,
@@ -654,6 +655,7 @@ async fn archiving_a_session_with_a_job_asks_first(cx: &mut TestAppContext) {
         prompt: "Check the build".into(),
         runs_at: None,
         planned_at: None,
+        after_limit: false,
     };
     agents.update_in(cx, |agents, window, cx| {
         let jobs = Some(vec![job.clone()]);

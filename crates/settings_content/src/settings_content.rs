@@ -507,8 +507,8 @@ pub struct SettingsContent {
     // Settings related to calls in Zed
     pub calls: Option<CallSettingsContent>,
 
-    /// Settings for efficiency mode, which lowers the CPU priority and power use
-    /// of Feather while none of its windows is active (Windows only).
+    /// Settings for efficiency mode, which lowers the power use of Feather while
+    /// none of its windows is active (Windows only).
     pub efficiency_mode: Option<EfficiencyModeSettingsContent>,
 
     /// Keeps the settings of several computers the same through one archive file.
@@ -962,7 +962,7 @@ pub struct EfficiencyModeSettingsContent {
     /// Whether Feather enters efficiency mode while none of its windows has been
     /// active for `idle_delay_seconds` and no task, debug session, terminal command
     /// or language server work is running. In efficiency mode, Windows runs Feather
-    /// and its idle language servers at low priority with power throttling.
+    /// and its idle language servers with power throttling, at their usual priority.
     ///
     /// Default: true
     pub enabled: Option<bool>,

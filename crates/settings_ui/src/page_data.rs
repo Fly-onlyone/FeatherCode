@@ -10662,7 +10662,7 @@ fn ai_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Prevent Idle Sleep",
-                description: "Whether to keep the system awake while agent sessions are running.",
+                description: "Keep the computer awake while agents work in chats and terminals, or wait for their usage limit to reset.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("agent.prevent_idle_sleep"),

@@ -1648,7 +1648,9 @@
     //
     // Default: never
     "play_sound_when_agent_done": "never",
-    // Whether to keep the system awake while agent threads are running.
+    // Whether to keep the computer awake while agents work: in the chat view, and in a terminal
+    // when they show their state. This is while a turn or a command that an agent started runs, and
+    // until an agent goes on that its usage limit has stopped. The display can still turn off.
     //
     // Default: true
     "prevent_idle_sleep": true,
@@ -2036,9 +2038,9 @@
   "auto_update": true,
   // Efficiency mode (Windows only). While none of Feather's windows is active
   // and no task, debug session, terminal command or language server work is
-  // running, Windows runs Feather and its idle language servers at low priority
-  // with power throttling. An agent that is working does not keep Feather out
-  // of efficiency mode.
+  // running, Windows runs Feather and its idle language servers with power
+  // throttling, at their usual priority. An agent that is working does not keep
+  // Feather out of efficiency mode.
   "efficiency_mode": {
     // Whether to enter efficiency mode.
     "enabled": true,

@@ -565,8 +565,8 @@ mod windows_job {
     }
 }
 
-/// Gives a process started outside `command::new_command` normal priority, so it
-/// does not keep the idle priority it inherits when Feather starts it in efficiency mode.
+/// Gives a process normal priority. For one that inherited an idle priority: Feather itself, or a
+/// process started outside `command::new_command`.
 /// Failures are only logged: the process may already have exited.
 #[cfg(windows)]
 pub fn reset_to_normal_priority(process_id: u32) {

@@ -10,7 +10,11 @@
 #   wait    UserPromptSubmit, waits for a line while it works, then Stop
 #   plan    UserPromptSubmit, then Stop with a job every hour at :23
 #   once    the same with a job that runs one time, three minutes from now
+#   own N   the same with a job for the time after the usage limit, N minutes from now
 #   unplan  UserPromptSubmit, then Stop with no job
+#   limit N a turn that the usage limit ends: StopFailure, with a reset N minutes from now.
+#           The key Escape then cancels the wait, as in Claude Code
+#   resume  goes on after the limit: the notification of Claude Code, 10 seconds of work, Stop
 #   tools   a turn that lists the tools of the MCP server
 #   call TOOL JSON   a turn that calls one of them with these arguments
 #   exit    ends
@@ -78,6 +82,16 @@ function Read-TypedLine {
             continue
         }
         $key = [Console]::ReadKey($true)
+        if ($script:isLimited -and $key.Key -eq 'Escape') {
+            # An escape sequence of the console begins with the same key, and more follows at once.
+            Start-Sleep -Milliseconds 50
+            if (-not [Console]::KeyAvailable) {
+                $script:isLimited = $false
+                Write-Log 'the wait is cancelled'
+                Write-Host 'Automatic continue cancelled'
+                continue
+            }
+        }
         if ($key.KeyChar -eq "`r") {
             Write-Host ''
             # The Escapes of the console tell that the focus went and came back.
@@ -91,6 +105,9 @@ function Read-TypedLine {
         }
     }
 }
+
+# Whether the made-up usage limit is reached.
+$script:isLimited = $false
 
 # Bracketed paste, which Feather waits for before it types a prompt.
 Write-Host -NoNewline "$([char]27)[?2004h"
@@ -255,7 +272,7 @@ if ($resumed) {
 }
 Invoke-Hooks 'SessionStart' @{ source = $(if ($resumed) { 'resume' } else { 'startup' }) }
 Write-Host "Made-up claude, session $session"
-Write-Host 'work N, sub N, ask, wait, plan, once, unplan, tools, call TOOL JSON or exit'
+Write-Host 'work N, sub N, ask, wait, plan, once, own N, unplan, limit N, resume, tools, call TOOL JSON or exit'
 
 while ($true) {
     Write-Host -NoNewline '> '
@@ -304,6 +321,27 @@ while ($true) {
         Write-Log "answer $answer"
         Invoke-Hooks 'PostToolUse' @{ tool_name = 'Bash' }
         Invoke-Hooks 'Stop'
+        Write-Host 'Done.'
+    } elseif ($line -match '^limit\s+(\d{1,4})$') {
+        $time = (Get-Date).AddMinutes([int]$Matches[1])
+        $clock = $time.ToString('h:mmtt', [Globalization.CultureInfo]::InvariantCulture).ToLowerInvariant()
+        Invoke-Hooks 'UserPromptSubmit' @{ prompt = $line }
+        Invoke-Hooks 'StopFailure' @{ error = 'rate_limit'; last_assistant_message = "You've hit your session limit $([char]0xB7) resets $clock" }
+        $script:isLimited = $true
+        Write-Log "limit resets=$($time.ToString('HH:mm'))"
+        Write-Host "Usage limit reached, resets $clock. Escape cancels."
+    } elseif ($line -eq 'resume') {
+        $script:isLimited = $false
+        Invoke-Hooks 'Notification' @{ notification_type = 'quota_auto_resume_fired' }
+        Start-Sleep -Seconds 10
+        Invoke-Hooks 'Stop'
+        Write-Host 'Done.'
+    } elseif ($line -match '^own\s+(\d{1,4})$') {
+        $time = (Get-Date).AddMinutes([int]$Matches[1])
+        Invoke-Hooks 'UserPromptSubmit' @{ prompt = $line }
+        $jobs = @(@{ id = '1a2b3c4d'; schedule = ('{0} {1} * * *' -f $time.Minute, $time.Hour); recurring = $false; prompt = 'The usage limit was reset. Go on.' })
+        Invoke-Hooks 'Stop' @{ session_crons = $jobs }
+        Write-Log "own timer=$($time.ToString('HH:mm'))"
         Write-Host 'Done.'
     } elseif ($line -eq 'plan' -or $line -eq 'once' -or $line -eq 'unplan') {
         Invoke-Hooks 'UserPromptSubmit' @{ prompt = $line }

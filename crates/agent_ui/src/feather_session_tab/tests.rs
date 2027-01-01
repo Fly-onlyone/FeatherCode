@@ -848,6 +848,43 @@ async fn test_a_toast_opens_the_session_without_a_change_of_the_project(cx: &mut
 }
 
 #[gpui::test]
+async fn test_the_tab_of_a_paused_session_says_when_it_goes_on(cx: &mut TestAppContext) {
+    let (window, mut cx) = open_window(cx).await;
+    let cx = &mut cx;
+    let session = save_terminal(path!("/other"), "Elsewhere", cx);
+    let SessionConversation::Terminal(terminal_id) = session else {
+        unreachable!();
+    };
+    let tab = open(&window, session, path!("/other"), true, cx)
+        .await
+        .unwrap();
+    let panel = tab.read_with(cx, |tab, _| tab.panel.upgrade().unwrap());
+    let tooltip = |cx: &mut VisualTestContext| {
+        tab.read_with(cx, |tab, cx| tab.tab_tooltip_text(cx).unwrap().to_string())
+    };
+    open_file(&window.workspace, path!("/shown/file.txt"), cx).await;
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    report(&panel, terminal_id, ReportedState::Done, cx);
+    assert!(is_unread(session, cx));
+    assert!(tooltip(cx).ends_with(" · Finished"));
+
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    panel.update_in(cx, |panel, window, cx| {
+        let resets_at = time_of_jobs() + chrono::TimeDelta::hours(2);
+        panel.report_test_pause(terminal_id, resets_at, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!is_unread(session, cx), "it goes on, and is not done");
+    let text = tooltip(cx);
+    assert!(
+        text.contains(" · Goes on when the usage limit resets, "),
+        "{text}"
+    );
+    report(&panel, terminal_id, ReportedState::Working, cx);
+    assert!(tooltip(cx).ends_with(" · Working"));
+}
+
+#[gpui::test]
 async fn test_archiving_and_deleting_a_session_closes_its_tab(cx: &mut TestAppContext) {
     let (window, mut cx) = open_window(cx).await;
     let cx = &mut cx;

@@ -16,6 +16,11 @@ const LONGEST_PROMPT: usize = 80;
 const GRACE: TimeDelta = TimeDelta::minutes(2);
 /// Claude Code ends a recurring job this long after it was planned.
 const LONGEST_LIFE: TimeDelta = TimeDelta::days(30);
+/// Claude Code goes on "shortly after" its usage limit resets, and the clock of this computer need
+/// not be that of the server.
+const GRACE_AFTER_LIMIT: TimeDelta = TimeDelta::minutes(15);
+/// No agent names a job so: it writes eight letters and digits.
+const LIMIT_RESET: &str = "usage-limit-reset";
 /// What Claude Code runs for `/loop` without a text begins so. The user never wrote it.
 const LOOP_WITHOUT_PROMPT: &str = "<<autonomous-loop";
 
@@ -37,6 +42,10 @@ pub struct ScheduledJob {
     /// later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planned_at: Option<NaiveDateTime>,
+    /// The agent works on with this job after its usage limit has reset. It stands still only
+    /// because of the limit, unlike one that waits for the time of any other job.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_limit: bool,
 }
 
 pub fn now() -> NaiveDateTime {
@@ -82,6 +91,7 @@ impl ScheduledJob {
             prompt: shorten(prompt),
             runs_at,
             planned_at: Some(listed_at),
+            after_limit: !recurring && names_limit_reset(prompt),
         })
     }
 
@@ -94,12 +104,31 @@ impl ScheduledJob {
             prompt: shorten(prompt),
             runs_at: Some(runs_at),
             planned_at: None,
+            after_limit: names_limit_reset(prompt),
         }
+    }
+
+    /// The pause of an agent that has reached its usage limit. It waits as for a job.
+    pub fn limit_reset(resets_at: NaiveDateTime) -> Self {
+        Self {
+            id: LIMIT_RESET.to_owned(),
+            schedule: String::new(),
+            recurring: false,
+            prompt: "Goes on when the usage limit resets".to_owned(),
+            runs_at: Some(resets_at),
+            planned_at: None,
+            after_limit: true,
+        }
+    }
+
+    pub fn is_limit_reset(&self) -> bool {
+        self.id == LIMIT_RESET
     }
 
     /// Whether the agent has run it, has missed it, or has ended it because of its age.
     pub fn is_over(&self, now: NaiveDateTime) -> bool {
         match self.runs_at {
+            Some(runs_at) if self.is_limit_reset() => now > runs_at + GRACE_AFTER_LIMIT,
             Some(runs_at) => now > runs_at + GRACE,
             None => self
                 .planned_at
@@ -143,7 +172,11 @@ impl ScheduledJob {
 
     /// "Scheduled: Check the build, every hour at :23".
     pub fn label(&self, now: NaiveDateTime) -> String {
-        format!("Scheduled: {}, {}", self.prompt, self.when(now))
+        let text = format!("{}, {}", self.prompt, self.when(now));
+        if self.is_limit_reset() {
+            return text;
+        }
+        format!("Scheduled: {text}")
     }
 }
 
@@ -154,6 +187,11 @@ pub fn waiting_jobs(jobs: &[ScheduledJob], now: NaiveDateTime) -> Vec<ScheduledJ
         .take(MOST_JOBS)
         .cloned()
         .collect()
+}
+
+/// The one for which an agent stands still only because of its usage limit.
+pub fn pause_among(jobs: &[ScheduledJob]) -> Option<&ScheduledJob> {
+    jobs.iter().find(|job| job.after_limit)
 }
 
 /// A new list says nothing about the age of its jobs, so those that are known keep theirs.
@@ -167,6 +205,17 @@ pub fn keep_planning_times(jobs: &mut [ScheduledJob], known: &[ScheduledJob]) {
             job.planned_at = Some(job.planned_at.map_or(known, |listed| listed.min(known)));
         }
     }
+}
+
+/// An agent that stops before its usage limit, or that does not go on by itself after it, plans a
+/// job for the time after the reset. Nothing but the words of its prompt tells that job from others.
+fn names_limit_reset(prompt: &str) -> bool {
+    let prompt = prompt.to_lowercase();
+    let mut words = prompt.split(|character: char| !character.is_alphanumeric());
+    let has_reset = words
+        .clone()
+        .any(|word| matches!(word, "reset" | "resets" | "resetting"));
+    has_reset && words.any(|word| matches!(word, "limit" | "limits"))
 }
 
 fn shorten(prompt: &str) -> String {
@@ -220,6 +269,47 @@ mod tests {
         assert!(!job.is_over(at("2026-12-24 15:54")));
         assert!(job.is_over(at("2026-12-24 15:56")));
         assert!(waiting_jobs(&[job], at("2026-12-25 09:00")).is_empty());
+    }
+
+    #[test]
+    fn a_pause_is_over_a_while_after_the_limit_has_reset() {
+        let pause = ScheduledJob::limit_reset(at("2026-12-24 23:45"));
+        assert!(pause.is_limit_reset() && pause.after_limit);
+        assert!(!pause.is_over(at("2026-12-25 00:00")));
+        assert!(pause.is_over(at("2026-12-25 00:01")));
+        for text in [
+            pause.label(at("2026-12-24 20:00")),
+            pause.details(at("2026-12-24 20:00")),
+        ] {
+            assert_eq!(text, "Goes on when the usage limit resets, today at 23:45");
+        }
+    }
+
+    #[test]
+    fn a_job_for_the_time_after_the_limit_is_known_by_its_prompt() {
+        let now = at("2026-12-24 15:10");
+        let waits = |prompt: &str, recurring: bool| {
+            ScheduledJob::new("one", "53 15 * * *", recurring, prompt, now)
+                .unwrap()
+                .after_limit
+        };
+        for prompt in [
+            "The 5-hour limit was reset at 15:50. Go on with the task.",
+            "Timer: read the limit first (window resets at 17:10)",
+            "Go on:\n\nthe usage LIMIT has Reset",
+        ] {
+            assert!(waits(prompt, false), "{prompt}");
+            assert!(!waits(prompt, true), "a repeated look: {prompt}");
+            assert!(ScheduledJob::once("one", prompt, now).after_limit);
+        }
+        for prompt in [
+            "Check the build",
+            "Raise the limit of the pool",
+            "Reset the database",
+            "Look at the unlimited plan and the presets",
+        ] {
+            assert!(!waits(prompt, false), "{prompt}");
+        }
     }
 
     #[test]
@@ -317,6 +407,7 @@ mod tests {
         for job in [
             job("53 15 * * *", false, "2026-12-24 15:10").unwrap(),
             job("23 * * * *", true, "2026-12-24 15:10").unwrap(),
+            ScheduledJob::limit_reset(at("2026-12-24 23:45")),
         ] {
             let text = serde_json::to_string(&job).unwrap();
             assert_eq!(serde_json::from_str::<ScheduledJob>(&text).unwrap(), job);

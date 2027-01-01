@@ -65,7 +65,7 @@ If Claude keeps a session after you closed the window, a notification tells you 
 
 * A kept session that asks you something still ends after 30 minutes without an answer. See [When an agent needs an answer](#when-an-agent-needs-an-answer).
 * An update from the tray waits for a kept session in a closed window, until you choose **Update Now**.
-* The computer must be on and awake.
+* The computer must be on and awake. Feather does not [keep it awake](#what-keeps-the-computer-awake) for a kept session that is idle.
 * This works on Windows only.
 
 ## Scheduled jobs
@@ -77,9 +77,53 @@ A job runs only while its session runs and has nothing else to do. So Feather tr
 * If an agent plans a job after you closed the window, a notification names the job and has a **Stop** button. There is no notification for a job that already waited when you closed the window. The tray application lists both. There is no time limit: Feather stays until the last job has run or you stop the session.
 * After Exit, a restart of Feather or **Stop**, no job runs. When you continue the session, Claude Code brings its scheduled jobs back, but not a loop that chooses its own times. It does not make up for runs that were missed.
 * When you continue in a terminal a session that went on without Feather, Feather reads its jobs from the file in which Claude Code keeps the session. If it cannot find or read that file, it learns about the jobs only when the next turn ends. If you close the window before that, the session goes on in the background. The [tray application](../tray.md) shows it as **Idle. It may have scheduled jobs.** and can stop it. **Exit** ends it. To end such sessions with the window, or to be asked each time, change **Sessions That May Have Scheduled Jobs** in Settings, or `agent.unknown_jobs_on_close` in the settings file: `keep_running`, `end` or `ask`.
-* The computer must be on and awake. Feather does not keep it awake for a waiting job.
+* The computer must be on and awake. Feather does not [keep it awake](#what-keeps-the-computer-awake) for a waiting job, except for one that goes on after a usage limit.
 
 Claude Code ends a recurring job after 30 days.
+
+## Usage limits
+
+When Claude Code in a terminal reaches the usage limit of your plan, it waits and [goes on by itself](https://code.claude.com/docs/en/interactive-mode#wait-for-a-usage-limit-to-reset) after the reset. Feather shows such a session as paused and not as done:
+
+| Where | What you see |
+| --- | --- |
+| List of sessions | A clock with the time of the reset. Hold the pointer over it for the text |
+| Tab of the session | A clock. Its tooltip has the time |
+| [Tray application](../tray.md) | For example **Goes on when the usage limit resets, today at 23:45** |
+| **Exit** | **1 agent is paused until its usage limit resets.** |
+
+You can close the window during the pause. The pause ends:
+
+* when Claude Code goes on, or you send a prompt,
+* when you cancel the wait of Claude Code, with `Esc` or `/rate-limit-options`,
+* 15 minutes after the reset, when Claude Code has given no sign. The session then counts as done.
+
+If Feather cannot read the time of the reset, the pause counts as 5 hours. A limit that resets more than 24 hours later, or that somebody has to raise, is no pause: Claude Code does not go on by itself.
+
+An agent can also plan its own way on: a [scheduled job](#scheduled-jobs) that runs once, after the reset. Feather recognizes it when the prompt of the job has the words "limit" and "reset", and shows its time in the same places.
+
+Feather cannot show a pause:
+
+* **In the chat view.** The turn of Claude Agent ends with the message about the limit, and nothing goes on by itself. Send a prompt after the reset.
+* **For a session that runs outside Feather.** The list most likely shows it as idle.
+* **For the other agents in a terminal.** They do not report a limit.
+
+## What keeps the computer awake
+
+While agents work, Feather keeps Windows from going to sleep for lack of input. This is true for chat sessions and for Claude Code and Codex in a terminal when they [show their state](connect.md#agents-in-a-terminal), also after you closed the window.
+
+| The agent | The computer |
+| --- | --- |
+| Works, or its subagents do | Stays awake |
+| Is done, and a command that it started still runs | Stays awake, also for a development server |
+| Is paused until its usage limit resets, or goes on by its own job after the reset | Stays awake |
+| Waits for your answer | Can sleep |
+| Is idle, or kept running | Can sleep |
+| Waits for any other scheduled job | Can sleep |
+
+The display can still turn off. When you put the computer to sleep yourself, it sleeps. After the last of the work, it stays awake for one more minute.
+
+To turn this off, switch off **Prevent Idle Sleep** in Settings, or set `agent.prevent_idle_sleep` to `false`.
 
 ## Exit
 

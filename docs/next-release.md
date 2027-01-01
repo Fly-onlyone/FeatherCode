@@ -71,3 +71,5 @@ Found by a comparison with their online help. The more a daily user would miss i
 - **More code tools:** find references, and start a run configuration.
 - **`keep_session_running` for agents in the chat view.** The switch of the user works there already.
 - **A kept session from a script:** an option of `--new-session`.
+- **The pause at a usage limit for more sessions.** Feather shows it, and keeps the computer awake for it, only for Claude Code in its own terminals. In the chat view the turn ends with an error that has the time of the reset (`data.resetsAt`), and nothing goes on by itself. A session outside Feather most likely shows as idle. Codex reports no limit.
+- **Sleep, hibernate or shut down when all agents are done,** planned for 1.2.0. It builds on what Feather now knows about pauses.

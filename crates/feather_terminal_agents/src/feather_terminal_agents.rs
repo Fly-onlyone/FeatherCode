@@ -5,6 +5,7 @@ pub mod claude_jobs;
 pub mod claude_sessions;
 mod find;
 mod report;
+mod usage_limit;
 
 pub use find::{candidates, is_below, program_extensions};
 pub use report::{AgentReport, REPORT_PATH_VARIABLE, ReportedState, run_if_invoked};
@@ -25,8 +26,9 @@ const PROMPT_VARIABLE: &str = "FEATHER_AGENT_PROMPT";
 const LONGEST_PROMPT_ARGUMENT: usize = 28_000;
 
 /// https://code.claude.com/docs/en/hooks. Claude Code warns at each start about an event that its
-/// version does not know, so only old events are here. `ExitPlanMode` is not named on purpose:
-/// naming it in a matcher changes what `/plan` does.
+/// version does not know, so only old events are here. A kind of notification that it does not know
+/// only never comes. `ExitPlanMode` is not named on purpose: naming it in a matcher changes what
+/// `/plan` does.
 const CLAUDE_EVENTS: [ClaudeEvent; 10] = [
     ClaudeEvent::new("SessionStart"),
     ClaudeEvent::new("UserPromptSubmit"),
@@ -36,7 +38,8 @@ const CLAUDE_EVENTS: [ClaudeEvent; 10] = [
     ClaudeEvent::in_background("PostToolUseFailure"),
     ClaudeEvent::for_matcher(
         "Notification",
-        "permission_prompt|elicitation_dialog|elicitation_url_dialog|idle_prompt",
+        "permission_prompt|elicitation_dialog|elicitation_url_dialog|idle_prompt|\
+         quota_auto_resume_fired|quota_auto_resume_stale|quota_auto_resume_disabled",
     ),
     ClaudeEvent::new("Stop"),
     ClaudeEvent::new("StopFailure"),
