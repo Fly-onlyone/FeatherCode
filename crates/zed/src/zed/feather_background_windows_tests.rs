@@ -1103,13 +1103,6 @@ fn test_the_tray_knows_the_text_of_a_pause() {
     assert!(!is_limit_pause(&job_text(&hourly_job())));
 }
 
-fn status_file() -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "feather-background-agents-{}.json",
-        uuid::Uuid::new_v4()
-    ))
-}
-
 #[gpui::test]
 async fn test_a_pause_at_the_usage_limit_keeps_the_window(cx: &mut TestAppContext) {
     let path = status_file();
