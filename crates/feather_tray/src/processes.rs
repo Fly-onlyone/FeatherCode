@@ -17,16 +17,21 @@ use windows::{
             CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, WAIT_OBJECT_0,
             WPARAM,
         },
+        Security::{
+            GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType,
+            TokenElevationTypeFull,
+        },
         System::{
             Diagnostics::ToolHelp::{
                 CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
                 TH32CS_SNAPPROCESS,
             },
             Threading::{
-                CreateMutexW, OpenMutexW, OpenProcess, PROCESS_NAME_WIN32,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-                QueryFullProcessImageNameW, SYNCHRONIZATION_SYNCHRONIZE, TerminateProcess,
-                WaitForSingleObject,
+                CreateMutexW, GetCurrentProcess, GetStartupInfoW, OpenMutexW, OpenProcess,
+                OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+                STARTF_TITLEISLINKNAME, STARTUPINFOW, SYNCHRONIZATION_SYNCHRONIZE,
+                TerminateProcess, WaitForSingleObject,
             },
         },
         UI::{
@@ -84,6 +89,40 @@ impl SingleInstance {
         let mutex = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &HSTRING::from(name)) };
         mutex.map(OwnedHandle).is_ok()
     }
+}
+
+/// Whether the user started this process with a shortcut. Windows starts the programs of the
+/// sign-in without one.
+pub fn is_started_by_shortcut() -> bool {
+    let mut startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the pointer is valid for writes.
+    unsafe { GetStartupInfoW(&mut startup) };
+    startup.dwFlags.contains(STARTF_TITLEISLINKNAME)
+}
+
+/// Whether the user gave this process more rights than their other programs have. Where every
+/// program of an account has all rights, there is no difference to keep.
+pub fn runs_as_administrator() -> Result<bool> {
+    let mut token = HANDLE::default();
+    // SAFETY: the pointer is valid for writes. The returned handle gets an owner that closes it.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }?;
+    let token = OwnedHandle(token);
+    let mut elevation = TOKEN_ELEVATION_TYPE::default();
+    let mut length = 0;
+    // SAFETY: the token is open, and `elevation` has the type and the size of what is asked for.
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevationType,
+            Some((&raw mut elevation).cast()),
+            size_of::<TOKEN_ELEVATION_TYPE>() as u32,
+            &mut length,
+        )
+    }?;
+    Ok(elevation == TokenElevationTypeFull)
 }
 
 /// Returns the ids of the processes that run the file `program`, without this process.
@@ -315,6 +354,12 @@ mod tests {
         drop(first);
         assert!(!SingleInstance::is_held(&name));
         Ok(())
+    }
+
+    #[test]
+    fn the_rights_of_this_process_are_known() {
+        assert!(runs_as_administrator().is_ok());
+        assert!(!is_started_by_shortcut());
     }
 
     #[test]

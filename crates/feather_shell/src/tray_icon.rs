@@ -4,14 +4,15 @@
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use feather_background::{TRAY_PROGRAM, TRAY_SHOW_ICON, TRAY_WITH_IDE};
-use gpui::{App, Context, Entity, Task, TaskExt as _, actions};
+use gpui::{App, BackgroundExecutor, Context, Entity, FutureExt as _, Task, TaskExt as _, actions};
 use notifications::status_toast::StatusToast;
 use ui::prelude::*;
-use util::command::{Stdio, new_command};
+use util::command::{Child, Stdio, new_command};
 use workspace::{MultiWorkspace, Workspace};
 
 actions!(
@@ -21,6 +22,9 @@ actions!(
         ShowTrayIcon,
     ]
 );
+
+/// The tray program ends within this time when it does not show the icon.
+const REFUSAL_LIMIT: Duration = Duration::from_secs(1);
 
 pub(crate) fn init(cx: &mut App) {
     after_first_window(cx, |cx| start_with_ide(cx).detach_and_log_err(cx));
@@ -50,12 +54,17 @@ fn start_with_ide(cx: &App) -> Task<Result<()>> {
         if !program.try_exists()? {
             return Ok(());
         }
-        start(&program, TRAY_WITH_IDE)
+        start(&program, TRAY_WITH_IDE)?;
+        Ok(())
     })
 }
 
 fn show_tray_icon(cx: &mut Context<Workspace>) {
-    let started = cx.background_spawn(async { start(&tray_program()?, TRAY_SHOW_ICON) });
+    let executor = cx.background_executor().clone();
+    let started = cx.background_spawn(async move {
+        let program = start(&tray_program()?, TRAY_SHOW_ICON)?;
+        wait_for_refusal(program, &executor).await
+    });
     cx.spawn(async move |workspace, cx| {
         let started = started.await;
         workspace.update(cx, |workspace, cx| {
@@ -64,6 +73,18 @@ fn show_tray_icon(cx: &mut Context<Workspace>) {
         })
     })
     .detach_and_log_err(cx);
+}
+
+/// Returns when the tray program goes on running, or ends because the icon is there already.
+async fn wait_for_refusal(mut program: Child, executor: &BackgroundExecutor) -> Result<()> {
+    if let Ok(status) = program.status().with_timeout(REFUSAL_LIMIT, executor).await {
+        ensure!(
+            status?.success(),
+            "This happens while Feather is being installed or runs as administrator. The reason is in \
+             tray.log."
+        );
+    }
+    Ok(())
 }
 
 fn message(started: &Result<()>) -> String {
@@ -97,11 +118,10 @@ fn tray_program() -> Result<PathBuf> {
     Ok(folder.join("tools").join(TRAY_PROGRAM))
 }
 
-fn start(program: &Path, argument: &str) -> Result<()> {
+fn start(program: &Path, argument: &str) -> Result<Child> {
     let mut command = new_command(program);
     command
         .arg(argument)
-        // Who reads the output of Feather would otherwise wait for the end of the tray program.
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -111,8 +131,7 @@ fn start(program: &Path, argument: &str) -> Result<()> {
     }
     command
         .spawn_independent()
-        .with_context(|| format!("failed to start {}", program.display()))?;
-    Ok(())
+        .with_context(|| format!("failed to start {}", program.display()))
 }
 
 #[cfg(test)]
@@ -158,7 +177,7 @@ mod tests {
     #[test]
     fn a_program_that_is_missing_is_named() {
         let folder = std::env::temp_dir().join("no such installation of Feather");
-        let started = start(&folder.join(TRAY_PROGRAM), TRAY_SHOW_ICON);
+        let started = start(&folder.join(TRAY_PROGRAM), TRAY_SHOW_ICON).map(|_| ());
         let message = message(&started);
         assert!(message.contains("could not be shown"), "{message}");
         assert!(message.contains(TRAY_PROGRAM), "{message}");
