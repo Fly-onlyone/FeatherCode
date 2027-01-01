@@ -7539,7 +7539,18 @@ function Invoke-OverOldGroup {
         $script:openProject = ""
         # Or the next step would start the app again before the setup runs over it.
         $script:stepProject = ""
-        Set-Verdict -Status note -Observed "agent session: $($script:session); settings: $($script:settingsBefore)"
+        # Feather's own update copies the database first; the setup of the next step does not. The app has ended, so its log is in the file.
+        $copied = Invoke-GuestCode -Code @'
+$folder = "$env:LOCALAPPDATA\FeatherCode\db"
+$file = Get-ChildItem $folder -Recurse -Filter db.sqlite | Where-Object { $_.Directory.Name -ne 'backups' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if ($file) {
+    New-Item -ItemType Directory -Force "$folder\backups" | Out-Null
+    Copy-Item -LiteralPath $file.FullName "$folder\backups\__VERSION__.sqlite" -Force
+    $log = Get-Item "$($file.FullName)-wal" -ErrorAction SilentlyContinue
+    "database=$($file.FullName) log=$([int64]$log.Length)"
+}
+'@.Replace('__VERSION__', "$oldVersion")
+        Set-Verdict -Status $(if ($copied -match 'database=.* log=0') { "note" } else { "fail" }) -Observed "agent session: $($script:session); copy of the database: $copied; settings: $($script:settingsBefore)"
     }
 
     Invoke-Step -Id "T52.2" -Title "The candidate over it keeps settings, recent projects, tabs and sessions" -Expect "settings and keymap unchanged; the tabs, the other project and the session are there" -LimitSec 400 {
@@ -7551,14 +7562,30 @@ function Invoke-OverOldGroup {
             -Look "'kept-after' has the tabs of 'kept-before' and the font size; the session in 'kept-sessions'"
     }
 
-    # As "Go Back to This" of the tray does it, with the installer at hand.
-    Invoke-Step -Id "T52.3" -Title "The way back: the published version over the candidate" -Expect "it starts, and the same settings, projects, tabs and session are there" -LimitSec 400 {
+    # The real way back: the tray gets the published version from GitHub and puts its copy of the database in place.
+    Invoke-Step -Id "T52.3" -Title "'Go Back to This' in the tray: the published version again" -Expect "it starts, and the settings, projects, tabs and session of that version are there" -LimitSec 700 {
         Close-AllWindows
         Stop-App
-        $run = Invoke-GuestSetup -Exe $oldSetup -LogName "setup-way-back"
-        $version = Get-ProgramVersion
-        Set-Checks (@(New-Check "the setup of the published version ends well" ($run.Output -match 'setup exit: 0' -and $version -like "$oldVersion*") "$($run.Output) $version") + @(Get-KeptChecks "back")) `
-            -Look "'back-after' has the tabs of 'kept-before' and the font size; the session in 'back-sessions'"
+        $script:openProject = ""
+        Restart-GuestTray
+        $popup = Open-TrayPopup
+        Show-TrayOlderVersions $popup.Window
+        Add-Picture "back-versions"
+        if (-not (Invoke-NamedControl "Go back to version $oldVersion" -ProcessName "feathercode-tray" -TimeoutSec 20)) { throw "the tray offers no $oldVersion`: $($script:seenNames -join ', ')" }
+        Wait-Settled "the question" 2
+        Add-Picture "back-question"
+        $asked = Invoke-NamedControl "Go Back" -ProcessName "feathercode-tray" -TimeoutSec 8
+        $question = $script:seenNames -join ' '
+        $done = Wait-Step "the published version is installed" 300 {
+            if (-not (Test-GuestPath "$($app.Target)\feathercode.exe")) { return $false }
+            $script:backVersion = Get-ProgramVersion
+            $script:backVersion -like "$oldVersion*" -and -not (Test-GuestProcess "auto_update_helper")
+        }
+        Hold-For 10 -Reason "T52.3: the tray finishes its work"
+        Add-Picture "back-installed"
+        Set-Checks (@((New-Check "the tray asks first" $asked $question),
+                (New-Check "version $oldVersion is installed" $done $script:backVersion)) + @(Get-KeptChecks "back")) `
+            -Look "'back-after' has the tabs of 'kept-before' and the font size; the session in 'back-sessions'" -Output ((Get-TrayLog) -join "`n")
     }
 
     Stop-App
