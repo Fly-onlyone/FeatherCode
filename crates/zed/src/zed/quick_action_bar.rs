@@ -92,12 +92,12 @@ impl QuickActionBar {
         if new_show != self.show {
             self.show = new_show;
             cx.emit(ToolbarItemEvent::ChangeLocation(
-                self.get_toolbar_item_location(cx),
+                self.get_toolbar_item_location(),
             ));
         }
     }
 
-    fn get_toolbar_item_location(&self, cx: &App) -> ToolbarItemLocation {
+    fn get_toolbar_item_location(&self) -> ToolbarItemLocation {
         if self.show && self.active_editor().is_some() {
             ToolbarItemLocation::PrimaryRight
         } else {
@@ -826,6 +826,6 @@ impl ToolbarItemView for QuickActionBar {
                     }));
             }
         }
-        self.get_toolbar_item_location(cx)
+        self.get_toolbar_item_location()
     }
 }
