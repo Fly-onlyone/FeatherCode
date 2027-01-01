@@ -4,7 +4,7 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
-# The groups T5 to T14 are in feature-groups.ps1, T15 to T57 in
+# The groups T5 to T14 are in feature-groups.ps1, T15 to T58 in
 # package-groups.ps1. Each installs the app when it is missing and starts it by
 # itself, so each can be chosen alone, as -Only T9. The minutes are estimates for
 # one run, on top of about 3.5 minutes for the restored guest with A1, C1b, E1 and
@@ -92,6 +92,8 @@
 #   T57  limit 100, not measured: the code tools with rust-analyzer, vtsls,
 #        basedpyright and ruff, and after a window with a kept session is closed. It
 #        needs the internet, as T45, and waits 10 minutes for a server to end.
+#   T58  limit 45, not measured: the pause of an agent at its usage limit, with the
+#        made-up claude, and what Windows lists as the reason not to sleep.
 #   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a
 #        terminal tab: New Session in the toolbar, its states in the list at the
 #        left, a closed tab, Alt+F4 while it works, the conversation continued, a
