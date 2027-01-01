@@ -16,7 +16,9 @@ use crate::{
 use ::feather_agent_tools::{
     AgentToolsSettings, Registration, SERVER_NAME, TOOLS_WITHOUT_QUESTION, ToolSession,
 };
-use ::feather_schedules::{ScheduledJob, keep_planning_times, now, waiting_jobs};
+use ::feather_schedules::{
+    ScheduledJob, Time, keep_planning_times, now, pause_among, waiting_jobs,
+};
 use agent_servers::TerminalCommands;
 use chrono::Local;
 use feather_terminal_agents::{
@@ -49,6 +51,11 @@ const CHECK_DELAY: Duration = Duration::from_secs(10);
 const QUIET_TIME: Duration = Duration::from_secs(5);
 /// How often the end of a keep is looked at. A timer can stand still while the computer sleeps.
 const KEEP_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+/// As `KEEP_CHECK_INTERVAL`, for the end of a pause at the usage limit.
+const PAUSE_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+/// Claude Code writes it when the user ends its wait for the usage limit, and reports nothing.
+/// https://code.claude.com/docs/en/interactive-mode#cancel-the-wait
+const WAIT_CANCELLED: &str = "Automatic continue cancelled";
 /// Set once an agent that asks before it reports has reported.
 const REPORTS_KEY_PREFIX: &str = "feather_terminal_agent_reports";
 
@@ -119,6 +126,10 @@ struct AgentSession {
     /// The conversation went on without Feather before, so what its agent has planned is known only
     /// from the file of its session, or else at the end of the next turn.
     may_have_jobs: bool,
+    /// The usage limit has ended the turn, and resets at this time.
+    limit_resets_at: Option<Time>,
+    /// Says when a pause has passed without a sign of the agent.
+    pause_end: Option<Task<()>>,
     /// The turn has ended while background agents still work. A key that stops a turn leaves them
     /// running.
     has_background_agents: bool,
@@ -187,6 +198,8 @@ impl AgentSession {
             commands: TerminalCommands::default(),
             jobs: Vec::new(),
             may_have_jobs: false,
+            limit_resets_at: None,
+            pause_end: None,
             has_background_agents: false,
             keep: None,
             conversation_began: None,
@@ -203,6 +216,16 @@ impl AgentSession {
         let remembered = remembered_jobs(conversation, cx);
         self.may_have_jobs = remembered.is_none() && self.agent.plans_jobs();
         self.jobs = remembered.unwrap_or_default();
+    }
+
+    /// What the agent waits for. The pause at the usage limit comes first.
+    fn waiting_jobs(&self) -> Vec<ScheduledJob> {
+        let pause = self.limit_resets_at.map(ScheduledJob::limit_reset);
+        let jobs = pause
+            .into_iter()
+            .chain(self.jobs.iter().cloned())
+            .collect::<Vec<_>>();
+        waiting_jobs(&jobs, now())
     }
 
     fn is_busy(&self) -> bool {
@@ -1011,9 +1034,12 @@ impl AgentPanel {
             ReportedState::Ready => Some(TerminalAgentState::Ready),
             ReportedState::Working | ReportedState::Answered => Some(TerminalAgentState::Working),
             ReportedState::Waiting => Some(TerminalAgentState::Waiting),
-            ReportedState::Done | ReportedState::Failed => Some(TerminalAgentState::Done),
+            ReportedState::Done | ReportedState::Failed | ReportedState::Paused => {
+                Some(TerminalAgentState::Done)
+            }
             ReportedState::Ended => None,
         };
+        session.limit_resets_at = report.limit_resets_at;
         let state = session.state;
         session.program = match state {
             Some(_) => Program::Runs,
@@ -1052,6 +1078,9 @@ impl AgentPanel {
             }
             session.jobs = jobs;
         }
+        // The agent names its jobs only when a turn ends in good order.
+        let has_cut_turn = matches!(report.state, ReportedState::Failed | ReportedState::Paused)
+            && session.agent.plans_jobs();
         if state == Some(TerminalAgentState::Working) && previous != state {
             session
                 .commands
@@ -1066,8 +1095,11 @@ impl AgentPanel {
         }
         if is_new_conversation {
             self.persist_terminal_metadata(terminal_id, cx);
-            self.read_unknown_jobs(terminal_id, cx);
         }
+        if is_new_conversation || has_cut_turn {
+            self.read_jobs(terminal_id, has_cut_turn, cx);
+        }
+        self.watch_pause(terminal_id, cx);
         if let Some(total) = report
             .total_cost_usd
             .and_then(|total| StoredCost::from_amount(total, "USD".into(), CostSource::Agent))
@@ -1088,6 +1120,7 @@ impl AgentPanel {
             ReportedState::Answered => Some("Answered, background agents still work"),
             ReportedState::Done => Some("Finished"),
             ReportedState::Failed => Some("Agent stopped because of an error"),
+            ReportedState::Paused => Some("Paused until the usage limit resets"),
             _ => None,
         };
         self.agent_state_changed(terminal_id, message, window, cx);
@@ -1326,14 +1359,16 @@ async fn jobs_in_session_file(fs: &dyn Fs, file: &Path) -> Result<Vec<ScheduledJ
 
 impl AgentPanel {
     /// Reads the jobs that are not known from the file of the session, so that an idle agent does not
-    /// count as one that may have jobs until its next turn ends.
-    fn read_unknown_jobs(&mut self, terminal_id: TerminalId, cx: &mut Context<Self>) {
+    /// count as one that may have jobs until its next turn ends. `anew` is for those that the agent
+    /// has planned since it named them last.
+    fn read_jobs(&mut self, terminal_id: TerminalId, anew: bool, cx: &mut Context<Self>) {
         let Some(session) = self.terminal_agents.sessions.get(&terminal_id) else {
             return;
         };
-        if !session.may_have_jobs {
+        if !session.may_have_jobs && !anew {
             return;
         }
+        let report_time = session.report_time;
         let (Some(conversation), Some(claude_folder)) =
             (session.conversation.clone(), folder_of_claude_code(cx))
         else {
@@ -1368,7 +1403,7 @@ impl AgentPanel {
                     // What a report has said meanwhile is newer than the file.
                     .filter(|session| {
                         session.file_id == file_id
-                            && session.may_have_jobs
+                            && (session.may_have_jobs || session.report_time == report_time)
                             && session.conversation.as_ref() == Some(&conversation)
                     });
                 let Some(session) = session else {
@@ -1377,12 +1412,54 @@ impl AgentPanel {
                 session.may_have_jobs = false;
                 remember_jobs(&conversation, &jobs, cx);
                 session.jobs = jobs;
+                this.watch_pause(terminal_id, cx);
                 cx.emit(AgentPanelEvent::EntryChanged);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+}
+
+// A pause at the usage limit.
+
+impl AgentPanel {
+    /// What the agent of a session waits for when its usage limit has stopped it: the reset, or a
+    /// job that it has planned for the time after.
+    pub(crate) fn pause_of_agent(&self, terminal_id: TerminalId) -> Option<ScheduledJob> {
+        let session = self.terminal_agents.sessions.get(&terminal_id)?;
+        if session.state?.work() != ThreadWork::Idle {
+            return None;
+        }
+        pause_among(&session.waiting_jobs()).cloned()
+    }
+
+    /// Nothing else says that the time of a pause has passed.
+    fn watch_pause(&mut self, terminal_id: TerminalId, cx: &mut Context<Self>) {
+        let is_paused = self.pause_of_agent(terminal_id).is_some();
+        let Some(session) = self.terminal_agents.sessions.get_mut(&terminal_id) else {
+            return;
+        };
+        session.pause_end = is_paused.then(|| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(PAUSE_CHECK_INTERVAL).await;
+                    let is_over = this.update(cx, |this, cx| {
+                        let is_over = this.pause_of_agent(terminal_id).is_none();
+                        if is_over {
+                            cx.emit(AgentPanelEvent::EntryChanged);
+                            cx.notify();
+                        }
+                        is_over
+                    });
+                    // Without its panel, the terminal is gone as well.
+                    if is_over.unwrap_or(true) {
+                        return;
+                    }
+                }
+            })
+        });
     }
 }
 
@@ -1491,10 +1568,25 @@ impl AgentPanel {
             self.agent_ended(terminal_id, window, cx);
             return;
         }
-        let was_interrupted = session.state == Some(TerminalAgentState::Working)
-            && !session.has_background_agents
-            && input.interruptions != session.input.interruptions;
-        if !was_interrupted {
+        let was_interrupted = input.interruptions != session.input.interruptions;
+        if was_interrupted && session.limit_resets_at.is_some() {
+            // The same key also closes a list or empties the input, and the wait goes on.
+            let says_so = self.terminals.get(&terminal_id).is_some_and(|terminal| {
+                let terminal = terminal.view.read(cx).terminal().read(cx);
+                terminal.get_content().contains(WAIT_CANCELLED)
+            });
+            if says_so && let Some(session) = self.terminal_agents.sessions.get_mut(&terminal_id) {
+                session.input = input;
+                session.limit_resets_at = None;
+                self.watch_pause(terminal_id, cx);
+                self.agent_state_changed(terminal_id, None, window, cx);
+            }
+            return;
+        }
+        if !was_interrupted
+            || session.state != Some(TerminalAgentState::Working)
+            || session.has_background_agents
+        {
             return;
         }
         let is_quiet = session
@@ -1660,7 +1752,7 @@ impl AgentPanel {
                     agent: session.agent.name.into(),
                     title: terminal.title(cx),
                     work,
-                    jobs: waiting_jobs(&session.jobs, now()),
+                    jobs: session.waiting_jobs(),
                     may_have_jobs: session.may_have_jobs,
                     kept: KeptRunning {
                         by_user: is_kept_by_user,
@@ -1833,6 +1925,27 @@ impl AgentPanel {
         self.report_test_jobs(terminal_id, state, jobs, window, cx);
     }
 
+    /// The usage limit has ended the turn, and resets at this time.
+    pub fn report_test_pause(
+        &mut self,
+        terminal_id: TerminalId,
+        limit_resets_at: Time,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.terminal_agents.sessions.get(&terminal_id);
+        let report = AgentReport {
+            state: ReportedState::Paused,
+            conversation: Some("conversation-1".to_string()),
+            time: session.map_or(0, |session| session.report_time) + 1,
+            total_cost_usd: None,
+            jobs: session.map(|session| session.jobs.clone()),
+            conversation_began: session.and_then(|session| session.conversation_began),
+            limit_resets_at: Some(limit_resets_at),
+        };
+        self.apply_report(terminal_id, report, window, cx);
+    }
+
     /// Without jobs, the agent has not said yet which it has.
     pub fn report_test_jobs(
         &mut self,
@@ -1851,6 +1964,7 @@ impl AgentPanel {
             total_cost_usd: None,
             jobs,
             conversation_began: session.and_then(|session| session.conversation_began),
+            limit_resets_at: None,
         };
         self.apply_report(terminal_id, report, window, cx);
     }

@@ -7,7 +7,7 @@ use agent_ui::{Agent, AgentSessionTab, KEEP_RUNNING_ICON, SessionConversation, S
 use chrono::Utc;
 use collections::{HashMap, HashSet};
 use editor::{Editor, EditorEvent};
-use feather_schedules::ScheduledJob;
+use feather_schedules::{ScheduledJob, pause_among};
 use feather_shell::{FocusFilter, empty_state, filter_field, tree_row, tree_side_padding};
 use feather_terminal_agents::TerminalAgent;
 use gpui::{
@@ -830,9 +830,18 @@ impl AgentSessionsPanel {
         } else {
             list.waiting_jobs(conversation)
         };
-        if !jobs.is_empty() {
+        if jobs.iter().any(|job| !job.is_limit_reset()) {
             spoken.push_str(", waits for its next scheduled run");
         }
+        let now = feather_schedules::now();
+        for pause in jobs.iter().filter(|job| job.is_limit_reset()) {
+            spoken.push_str(", ");
+            spoken.push_str(&pause.label(now));
+        }
+        // Only then does the time say when the work goes on.
+        let goes_on_at = pause_among(&jobs)
+            .and_then(|pause| pause.runs_at)
+            .map(|time| time.format("%H:%M").to_string());
         let kept = if session.is_busy() {
             Vec::new()
         } else {
@@ -896,14 +905,21 @@ impl AgentSessionsPanel {
             .gap_2()
             .when(!jobs.is_empty(), |this| {
                 this.child(
-                    div()
+                    h_flex()
                         .id(("agent-session-jobs", index))
                         .debug_selector(move || format!("agent-session-jobs-{index}"))
+                        .gap_1()
                         .child(
                             Icon::new(IconName::Clock)
                                 .size(IconSize::XSmall)
                                 .color(Color::Muted),
                         )
+                        .children(goes_on_at.map(|time| {
+                            Label::new(time)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .single_line()
+                        }))
                         .tooltip(Tooltip::text(jobs_text(&jobs))),
                 )
             })
@@ -1217,8 +1233,15 @@ fn shown_session(workspace: &Workspace, cx: &App) -> Option<SessionConversation>
 /// What the agent will do by itself, and when.
 fn jobs_text(jobs: &[ScheduledJob]) -> String {
     let now = feather_schedules::now();
-    std::iter::once("Waits for its next scheduled run:".to_owned())
-        .chain(jobs.iter().map(|job| job.details(now)))
+    let (pauses, jobs) = jobs
+        .iter()
+        .partition::<Vec<_>, _>(|job| job.is_limit_reset());
+    let heading = (!jobs.is_empty()).then(|| "Waits for its next scheduled run:".to_owned());
+    pauses
+        .into_iter()
+        .map(|pause| pause.label(now))
+        .chain(heading)
+        .chain(jobs.into_iter().map(|job| job.details(now)))
         .collect::<Vec<_>>()
         .join("\n")
 }
