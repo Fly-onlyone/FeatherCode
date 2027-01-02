@@ -173,9 +173,15 @@ fn find_here(
         .flatten()
         .context("This window cannot open a project.")?;
     let multi_workspace = multi_workspace.read(cx);
-    // A session that began without a project has no folder.
+    // A session that began without a project has no folder. Its workspace can be in the background.
     if project.folders.is_empty() {
-        return Ok(Some(multi_workspace.workspace().clone()));
+        let displayed = multi_workspace.workspace();
+        let found = if displayed.read(cx).root_paths(cx).is_empty() {
+            None
+        } else {
+            multi_workspace.workspace_for_paths(&project.folders, None, cx)
+        };
+        return Ok(Some(found.unwrap_or_else(|| displayed.clone())));
     }
     let found = multi_workspace.workspace_for_paths(&project.folders, project.remote.as_ref(), cx);
     if found.is_none() {
@@ -212,11 +218,7 @@ enum UnloadCheck {
 
 /// Unloads a project of the background some time after its last tab closed, as soon as nothing of
 /// it works, waits, or would be lost.
-pub(super) fn unload_when_unused(
-    workspace: &WeakEntity<Workspace>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub fn unload_when_unused(workspace: &WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
     if matches!(check_unload(workspace, window, cx), UnloadCheck::Stop) {
         return;
     }
@@ -281,10 +283,11 @@ fn check_unload(
         return UnloadCheck::Stop;
     }
     let panel = workspace.read(cx).panel::<AgentPanel>(cx);
-    if panel
-        .as_ref()
-        .is_some_and(|panel| panel.read(cx).has_session_tabs())
-    {
+    if panel.as_ref().is_some_and(|panel| {
+        panel
+            .read(cx)
+            .has_reachable_tabs(multi_workspace.read(cx), cx)
+    }) {
         return UnloadCheck::Stop;
     }
     // Without a window, other rules decide what ends.
@@ -352,6 +355,13 @@ fn unload(workspace: &WeakEntity<Workspace>, window: &Window, cx: &mut App) {
         .upgrade()
         .zip(window.root::<MultiWorkspace>().flatten())
     {
+        // The user still has to read how an agent ended.
+        if let Some(panel) = workspace.read(cx).panel::<AgentPanel>(cx) {
+            let sessions = panel.read(cx).loaded_sessions(cx);
+            for session in sessions {
+                session.keep_final_notification(&panel, cx);
+            }
+        }
         multi_workspace.update(cx, |multi_workspace, cx| {
             multi_workspace.unload_background(&workspace, cx);
         });

@@ -80,7 +80,7 @@ pub use crate::agent_panel::{
     ClosedWindowsGoOn, KEEP_RUNNING_ICON, KeptRunning, PanelSession, RunsElsewhere,
     SessionConversation, SessionProject, SessionTabHeader, SessionTerminal, TerminalAgentState,
     TerminalId, TextDelivery, ThreadTitleRegenerationResult, can_keep_running, keep_entry,
-    load_project, open_session,
+    load_project, open_session, unload_when_unused,
 };
 use crate::agent_registry_ui::AgentRegistryPage;
 pub use crate::feather_session_store::{

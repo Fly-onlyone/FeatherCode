@@ -23,6 +23,21 @@ pub struct HiddenWindowHooks {
     pub may_restart: fn(&mut App) -> Task<bool>,
     /// Ends the agents in good order, right before the process ends.
     pub before_restart: fn(&mut App) -> Task<()>,
+    /// Asks before projects leave a window while their agents work. The answer holds the projects
+    /// that stay loaded in the background for their agents, and `None` keeps all of them open.
+    pub may_leave: fn(LeavingProjects, &mut App) -> Task<Option<Vec<Entity<Workspace>>>>,
+    /// Called when no question is left. Ends the agents of `workspaces`, and everything but the
+    /// agents in `going_on`.
+    pub before_leaving: fn(LeavingProjects, going_on: Vec<Entity<Workspace>>, &mut App) -> Task<()>,
+}
+
+/// Projects that close while their window stays.
+#[derive(Clone)]
+pub struct LeavingProjects {
+    pub window: WindowHandle<MultiWorkspace>,
+    pub workspaces: Vec<Entity<Workspace>>,
+    /// `false` when their folders are deleted next.
+    pub can_go_on: bool,
 }
 
 struct HiddenWindows {
@@ -147,6 +162,34 @@ pub(crate) async fn may_close(
     match question {
         Some(question) => question.await,
         None => true,
+    }
+}
+
+pub(crate) async fn may_leave(
+    leaving: &LeavingProjects,
+    cx: &mut AsyncApp,
+) -> Option<Vec<Entity<Workspace>>> {
+    let question = cx.update(|cx| {
+        let hook = cx.try_global::<HiddenWindows>()?.hooks.may_leave;
+        Some(hook(leaving.clone(), cx))
+    });
+    match question {
+        Some(question) => question.await,
+        None => Some(Vec::new()),
+    }
+}
+
+pub(crate) async fn before_leaving(
+    leaving: LeavingProjects,
+    going_on: Vec<Entity<Workspace>>,
+    cx: &mut AsyncApp,
+) {
+    let task = cx.update(|cx| {
+        let hook = cx.try_global::<HiddenWindows>()?.hooks.before_leaving;
+        Some(hook(leaving, going_on, cx))
+    });
+    if let Some(task) = task {
+        task.await;
     }
 }
 

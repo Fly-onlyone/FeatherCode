@@ -14,10 +14,10 @@ use gpui::{
     UpdateGlobal as _, VisualTestContext,
 };
 use serde_json::json;
-use settings::{SettingsStore, UnknownJobsOnClose};
+use settings::{OpenProjectIn, SettingsStore, UnknownJobsOnClose};
 use std::{cell::RefCell, sync::Arc, sync::atomic::AtomicUsize};
 use util::path;
-use workspace::{CloseWindow, OpenMode, WorkspaceMatching};
+use workspace::{CloseProject, CloseWindow, OpenMode, RemovalIntent, WorkspaceMatching};
 
 /// No process has this id, so ending it does nothing.
 const NO_PROCESS: u32 = u32::MAX - 3;
@@ -294,6 +294,53 @@ impl TestProject {
             })
             .unwrap();
         cx.run_until_parked();
+    }
+
+    /// Closes the project on the screen. The window stays.
+    fn close_project(&self, cx: &mut TestAppContext) {
+        cx.dispatch_action(self.window.into(), CloseProject);
+        cx.run_until_parked();
+    }
+
+    /// As the open dialog does when the setting says that projects open in this window.
+    fn open_in_this_window(&self, path: &str, cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.open_project_in = Some(OpenProjectIn::ThisWindow);
+                });
+            });
+        });
+        self.window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.open_project_from_ui(vec![PathBuf::from(path)], window, cx)
+            })
+            .unwrap()
+            .detach_and_log_err(cx);
+        cx.run_until_parked();
+    }
+
+    /// The workspace on the screen.
+    fn workspace(&self, cx: &mut TestAppContext) -> Entity<Workspace> {
+        self.window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap()
+    }
+
+    fn holds(&self, workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> bool {
+        self.window
+            .read_with(cx, |multi_workspace, _| {
+                multi_workspace.workspaces().any(|held| held == workspace)
+            })
+            .unwrap()
+    }
+
+    fn is_in_background(&self, workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> bool {
+        self.window
+            .read_with(cx, |multi_workspace, _| {
+                multi_workspace.is_in_background(workspace)
+            })
+            .unwrap()
     }
 
     fn is_hidden(&self, cx: &mut TestAppContext) -> bool {
@@ -2309,4 +2356,241 @@ async fn test_side_windows_hide_and_come_back_with_their_window(cx: &mut TestApp
     cx.run_until_parked();
     wait(Duration::from_secs(70), cx);
     assert!(cx.windows().is_empty());
+}
+
+/// Long enough for a project in the background to close after its agent is done.
+const CLOSING_TIME: Duration = Duration::from_secs(130);
+
+fn chat() -> StubAgentConnection {
+    StubAgentConnection::new().with_supports_load_session(true)
+}
+
+#[gpui::test]
+async fn test_closing_a_project_asks_before_its_agent_ends(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let shop = project.workspace(cx);
+    let connection = chat();
+    let session_id = project.send(&connection, cx);
+
+    project.close_project(cx);
+    let (message, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "1 agent is still working.");
+    assert!(detail.contains("shop"), "{detail}");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(project.workspace(cx), shop);
+    assert!(!project.is_in_background(&shop, cx));
+
+    project.close_project(cx);
+    cx.simulate_prompt_answer("Finish in Background");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_ne!(project.workspace(cx), shop);
+    assert!(project.is_in_background(&shop, cx));
+    assert!(!project.is_hidden(cx));
+    assert!(!starts_language_servers(&shop, cx));
+    // The next start does not restore a project that the user closed.
+    shop.read_with(cx, |workspace, _| assert_eq!(workspace.session_id(), None));
+
+    wait(Duration::from_secs(600), cx);
+    assert!(project.is_in_background(&shop, cx));
+    assert!(connection.take_cancel_calls().is_empty());
+
+    connection.end_turn(session_id, acp_v1::StopReason::EndTurn);
+    cx.run_until_parked();
+    wait(CLOSING_TIME, cx);
+    assert!(!project.holds(&shop, cx));
+}
+
+#[gpui::test]
+async fn test_the_agents_of_a_closed_project_stop_when_the_user_says_so(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let shop = project.workspace(cx);
+    let connection = chat();
+    project.send(&connection, cx);
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Waiting), cx);
+
+    project.close_project(cx);
+    let (message, _) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "2 agents are still working.");
+    cx.simulate_prompt_answer("Stop Agents and Close");
+    cx.run_until_parked();
+    wait(STOP_TIMEOUT, cx);
+    assert_eq!(connection.take_cancel_calls().len(), 1);
+    assert!(!project.has_terminal(terminal_id, cx));
+    assert!(!project.holds(&shop, cx));
+    assert!(project.is_open(cx));
+}
+
+#[gpui::test]
+async fn test_this_window_lets_an_agent_go_on_and_finds_it_again(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    fixture
+        .app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/blog"), json!({ "b.txt": "" }))
+        .await;
+    let shop = project.workspace(cx);
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Working), cx);
+
+    project.open_in_this_window(path!("/blog"), cx);
+    assert!(cx.has_pending_prompt());
+    assert_eq!(project.workspace(cx), shop);
+    cx.simulate_prompt_answer("Finish in Background");
+    cx.run_until_parked();
+    let blog = project.workspace(cx);
+    assert_eq!(
+        blog.read_with(cx, |workspace, cx| workspace.root_paths(cx)),
+        [Arc::from(std::path::Path::new(path!("/blog")))]
+    );
+    assert!(project.is_in_background(&shop, cx));
+    assert!(project.has_terminal(terminal_id, cx));
+
+    project.open_in_this_window(path!("/shop"), cx);
+    assert!(
+        !cx.has_pending_prompt(),
+        "nothing works in the other project"
+    );
+    assert_eq!(project.workspace(cx), shop);
+    assert!(!project.is_in_background(&shop, cx));
+    assert!(project.has_terminal(terminal_id, cx));
+    assert!(starts_language_servers(&shop, cx));
+    assert!(!project.holds(&blog, cx));
+}
+
+#[gpui::test]
+async fn test_a_kept_session_goes_on_without_a_question_when_its_project_closes(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let shop = project.workspace(cx);
+    let terminal_id = project.open_agent_terminal(Some(ReportedState::Done), cx);
+    let other = project.open_agent_terminal(Some(ReportedState::Done), cx);
+    let conversation = SessionConversation::Terminal(terminal_id);
+    set_kept(conversation, true, cx);
+
+    project.close_project(cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(project.is_in_background(&shop, cx));
+    assert!(project.has_terminal(terminal_id, cx));
+    assert!(!project.has_terminal(other, cx));
+    wait(Duration::from_secs(600), cx);
+    assert!(project.is_in_background(&shop, cx));
+
+    set_kept(conversation, false, cx);
+    wait(CLOSING_TIME, cx);
+    assert!(!project.holds(&shop, cx));
+}
+
+#[gpui::test]
+async fn test_a_project_without_a_working_agent_closes_without_a_question(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let shop = project.workspace(cx);
+    project.send_and_finish(&chat(), cx);
+    project.open_agent_terminal(Some(ReportedState::Done), cx);
+
+    project.close_project(cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(!project.holds(&shop, cx));
+}
+
+#[gpui::test]
+async fn test_an_agent_does_not_go_on_in_a_folder_that_is_deleted(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let shop = project.workspace(cx);
+    project.open_agent_terminal(Some(ReportedState::Working), cx);
+    let remove = |cx: &mut TestAppContext| {
+        let removing = project
+            .window
+            .update(cx, |multi_workspace, window, cx| {
+                multi_workspace.remove([shop.clone()], RemovalIntent::KeepProject, window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        removing
+    };
+
+    let removing = remove(cx);
+    cx.simulate_prompt_answer("Cancel");
+    assert!(!removing.await.unwrap());
+    assert!(project.holds(&shop, cx));
+
+    let removing = remove(cx);
+    cx.simulate_prompt_answer("Stop Agents and Close");
+    assert!(removing.await.unwrap());
+    assert!(!project.holds(&shop, cx));
+}
+
+#[gpui::test]
+async fn test_an_agent_without_a_project_is_asked_about(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    project.close_project(cx);
+    let empty = project.workspace(cx);
+    let panel = empty
+        .read_with(cx, |workspace, cx| workspace.panel::<AgentPanel>(cx))
+        .expect("a window without a project has an agent panel");
+    let without_project = TestProject {
+        window: project.window,
+        panel,
+    };
+    without_project.send(&chat(), cx);
+
+    project.open_in_this_window(path!("/shop"), cx);
+    let (message, _) = cx.pending_prompt().unwrap();
+    assert_eq!(message, "1 agent is still working.");
+    cx.simulate_prompt_answer("Finish in Background");
+    cx.run_until_parked();
+    assert_ne!(project.workspace(cx), empty);
+    assert!(project.is_in_background(&empty, cx));
+}
+
+#[gpui::test]
+async fn test_a_project_in_the_background_does_not_stay_for_its_own_tab(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    cx.update(|cx| {
+        cx.set_global(workspace::SessionTabs {
+            toggle_list: |_, _| {},
+            focus_list: |_, _| {},
+            step: |_, _, _| {},
+        });
+    });
+    let project = fixture.open_new(path!("/shop"), cx).await;
+    let shop = project.workspace(cx);
+    let connection = chat();
+    let session_id = project.send(&connection, cx);
+    let conversation = project.active_thread(cx);
+    cx.update_window(project.window.into(), |_, window, cx| {
+        let folders = PathList::new(&[PathBuf::from(path!("/shop"))]);
+        let session_project = SessionProject {
+            folders,
+            remote: None,
+        };
+        agent_ui::open_session(conversation, session_project, true, window, cx)
+            .detach_and_log_err(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let tabs = shop.read_with(cx, |workspace, cx| {
+        workspace
+            .items_of_type::<agent_ui::AgentSessionTab>(cx)
+            .count()
+    });
+    assert_eq!(tabs, 1);
+
+    project.close_project(cx);
+    cx.simulate_prompt_answer("Finish in Background");
+    cx.run_until_parked();
+    assert!(project.is_in_background(&shop, cx));
+    connection.end_turn(session_id, acp_v1::StopReason::EndTurn);
+    cx.run_until_parked();
+    wait(CLOSING_TIME, cx);
+    assert!(!project.holds(&shop, cx));
 }

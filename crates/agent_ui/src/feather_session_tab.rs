@@ -13,7 +13,7 @@ use crate::{
 };
 use ::feather_schedules::pause_among;
 use acp_thread::SessionCost;
-use background_projects::{unload_when_unused, window_of_project};
+use background_projects::window_of_project;
 use feather_terminal_agents::TerminalAgent;
 use futures::future::Shared;
 use gpui::{AnyView, AnyWindowHandle, EntityId};
@@ -27,7 +27,7 @@ use workspace::{
     session_tabs_enabled,
 };
 
-pub use background_projects::load_project;
+pub use background_projects::{load_project, unload_when_unused};
 
 const REMOTE_PROJECT: &str = "This session is on another computer. Open its project first.";
 const PANEL_TURNED_OFF: &str =
@@ -1789,8 +1789,18 @@ impl AgentPanel {
             .any(|(shown, tab)| *shown == session && tab.is_upgradable())
     }
 
-    pub(super) fn has_session_tabs(&self) -> bool {
-        self.session_tabs.iter().any(|(_, tab)| tab.is_upgradable())
+    /// Whether the user can reach a tab with a session of this panel. Nobody sees the tabs of a
+    /// project that is in the background itself.
+    fn has_reachable_tabs(&self, multi_workspace: &MultiWorkspace, cx: &App) -> bool {
+        self.session_tabs
+            .iter()
+            .filter_map(|(_, tab)| tab.upgrade())
+            .any(|tab| {
+                tab.read(cx)
+                    .shown_in
+                    .upgrade()
+                    .is_none_or(|shown_in| !multi_workspace.is_in_background(&shown_in))
+            })
     }
 
     /// The agent goes on without its tab. Only a thread that was never used goes with it.

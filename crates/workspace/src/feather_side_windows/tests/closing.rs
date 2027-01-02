@@ -1003,6 +1003,8 @@ async fn a_window_that_hides_keeps_the_texts_of_its_side_windows(cx: &mut TestAp
                 show: |_, _| {},
                 may_restart: |_| Task::ready(true),
                 before_restart: |_| Task::ready(()),
+                may_leave: |_, _| Task::ready(Some(Vec::new())),
+                before_leaving: |_, _, _| Task::ready(()),
             },
             cx,
         );

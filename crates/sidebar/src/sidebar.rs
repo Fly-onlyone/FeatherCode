@@ -1069,6 +1069,16 @@ impl Sidebar {
                     }
                     this.schedule_update_entries(false, cx);
                 }
+                MultiWorkspaceEvent::WorkspaceLeftForBackground(workspace) => {
+                    if this
+                        .active_entry
+                        .as_ref()
+                        .is_some_and(|entry| entry.workspace() == workspace)
+                    {
+                        this.active_entry = None;
+                    }
+                    this.schedule_update_entries(false, cx);
+                }
                 MultiWorkspaceEvent::ProjectGroupsChanged => {
                     this.schedule_update_entries(false, cx);
                 }

@@ -117,7 +117,12 @@ impl MultiWorkspace {
         let is_open_here = std::iter::once(self.workspace())
             .chain(self.workspaces())
             .any(|workspace| holds_paths(workspace, &paths, cx));
-        if !holds_a_project(self.workspace(), cx) || is_open_here {
+        // The user closed it while its agent worked, so it takes the place of the one on the screen.
+        let comes_back = choice == OpenProjectIn::ThisWindow
+            && self.workspaces().any(|workspace| {
+                self.is_in_background(workspace) && holds_paths(workspace, &paths, cx)
+            });
+        if !holds_a_project(self.workspace(), cx) || (is_open_here && !comes_back) {
             return self.open_project_as(OpenProjectIn::Attach, paths, window, cx);
         }
         // A project that another window shows is brought to the front, without a question.

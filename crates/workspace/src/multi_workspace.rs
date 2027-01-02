@@ -25,6 +25,7 @@ use ui::{ContextMenu, right_click_menu};
 
 const SIDEBAR_RESIZE_HANDLE_SIZE: Pixels = px(6.0);
 
+use crate::feather_hidden_windows::{self, LeavingProjects};
 use crate::feather_session_tabs::ask_list;
 use crate::open_remote_project_with_existing_connection;
 use crate::{
@@ -113,6 +114,8 @@ pub enum MultiWorkspaceEvent {
     },
     WorkspaceAdded(Entity<Workspace>),
     WorkspaceRemoved(EntityId),
+    /// Feather: the project is closed for the user, and its agents go on.
+    WorkspaceLeftForBackground(Entity<Workspace>),
     ProjectGroupsChanged,
 }
 
@@ -959,6 +962,28 @@ impl MultiWorkspace {
         cx.notify();
     }
 
+    /// Feather: closes the project for the user, while its agents go on. Another workspace has to be
+    /// displayed by now.
+    fn leave_for_background(&mut self, workspace: &Entity<Workspace>, cx: &mut Context<Self>) {
+        let Some(index) = self.held_index(workspace) else {
+            return;
+        };
+        assert_ne!(
+            index,
+            self.displayed_index(),
+            "the displayed workspace must be re-pointed before it leaves"
+        );
+        self.held[index].pinned = false;
+        self.held[index].activated_at = None;
+        let presenter = self.workspace().downgrade();
+        workspace.update(cx, |workspace, _| workspace.enter_background(presenter));
+        self.forget_session_binding(workspace, cx);
+        cx.emit(MultiWorkspaceEvent::WorkspaceLeftForBackground(
+            workspace.clone(),
+        ));
+        cx.notify();
+    }
+
     /// Feather: whether the workspace is held only for its agent sessions.
     pub fn is_in_background(&self, workspace: &Entity<Workspace>) -> bool {
         self.held
@@ -1728,6 +1753,11 @@ impl MultiWorkspace {
         }
         feather_side_windows::main_was_detached(workspace.entity_id(), cx);
         cx.emit(MultiWorkspaceEvent::WorkspaceRemoved(workspace.entity_id()));
+        self.forget_session_binding(workspace, cx);
+    }
+
+    /// The next start does not restore the workspace.
+    fn forget_session_binding(&mut self, workspace: &Entity<Workspace>, cx: &mut Context<Self>) {
         workspace.update(cx, |workspace, _cx| {
             workspace.session_id.take();
             workspace._schedule_serialize_workspace.take();
@@ -2129,6 +2159,7 @@ impl MultiWorkspace {
                 .map(|group| group.key.clone())
         });
 
+        let window_handle = window.window_handle().downcast::<Self>();
         cx.spawn_in(window, async move |this, cx| {
             // Consent phase: run the standard close lifecycle for every
             // workspace being removed. Prompts only; no state changes.
@@ -2143,9 +2174,26 @@ impl MultiWorkspace {
                     return Ok(false);
                 }
             }
+            // Feather: no agent that works ends without a question.
+            let leaving = window_handle.map(|window| LeavingProjects {
+                window,
+                workspaces: workspaces.clone(),
+                // The worktree of a project that is kept is deleted next.
+                can_go_on: intent == RemovalIntent::CloseProject,
+            });
+            let going_on = match &leaving {
+                Some(leaving) => feather_hidden_windows::may_leave(leaving, cx).await,
+                None => Some(Vec::new()),
+            };
+            let Some(going_on) = going_on else {
+                return Ok(false);
+            };
             // Feather: the side windows of a project close before it.
             if !feather_side_windows::close_side_windows_of(&workspaces, cx).await {
                 return Ok(false);
+            }
+            if let Some(leaving) = leaving {
+                feather_hidden_windows::before_leaving(leaving, going_on.clone(), cx).await;
             }
 
             // Edit phase: one synchronous update. Delete the rows, then pick
@@ -2179,7 +2227,7 @@ impl MultiWorkspace {
                         continue;
                     }
                     if this.held_index(workspace).is_some() {
-                        this.detach_workspace(workspace, cx);
+                        this.close_workspace(workspace, &going_on, cx);
                         removed_any = true;
                     }
                 }
@@ -2229,7 +2277,7 @@ impl MultiWorkspace {
                         });
 
                     this.activate(replacement, None, window, cx);
-                    this.detach_workspace(&displayed_workspace, cx);
+                    this.close_workspace(&displayed_workspace, &going_on, cx);
                     removed_any = true;
                 } else if *this.workspace() != original_active
                     && !workspaces.contains(&original_active)
@@ -2264,6 +2312,19 @@ impl MultiWorkspace {
 
             Ok(removed_any)
         })
+    }
+
+    fn close_workspace(
+        &mut self,
+        workspace: &Entity<Workspace>,
+        going_on: &[Entity<Workspace>],
+        cx: &mut Context<Self>,
+    ) {
+        if going_on.contains(workspace) {
+            self.leave_for_background(workspace, cx);
+        } else {
+            self.detach_workspace(workspace, cx);
+        }
     }
 
     pub fn open_project(
@@ -2309,20 +2370,40 @@ impl MultiWorkspace {
                 None
             };
 
+            let window_handle = window.window_handle().downcast::<Self>();
             cx.spawn_in(window, async move |this, cx| {
+                let mut going_on = Vec::new();
                 if let Some(empty_workspace) = empty_workspace.as_ref() {
-                    let should_continue = empty_workspace
+                    let may_close = empty_workspace
                         .update_in(cx, |workspace, window, cx| {
                             workspace.prepare_to_close(CloseIntent::ReplaceWindow, window, cx)
                         })?
-                        .await?
-                        && feather_side_windows::close_side_windows_of(
-                            std::slice::from_ref(empty_workspace),
-                            cx,
-                        )
-                        .await;
-                    if !should_continue {
+                        .await?;
+                    if !may_close {
                         return Ok(empty_workspace.clone());
+                    }
+                    // Feather: an agent can also work without a project.
+                    let leaving = window_handle.map(|window| LeavingProjects {
+                        window,
+                        workspaces: vec![empty_workspace.clone()],
+                        can_go_on: true,
+                    });
+                    if let Some(leaving) = &leaving {
+                        match feather_hidden_windows::may_leave(leaving, cx).await {
+                            Some(workspaces) => going_on = workspaces,
+                            None => return Ok(empty_workspace.clone()),
+                        }
+                    }
+                    let may_close = feather_side_windows::close_side_windows_of(
+                        std::slice::from_ref(empty_workspace),
+                        cx,
+                    )
+                    .await;
+                    if !may_close {
+                        return Ok(empty_workspace.clone());
+                    }
+                    if let Some(leaving) = leaving {
+                        feather_hidden_windows::before_leaving(leaving, going_on.clone(), cx).await;
                     }
                 }
 
@@ -2344,7 +2425,7 @@ impl MultiWorkspace {
                 {
                     this.update(cx, |this, cx| {
                         if this.is_workspace_retained(&empty_workspace) {
-                            this.detach_workspace(&empty_workspace, cx);
+                            this.close_workspace(&empty_workspace, &going_on, cx);
                         }
                     })?;
                 }

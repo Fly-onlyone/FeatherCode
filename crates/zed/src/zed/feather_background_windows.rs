@@ -9,7 +9,7 @@ use super::feather_background_state::{
 use super::feather_keep_awake::{self, needs_computer};
 use acp_thread::{AcpThread, RunningCommand};
 use agent_ui::{
-    AgentPanel, AgentPanelEvent, ClosedWindowsGoOn, PanelSession, ScheduledJob,
+    AgentPanel, AgentPanelEvent, ClosedWindowsGoOn, ConversationView, PanelSession, ScheduledJob,
     SessionConversation, SessionProject, SessionStore, ThreadWork,
     system_notifications::{self, NotificationTag},
 };
@@ -35,7 +35,7 @@ use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
 use util::ResultExt as _;
 use workspace::{
     AppState, MultiWorkspace, MultiWorkspaceEvent, OpenOptions, PathList, Workspace,
-    feather_hidden_windows::{self, HiddenWindowHooks},
+    feather_hidden_windows::{self, HiddenWindowHooks, LeavingProjects},
     feather_side_windows::{close_hidden_side_windows, side_windows_of},
     notifications::DetachAndPromptErr as _,
     session_tabs_enabled,
@@ -233,6 +233,8 @@ fn start(
                 })
             },
             before_restart: |cx| cx.spawn(async |cx| stop_agents(cx).await),
+            may_leave,
+            before_leaving,
         },
         cx,
     );
@@ -258,9 +260,23 @@ fn start(
             }
         })
         .detach();
-        cx.subscribe_self(|multi_workspace, event: &MultiWorkspaceEvent, cx| {
-            if matches!(event, MultiWorkspaceEvent::ActiveWorkspaceChanged { .. }) {
-                wake_language_servers(multi_workspace.workspace(), cx);
+        let window_handle = window.window_handle();
+        cx.subscribe_self(move |multi_workspace, event: &MultiWorkspaceEvent, cx| {
+            match event {
+                MultiWorkspaceEvent::ActiveWorkspaceChanged { .. } => {
+                    wake_language_servers(multi_workspace.workspace(), cx);
+                }
+                MultiWorkspaceEvent::WorkspaceLeftForBackground(workspace) => {
+                    let workspace = workspace.downgrade();
+                    cx.defer(move |cx| {
+                        window_handle
+                            .update(cx, |_, window, cx| {
+                                agent_ui::unload_when_unused(&workspace, window, cx);
+                            })
+                            .log_err();
+                    });
+                }
+                _ => {}
             }
             sessions_changed(cx);
         })
@@ -420,6 +436,18 @@ impl ObservedSession {
         self.waits_for_job() && self.commands.is_empty()
     }
 
+    /// "Fix it · Claude Code · shop"
+    fn name(&self) -> String {
+        let session = &self.session;
+        let name = format!("{} · {}", session.agent, self.project);
+        // Until it has a topic, a session is called like its agent.
+        if session.title == session.agent {
+            name
+        } else {
+            format!("{} · {name}", session.title)
+        }
+    }
+
     fn works(&self) -> bool {
         working_sessions(&[self.report()]) > 0
     }
@@ -518,6 +546,17 @@ async fn wait_for_saved_sessions(cx: &mut AsyncApp) {
     if let Some(loading) = loading {
         loading.await;
     }
+}
+
+/// As `observe`, for some projects of the window.
+async fn observe_projects(
+    window: WindowHandle<MultiWorkspace>,
+    workspaces: &[Entity<Workspace>],
+    cx: &mut AsyncApp,
+) -> Vec<ObservedSession> {
+    let mut sessions = observe(window, cx).await;
+    sessions.retain(|observed| workspaces.contains(&observed.workspace));
+    sessions
 }
 
 async fn observe(window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) -> Vec<ObservedSession> {
@@ -839,14 +878,13 @@ fn window_was_hidden(
     cx.global_mut::<BackgroundWindows>()
         .open
         .retain(|open| open.window != window);
-    let workspaces_without_language_servers = end_work_of_user(window, sessions, cx);
-    for observed in sessions {
-        AnyWindowHandle::from(window)
-            .update(cx, |_, window, cx| {
-                observed.session.send_waiting_message(window, cx);
-            })
-            .log_err();
-    }
+    let workspaces = window
+        .read(cx)
+        .map(|multi_workspace| multi_workspace.workspaces().cloned().collect())
+        .log_err()
+        .unwrap_or_default();
+    let workspaces_without_language_servers =
+        leave_to_agents(window, workspaces, sessions, true, cx);
     cx.global_mut::<BackgroundWindows>()
         .hidden
         .push(HiddenWindow {
@@ -873,6 +911,114 @@ fn window_was_hidden(
     start_watcher(cx);
 }
 
+// Closing a project in a window that stays open.
+
+fn may_leave(leaving: LeavingProjects, cx: &mut App) -> Task<Option<Vec<Entity<Workspace>>>> {
+    cx.spawn(async move |cx| {
+        let window = leaving.window;
+        keep_unknown_jobs(&leaving, cx).await;
+        let sessions = observe_projects(window, &leaving.workspaces, cx).await;
+        let working = sessions
+            .iter()
+            .filter(|observed| observed.session.work != ThreadWork::Idle)
+            .map(ObservedSession::name)
+            .collect::<Vec<_>>();
+        if !working.is_empty() {
+            let choices: &[(&str, ExitChoice)] = if leaving.can_go_on {
+                &[
+                    ("Finish in Background", ExitChoice::FinishInBackground),
+                    ("Stop Agents and Close", ExitChoice::StopAgents),
+                    ("Cancel", ExitChoice::Cancel),
+                ]
+            } else {
+                &[
+                    ("Stop Agents and Close", ExitChoice::StopAgents),
+                    ("Cancel", ExitChoice::Cancel),
+                ]
+            };
+            let message = working_agents(working.len());
+            match choose(window, &message, &working.join("\n"), choices, cx).await {
+                ExitChoice::Cancel => return None,
+                ExitChoice::StopAgents => return Some(Vec::new()),
+                ExitChoice::NothingWorks | ExitChoice::FinishInBackground => {}
+            }
+        }
+        if !leaving.can_go_on {
+            return Some(Vec::new());
+        }
+        let going_on = leaving
+            .workspaces
+            .into_iter()
+            .filter(|workspace| {
+                sessions
+                    .iter()
+                    .any(|observed| observed.workspace == *workspace && observed.works())
+            })
+            .collect();
+        Some(going_on)
+    })
+}
+
+/// Nobody is asked about jobs that are not known when a project closes, but the setting counts.
+async fn keep_unknown_jobs(leaving: &LeavingProjects, cx: &mut AsyncApp) {
+    wait_for_saved_sessions(cx).await;
+    cx.update(|cx| {
+        let setting = BackgroundAgentSettings::get_global(cx).unknown_jobs;
+        if !leaving.can_go_on || setting != UnknownJobsOnClose::KeepRunning {
+            return;
+        }
+        let conversations = sessions_of(leaving.window, cx)
+            .iter()
+            .filter(|observed| {
+                leaving.workspaces.contains(&observed.workspace) && observed.may_have_jobs()
+            })
+            .map(|observed| observed.session.conversation)
+            .collect();
+        answer_for_unknown_jobs(conversations, true, cx);
+    });
+}
+
+fn before_leaving(
+    leaving: LeavingProjects,
+    going_on: Vec<Entity<Workspace>>,
+    cx: &mut App,
+) -> Task<()> {
+    cx.spawn(async move |cx| {
+        let window = leaving.window;
+        let (going_on_sessions, mut ending) = observe_projects(window, &leaving.workspaces, cx)
+            .await
+            .into_iter()
+            .partition::<Vec<_>, _>(|observed| going_on.contains(&observed.workspace));
+        ending.retain(ObservedSession::works);
+        let ids = ending
+            .iter()
+            .map(|observed| observed.id)
+            .collect::<Vec<_>>();
+        for observed in &ending {
+            end_session_and_jobs(window, observed, &ids, cx).await;
+        }
+        let views = ending
+            .iter()
+            .filter_map(|observed| observed.session.view().cloned())
+            .collect::<Vec<_>>();
+        wait_until_idle(&views, cx).await;
+
+        if going_on.is_empty() {
+            return;
+        }
+        cx.update(|cx| {
+            let have_focus = window
+                .read(cx)
+                .is_ok_and(|multi_workspace| going_on.contains(multi_workspace.workspace()));
+            let without_language_servers =
+                leave_to_agents(window, going_on, &going_on_sessions, have_focus, cx);
+            let asleep = &mut cx.global_mut::<BackgroundWindows>().asleep;
+            asleep.retain(|workspace| workspace.upgrade().is_some());
+            asleep.extend(without_language_servers);
+        });
+    })
+}
+
 /// The settings close with the last window, as they do when that window goes away.
 fn close_settings_window(cx: &mut App) {
     for window in feather_hidden_windows::visible_windows(cx) {
@@ -884,20 +1030,40 @@ fn close_settings_window(cx: &mut App) {
     }
 }
 
-/// Ends the terminals, tasks, debug sessions and language servers of the window. Its agents go on
-/// and still edit files through the project.
+/// The user is gone from these projects, and only their agents go on. Returns the workspaces whose
+/// language servers ended.
+fn leave_to_agents(
+    window: WindowHandle<MultiWorkspace>,
+    workspaces: Vec<Entity<Workspace>>,
+    sessions: &[ObservedSession],
+    have_focus: bool,
+    cx: &mut App,
+) -> Vec<WeakEntity<Workspace>> {
+    if have_focus {
+        // A queued message is not sent while its text has the focus.
+        AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| window.blur(cx))
+            .log_err();
+    }
+    let without_language_servers = end_work_of_user(window, workspaces, sessions, cx);
+    for observed in sessions {
+        AnyWindowHandle::from(window)
+            .update(cx, |_, window, cx| {
+                observed.session.send_waiting_message(window, cx);
+            })
+            .log_err();
+    }
+    without_language_servers
+}
+
+/// Ends the terminals, tasks, debug sessions and language servers of these projects. Their agents
+/// go on and still edit files through the project.
 fn end_work_of_user(
     window: WindowHandle<MultiWorkspace>,
+    workspaces: Vec<Entity<Workspace>>,
     sessions: &[ObservedSession],
     cx: &mut App,
 ) -> Vec<WeakEntity<Workspace>> {
-    let Some(workspaces) = window
-        .read(cx)
-        .map(|multi_workspace| multi_workspace.workspaces().cloned().collect::<Vec<_>>())
-        .log_err()
-    else {
-        return Vec::new();
-    };
     // The commands that an agent left running are below its terminal.
     let working_conversations = sessions
         .iter()
@@ -906,8 +1072,6 @@ fn end_work_of_user(
         .collect::<Vec<_>>();
     AnyWindowHandle::from(window)
         .update(cx, |_, window, cx| {
-            // A queued message is not sent while its text has the focus.
-            window.blur(cx);
             let mut without_language_servers = Vec::new();
             for workspace in workspaces {
                 let (panes, run_panel, agent_panel, project) = {
@@ -1669,15 +1833,19 @@ fn show_closing_toast(closes_app: bool, works_and_is_kept: bool, cx: &mut App) {
     });
 }
 
+fn working_agents(count: usize) -> String {
+    match count {
+        1 => "1 agent is still working.".to_string(),
+        _ => format!("{count} agents are still working."),
+    }
+}
+
 fn closing_toast(
     agents: usize,
     closes_app: bool,
     works_and_is_kept: bool,
 ) -> (String, &'static str) {
-    let title = match agents {
-        1 => "1 agent is still working.".to_string(),
-        _ => format!("{agents} agents are still working."),
-    };
+    let title = working_agents(agents);
     let body = match (agents, closes_app) {
         _ if works_and_is_kept => {
             "Feather stays for sessions that are kept running, as long as they are kept."
@@ -2153,12 +2321,7 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
                 observed.works()
             };
             if is_asked_about {
-                let session = &observed.session;
-                let mut name = format!("{} · {}", session.agent, observed.project);
-                // Until it has a topic, a session is called like its agent.
-                if session.title != session.agent {
-                    name = format!("{} · {name}", session.title);
-                }
+                let mut name = observed.name();
                 for job in observed.jobs() {
                     name.push_str(&format!("\n    {}", job.label(agent_ui::time_of_jobs())));
                 }
@@ -2202,7 +2365,6 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
             ("Cancel", ExitChoice::Cancel),
         ],
     };
-    let labels = choices.iter().map(|(label, _)| *label).collect::<Vec<_>>();
     let count = names.len();
     let unknown_count = if asks_about_unknown { unknown.len() } else { 0 };
     let message = match count {
@@ -2219,8 +2381,7 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
         _ if waiting == count => format!("{count} agents wait for their next scheduled runs."),
         _ if paused == count => paused_agents(paused),
         _ if paused > 0 && paused + waiting == count => paused_or_waiting_agents(count),
-        1 => "1 agent is still working.".to_string(),
-        _ => format!("{count} agents are still working."),
+        _ => working_agents(count),
     };
     let goes_on = question == AgentQuestion::Exit && can_hide;
     let consequence = match (has_jobs, has_kept) {
@@ -2273,26 +2434,7 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
             window
         }
     };
-    let answer = window
-        .update(cx, |_, window, cx| {
-            window.activate_window();
-            window.prompt(
-                PromptLevel::Warning,
-                &message,
-                Some(&names.join("\n")),
-                &labels,
-                cx,
-            )
-        })
-        .log_err();
-    let choice = match answer {
-        Some(answer) => answer
-            .await
-            .ok()
-            .and_then(|index| choices.get(index))
-            .map_or(ExitChoice::Cancel, |(_, choice)| *choice),
-        None => ExitChoice::Cancel,
-    };
+    let choice = choose(window, &message, &names.join("\n"), choices, cx).await;
     if choice == ExitChoice::Cancel && visible_window.is_none() {
         feather_hidden_windows::close(window, cx).await.log_err();
     }
@@ -2307,6 +2449,31 @@ async fn ask(question: AgentQuestion, cx: &mut AsyncApp) -> ExitChoice {
         cx.update(|cx| answer_for_unknown_jobs(unknown, keeps, cx));
     }
     choice
+}
+
+/// Without an answer, as when the window is gone, nothing ends.
+async fn choose(
+    window: WindowHandle<MultiWorkspace>,
+    message: &str,
+    detail: &str,
+    choices: &[(&str, ExitChoice)],
+    cx: &mut AsyncApp,
+) -> ExitChoice {
+    let labels = choices.iter().map(|(label, _)| *label).collect::<Vec<_>>();
+    let answer = window
+        .update(cx, |_, window, cx| {
+            window.activate_window();
+            window.prompt(PromptLevel::Warning, message, Some(detail), &labels, cx)
+        })
+        .log_err();
+    match answer {
+        Some(answer) => answer
+            .await
+            .ok()
+            .and_then(|index| choices.get(index))
+            .map_or(ExitChoice::Cancel, |(_, choice)| *choice),
+        None => ExitChoice::Cancel,
+    }
 }
 
 fn answer_for_unknown_jobs(sessions: Vec<SessionConversation>, keeps: bool, cx: &mut App) {
@@ -2370,10 +2537,15 @@ pub(crate) async fn stop_agents(cx: &mut AsyncApp) {
             }
         }
     }
+    wait_until_idle(&stopped, cx).await;
+    workspace::flush_windows_serialization(&windows, cx).await;
+}
+
+async fn wait_until_idle(chats: &[Entity<ConversationView>], cx: &mut AsyncApp) {
     let mut waited = Duration::ZERO;
     while waited < STOP_TIMEOUT
         && cx.update(|cx| {
-            stopped
+            chats
                 .iter()
                 .any(|view| view.read(cx).work(cx) != ThreadWork::Idle)
         })
@@ -2381,7 +2553,6 @@ pub(crate) async fn stop_agents(cx: &mut AsyncApp) {
         cx.background_executor().timer(STOP_CHECK_INTERVAL).await;
         waited += STOP_CHECK_INTERVAL;
     }
-    workspace::flush_windows_serialization(&windows, cx).await;
 }
 
 /// The tray asked, and the user has said there that the agents may end. Files with changes in

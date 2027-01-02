@@ -907,6 +907,8 @@ async fn test_a_script_starts_nothing_where_the_user_would_not_see_it(cx: &mut T
                 show: |_, _| panic!("a script shows no window"),
                 may_restart: |_| Task::ready(true),
                 before_restart: |_| Task::ready(()),
+                may_leave: |_, _| Task::ready(Some(Vec::new())),
+                before_leaving: |_, _, _| Task::ready(()),
             },
             cx,
         );

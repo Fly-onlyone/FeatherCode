@@ -3299,6 +3299,8 @@ mod tests {
                     show: |_, _| panic!("the other project stays closed"),
                     may_restart: |_| Task::ready(true),
                     before_restart: |_| Task::ready(()),
+                    may_leave: |_, _| Task::ready(Some(Vec::new())),
+                    before_leaving: |_, _, _| Task::ready(()),
                 },
                 cx,
             );
