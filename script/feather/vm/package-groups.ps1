@@ -3887,7 +3887,7 @@ Invoke-Git commit -q -m 'vm chrome'
         $menu = New-NameCheck @("Remove from Toolbar", "Add Action to Main Toolbar*", "Customize Toolbar*") "the menu of a toolbar button"
         Add-Picture "toolbar-button-menu"
         Select-Named "Add Action to Main Toolbar*"
-        Send-Text "toggle left dock"
+        Send-Text "toggle left tool windows"
         Send-Keys "enter"
         Wait-ScreenSettled -TimeoutSec 3 -What "the action is chosen"
         if (Get-ControlPoint "OK" 3) { Select-Named "OK" }
