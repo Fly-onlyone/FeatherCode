@@ -617,6 +617,8 @@ impl DebuggerHoverView {
             })
             .child(
                 h_flex()
+                    // Feather: an id, without which the hover color waits for the next drawing.
+                    .id(SharedString::from(row_selector.clone()))
                     .min_w(gpui::relative(1.))
                     .min_h_5()
                     .items_center()

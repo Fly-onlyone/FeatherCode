@@ -7933,7 +7933,13 @@ impl ThreadView {
                             .child(
                                 // Feather: a Material outlined text field, which also sets the
                                 // user's messages apart from the agent's output.
-                                field_shape(div(), editing && editor_focus, cx)
+                                field_shape(
+                                    // An id, without which the hover color waits for the next
+                                    // drawing.
+                                    div().id(("user-message-field", entry_ix)),
+                                    editing && editor_focus,
+                                    cx,
+                                )
                                     .py_3()
                                     .px_2()
                                     .when(is_indented, |this| {
@@ -11949,7 +11955,7 @@ impl ThreadView {
         use_card_layout: bool,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let has_location = tool_call.locations.len() == 1;
         let is_file = matches!(tool_call.kind(), acp_v2::ToolKind::Edit) && has_location;
         let is_subagent_tool_call = tool_call.is_subagent();
@@ -12040,6 +12046,8 @@ impl ThreadView {
         };
 
         h_flex()
+            // Feather: an id, without which the hover color waits for the next drawing.
+            .id(("tool-call-label", entry_ix))
             .relative()
             .w_full()
             .h(window.line_height() - px(2.))

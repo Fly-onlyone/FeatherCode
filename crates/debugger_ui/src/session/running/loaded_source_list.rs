@@ -44,6 +44,8 @@ impl LoadedSourceList {
         };
 
         v_flex()
+            // Feather: an id, without which the hover color waits for the next drawing.
+            .id(("loaded-source", ix))
             .rounded_md()
             .w_full()
             .group("")

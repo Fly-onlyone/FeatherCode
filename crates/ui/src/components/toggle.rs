@@ -241,6 +241,8 @@ impl RenderOnce for Checkbox {
             .justify_center()
             .child(
                 div()
+                    // Feather: an id, without which the hover color waits for the next drawing.
+                    .id((self.id.clone(), "box"))
                     .flex()
                     .flex_none()
                     .justify_center()
@@ -553,6 +555,8 @@ impl RenderOnce for Switch {
                             .size_full()
                             .child(
                                 div()
+                                    // Feather: an id, as in `Checkbox`.
+                                    .id((self.id.clone(), "track"))
                                     .absolute()
                                     .left_px()
                                     .right_px()
