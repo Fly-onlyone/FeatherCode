@@ -7494,8 +7494,11 @@ Add-Type -Namespace VmTest -Name Click -MemberDefinition '
 [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);'
+[void][VmTest.Click]::GetAsyncKeyState(1)
+Set-Content C:\vmtest\click-ready.txt 'ready'
 $end = (Get-Date).AddSeconds(90)
-while (-not ([VmTest.Click]::GetAsyncKeyState(1) -band 0x8000) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 10 }
+# 1: the button was pressed since the last look, also when it is up again.
+while (-not ([VmTest.Click]::GetAsyncKeyState(1) -band 0x8001) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 10 }
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
 while ($clock.Elapsed.TotalSeconds -lt 20) {
     $id = [uint32]0
@@ -7508,8 +7511,9 @@ Set-Content C:\vmtest\click.txt "ms=$($clock.ElapsedMilliseconds)"
         Set-GuestFile "C:\vmtest\click.ps1" $watch
         [void](Open-TrayPopup)
         $row = if (Invoke-NamedControl "Open *Claude Code in *" -ProcessName "feathercode-tray" -NoClick -TimeoutSec 10) { $script:namedPoint }
-        [void](Invoke-GuestCode -Code "Remove-Item C:\vmtest\click.txt -ErrorAction SilentlyContinue; Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\vmtest\click.ps1'; foreach (`$i in 1..[Environment]::ProcessorCount) { Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-Command','`$end=(Get-Date).AddSeconds(40); while((Get-Date) -lt `$end){}' }")
+        [void](Invoke-GuestCode -Code "Remove-Item C:\vmtest\click.txt, C:\vmtest\click-ready.txt -ErrorAction SilentlyContinue; Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\vmtest\click.ps1'; foreach (`$i in 1..[Environment]::ProcessorCount) { Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-Command','`$end=(Get-Date).AddSeconds(40); while((Get-Date) -lt `$end){}' }")
         Hold-For 4 -Reason "T51.13: the load is there and the watcher waits"
+        [void](Wait-GuestFile "C:\vmtest\click-ready.txt" 'ready' 30)
         if ($row) { Send-Click -X $row.X -Y $row.Y }
         Add-Picture "tray-opening"
         $timed = Wait-GuestFile "C:\vmtest\click.txt" 'ms=\d+' 40
