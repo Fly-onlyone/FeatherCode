@@ -11054,9 +11054,9 @@ function Update-Screens($window) {
         for ($number = 0; ; $number++) {
             $mode = New-Mode
             if (-not [VmTest.Screens]::EnumDisplaySettingsA([NullString]::Value, $number, [ref]$mode)) { break }
-            if ($mode.Bits -eq $now.Bits -and $mode.Width -ge 1024 -and $mode.Width -lt $now.Width -and $mode.Height -lt $now.Height) { $other = $mode }
+            if ($mode.Bits -eq $now.Bits -and $mode.Width -ge 800 -and $mode.Height -ge 600 -and $mode.Width -ne $now.Width -and $mode.Height -ne $now.Height) { $other = $mode }
         }
-        if (-not $other) { 'changes=0'; return }
+        if (-not $other) { "changes=0 of $number modes"; return }
         $done = 0
         foreach ($round in 1, 2) {
             foreach ($target in $other, $now) {
@@ -11133,14 +11133,16 @@ function Invoke-RestGroup {
         Start-T53App $project
         Show-Maximized
         Open-InApp "$project\long.txt"
-        $tab = Get-ControlPoint "typed.txt*" 10
-        if (-not $tab) { throw "no tab 'typed.txt'; saw: $($script:seenNames -join ', ')" }
+        # The tabs of the editor have no name for UI Automation. This button changes the whole dock.
+        $button = Get-ControlPoint "Commit" 10
+        $dock = Get-ControlPoint "Left dock" 5
+        if (-not $button -or -not $dock) { throw "no button 'Commit' or no dock; saw: $($script:seenNames -join ', ')" }
         $checks = @(Start-Notepad)
-        # In the corner, away from the tab and from what the watcher looks at.
+        # In the corner, away from the button and from what the watcher looks at.
         $screen = Get-GuestScreenSize
         $place = $script:GuestTypes + "`n" + $script:GuestWindowOf + "`n[void][VmTest.Windows]::SetWindowPos((Get-MainWindow 'notepad'), [IntPtr]::Zero, $($screen.Width - 430), $($screen.Height - 370), 400, 300, 0x14)"
         [void](Invoke-GuestScript -InProcess -TimeoutSec 60 -Script $place)
-        # Looks at the middle of the editor: how long after the click it changes. Above the load, or it would measure itself.
+        # Looks at the first rows of the dock, above the tooltip of the button: how long after the click it changes. Above the load, or it would measure itself.
         $watch = @'
 (Get-Process -Id $PID).PriorityClass = 'High'
 Add-Type -Namespace VmTest -Name Click -MemberDefinition '
@@ -11148,7 +11150,7 @@ Add-Type -Namespace VmTest -Name Click -MemberDefinition '
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
 [void][VmTest.Click]::SetProcessDPIAware()
 Add-Type -AssemblyName System.Drawing
-$area = New-Object System.Drawing.Rectangle __LEFT__, __TOP__, 300, 200
+$area = New-Object System.Drawing.Rectangle __LEFT__, __TOP__, 160, 32
 $picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
 $canvas = [System.Drawing.Graphics]::FromImage($picture)
 function Get-Look {
@@ -11171,20 +11173,20 @@ while ($clock.Elapsed.TotalSeconds -lt 20) {
     Start-Sleep -Milliseconds 10
 }
 Set-Content C:\vmtest\click.txt "ms=$changed"
-'@.Replace('__LEFT__', "$([int]($screen.Width * 0.4))").Replace('__TOP__', "$([int]($screen.Height * 0.3))")
+'@.Replace('__LEFT__', "$($dock.X - 80)").Replace('__TOP__', "82")
         Set-GuestFile "C:\vmtest\click.ps1" $watch
         Hold-For 75 -Reason "T60.1: Feather is without the focus for over a minute"
         $checks += New-PriorityCheck "after 75 s without the focus"
         [void](Invoke-GuestCode -Code "Remove-Item C:\vmtest\click.txt, C:\vmtest\click-ready.txt -Force -ErrorAction SilentlyContinue; foreach (`$i in 1..[Environment]::ProcessorCount) { Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-Command','`$end=(Get-Date).AddSeconds(50); while((Get-Date) -lt `$end){}' }; Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\vmtest\click.ps1'")
         $ready = Wait-GuestFile "C:\vmtest\click-ready.txt" 'still=\w+' 40
-        $checks += New-Check "the editor stands still before the click" ($ready.Value -match 'still=True') $ready.Value
-        Send-Click -X $tab.X -Y $tab.Y
+        $checks += New-Check "the dock stands still before the click" ($ready.Value -match 'still=True') $ready.Value
+        Send-Click -X $button.X -Y $button.Y
         $timed = Wait-GuestFile "C:\vmtest\click.txt" 'ms=-?\d+' 40
         $milliseconds = if ($timed.Value -match 'ms=(-?\d+)') { [int]$Matches[1] } else { -1 }
         Add-Picture "click-under-load"
-        $checks += New-Check "the click on the tab is answered within 1 s" ($milliseconds -ge 0 -and $milliseconds -le 1000) "$milliseconds ms"
+        $checks += New-Check "the click on 'Commit' is answered within 1 s" ($milliseconds -ge 0 -and $milliseconds -le 1000) "$milliseconds ms"
         $checks += New-PriorityCheck "with every core busy"
-        Set-Checks $checks -Look "'click-under-load' shows typed.txt, and Notepad in the corner"
+        Set-Checks $checks -Look "'click-under-load' shows the Commit window, and Notepad in the corner"
         [void](Invoke-GuestCode -Code "Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force" -InProcess)
         Hold-For 25 -Reason "T60.1: the load has ended"
     }
@@ -11207,7 +11209,7 @@ Set-Content C:\vmtest\click.txt "ms=$changed"
 
     Invoke-Step -Id "T60.4" -Title "Closed while minimized, with an agent at work, and the screens change" -Expect "the tray brings the window back, and it draws" -LimitSec 400 {
         $project = New-T53Folder "closed"
-        Start-T53App $project -Line "work 600"
+        Start-T53App $project -Line "wait"
         $checks = @(Invoke-MinimizedRound -Changes screen, told -Close)
         $back = Invoke-TrayReturn "Open *Claude Code in *" "closed-minimized"
         $checks += @(Get-ReturnChecks "closed-minimized" $back $project)
@@ -11222,7 +11224,9 @@ Set-Content C:\vmtest\click.txt "ms=$changed"
         $code = @'
 $env:ZED_EXPERIMENTAL_A11Y = '1'
 $helper = '__TARGET__\tools\auto_update_helper.exe'
-cmd /c start "" /low $helper
+# As an idle Feather starts it: the new process takes over the class.
+(Get-Process -Id $PID).PriorityClass = 'Idle'
+Start-Process $helper
 foreach ($attempt in 1..40) {
     $process = Get-Process auto_update_helper -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($process) { "helper=$($process.PriorityClass)"; break }
