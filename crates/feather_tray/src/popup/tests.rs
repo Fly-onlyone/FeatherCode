@@ -1397,6 +1397,8 @@ fn a_tip_shows_only_texts_that_are_cut_off(cx: &mut TestAppContext) {
     let backend = FakeBackend::new();
     backend.state().more_recent = vec![LONG, "shop"];
     let (popup, cx) = open_popup(&backend, Page::Projects, cx);
+    cx.simulate_resize(WINDOW_SIZE);
+    cx.run_until_parked();
     let rows = rows_with_texts(&popup, cx);
     assert_eq!(rows.len(), 3);
     for (row, has_tip) in rows.iter().zip([false, true, false]) {
