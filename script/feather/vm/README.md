@@ -16,6 +16,8 @@ Add `-UpdateFrom <older installer>` to also check the in-app update: on a fresh 
 
 `-Only T61` takes before and after pictures of ten small UI changes in the two default themes, named by their picture without the run's number: run it once with each installer, each with its own `-Report`; its steps `T61.<picture>` run alone, and only `T61.4` (the debugger, besides T45 and T57) needs the internet.
 
+`-Only T62` closes a window whose agent works and opens another project by the tray's row and its menu, Explorer's entry, `feathercode <folder>` in a terminal and a link, then by a click in the tray from a window without a project. Each way is timed in the guest; with the installer of 1.1.0 the ways that stop at a question nobody can see fail.
+
 `real-claude.ps1` checks the code tools with the real Claude Code in one running guest after one sign-in by the user, in phases (`-Prepare`, `-Check`, `-Install`, `-Finish`); its header says how, and no checkpoint ever holds the sign-in.
 
 The reports land in `target\vm-reports\<date>\` and `target\vm-reports\<date>-gpu\`, outside git; `cargo clean` deletes them. Start with `logs\results.json`, then read every picture in `screenshots\`.

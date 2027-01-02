@@ -102,6 +102,9 @@
 #        background with every core busy, windows that were minimized or closed while
 #        the screens changed, and an update from an idle Feather. Run it with
 #        -ScreenChanges and -UpdateFrom.
+#   T62  limit 18, not measured: another project opened while the only window is
+#        hidden with a working agent, by five ways, and from a window without a
+#        project; each timed until its window is in front.
 #   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a
 #        terminal tab: New Session in the toolbar, its states in the list at the
 #        left, a closed tab, Alt+F4 while it works, the conversation continued, a

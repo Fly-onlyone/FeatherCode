@@ -11815,6 +11815,338 @@ fn main() {
     Set-GuestSettings
 }
 
+# ---------------------------------------------------------------- T62, another project while a window is hidden
+# Fails with the installer of 1.1.0: where bin\feathercode.exe is what opens the project, it asks
+# "this window or a new one" in a console that nobody sees, and waits for ever.
+
+# What the guest scripts of this group know of the window in front.
+$script:t62Guest = @'
+if (-not ('VmTest.Wait62' -as [type])) {
+Add-Type -Namespace VmTest -Name Wait62 -MemberDefinition '
+[DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, System.Text.StringBuilder text, int count);'
+}
+function Get-Front {
+    $window = [VmTest.Wait62]::GetForegroundWindow()
+    $id = [uint32]0
+    [void][VmTest.Wait62]::GetWindowThreadProcessId($window, [ref]$id)
+    $text = New-Object System.Text.StringBuilder 512
+    [void][VmTest.Wait62]::GetWindowText($window, $text, 512)
+    [pscustomobject]@{
+        Window  = $window.ToInt64()
+        Process = "$((Get-Process -Id $id -ErrorAction SilentlyContinue).ProcessName)"
+        Title   = "$text"
+        Shown   = [VmTest.Wait62]::IsWindowVisible($window) -and -not [VmTest.Wait62]::IsIconic($window)
+    }
+}
+'@
+
+function Get-T62Front {
+    $said = Invoke-GuestCode -Code ($script:t62Guest + "`n'front=' + (Get-Front).Title") -InProcess
+    if ($said -match '(?m)^front=(.*?)\s*$') { $Matches[1] } else { "" }
+}
+
+# Starts a watcher in the guest and returns once it waits. It counts from the left button (1) or
+# Enter (13) until a window of Feather with -Name in its title is visible and in front, gives up
+# after -Seconds, and 5 s later writes down which bin\feathercode.exe still run.
+function Start-T62Watch {
+    param([int]$Key, [string]$Name, [int]$Seconds = 20)
+    $watch = $script:t62Guest + "`n" + @'
+[void][VmTest.Wait62]::GetAsyncKeyState(__KEY__)
+Set-Content C:\vmtest\t62-ready.txt 'ready'
+$end = (Get-Date).AddSeconds(60)
+$triggered = $false
+while ((Get-Date) -lt $end) {
+    # 1: pressed since the last look, also when it is up again.
+    if ([VmTest.Wait62]::GetAsyncKeyState(__KEY__) -band 0x8001) { $triggered = $true; break }
+    Start-Sleep -Milliseconds 10
+}
+$clock = [System.Diagnostics.Stopwatch]::StartNew()
+$any = -1
+$milliseconds = -1
+while ($triggered -and $clock.Elapsed.TotalSeconds -lt __SECONDS__) {
+    $front = Get-Front
+    if ($front.Process -eq 'feathercode' -and $front.Shown) {
+        if ($any -lt 0) { $any = $clock.ElapsedMilliseconds }
+        if ($front.Title -like '*__NAME__*') { $milliseconds = $clock.ElapsedMilliseconds; break }
+    }
+    Start-Sleep -Milliseconds 30
+}
+$front = Get-Front
+Start-Sleep -Seconds 5
+$lines = @("trigger=$([int]$triggered) ms=$milliseconds any=$any window=$($front.Window)", "front=$($front.Process) '$($front.Title)'")
+$lines += @(Get-CimInstance Win32_Process -Filter "Name='feathercode.exe'" | Where-Object { "$($_.ExecutablePath)" -like '*\bin\feathercode.exe' } |
+        ForEach-Object { "left=$($_.ProcessId) $($_.CommandLine)" })
+Set-Content C:\vmtest\t62.tmp ($lines + 'done') -Encoding UTF8
+Move-Item C:\vmtest\t62.tmp C:\vmtest\t62.txt -Force
+'@.Replace('__KEY__', "$Key").Replace('__SECONDS__', "$([int]($Seconds * $Pace))").Replace('__NAME__', $Name)
+    Set-GuestFile "C:\vmtest\t62.ps1" $watch
+    [void](Invoke-GuestCode -Code "Remove-Item C:\vmtest\t62.txt, C:\vmtest\t62-ready.txt -Force -ErrorAction SilentlyContinue; Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\vmtest\t62.ps1'" -InProcess)
+    if (-not (Wait-GuestFile "C:\vmtest\t62-ready.txt" 'ready' 30).Ok) { throw "the guest's watcher did not start" }
+}
+
+function Receive-T62Watch {
+    param([int]$Seconds = 20)
+    $read = Wait-GuestFile "C:\vmtest\t62.txt" '(?m)^done' ($Seconds + 30)
+    $text = "$($read.Value)"
+    if (-not $read.Ok -or $text -notmatch 'trigger=(\d) ms=(-?\d+) any=(-?\d+) window=(-?\d+)') { throw "the guest's watcher gave nothing: $text" }
+    $seen = [pscustomobject]@{
+        Triggered = $Matches[1] -eq '1'; Milliseconds = [int]$Matches[2]; Any = [int]$Matches[3]; Window = [long]$Matches[4]
+        Front = ""; Left = @([regex]::Matches($text, '(?m)^left=(.*?)\s*$') | ForEach-Object { $_.Groups[1].Value })
+    }
+    if ($text -match '(?m)^front=(.*?)\s*$') { $seen.Front = $Matches[1] }
+    $seen
+}
+
+# Only the popup: the icon of the tray stays.
+function Close-T62Popup {
+    [void](Invoke-GuestCode -Code @'
+Get-CimInstance Win32_Process -Filter "Name='feathercode-tray.exe'" | Where-Object { "$($_.CommandLine)" -match '--popup' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+'@ -InProcess)
+}
+
+# Everything a step leaves behind, also after it hung. A bin\feathercode.exe that still waits has
+# the process name of the app and ends with it.
+function Stop-T62 {
+    Stop-T53Programs
+    Close-T62Popup
+    [void](Invoke-GuestCode -Code @'
+Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | Where-Object { "$($_.CommandLine)" -match 't62term' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+'@ -InProcess)
+}
+
+# A project of its own, so that no session of an earlier step is restored, with a working agent and
+# the window closed. Leaves the closed window's handle in $script:t62Window.
+function New-T62HiddenWindow {
+    param([string]$Case)
+    Stop-T62
+    $documents = "$guestHome\Documents"
+    $folder = "$documents\t62-home-$Case"
+    # The tray leaves out projects whose folder is gone, so its list stays short.
+    [void](Invoke-GuestCode -Code "Get-ChildItem -LiteralPath '$documents' -Directory -Filter 't62-home-*' | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force '$folder' | Out-Null; [IO.File]::WriteAllText('$folder\readme.txt', 't62')" -InProcess)
+    Set-GuestSettings
+    if (-not (Test-GuestProcess "feathercode-tray")) { Restart-GuestTray }
+    Start-Feather $folder
+    Close-OtherWindows $folder
+    Open-InApp "$folder\readme.txt"
+    Start-MadeUpSession
+    Skip-ClaudeLines
+    Send-Text "work 600"
+    Send-Keys "enter"
+    [void](Wait-ClaudeLine ' read work 600$' 15 "the typed line at the made-up claude")
+    if (-not (Wait-Step "the report says working" 15 { (Get-ReportState) -eq "working" })) { throw "the made-up claude does not work: $(Get-ReportState)" }
+    Show-GuestWindow -ProcessName $app.Process | Out-Null
+    $said = Invoke-GuestCode -Code ($script:GuestTypes + "`n" + $script:GuestWindowOf + "`n'window=' + (Get-MainWindow 'feathercode').ToInt64()")
+    if ($said -notmatch 'window=([1-9]\d*)') { throw "the app has no window: $said" }
+    $script:t62Window = [long]$Matches[1]
+    Send-Keys "alt+f4"
+    if (-not (Wait-Step "no window of Feather" 15 { -not @(Get-AppWindows).Count })) { throw "Alt+F4 left a window: $(@(Get-AppWindows) -join ' | ')" }
+    Hold-For 6 -Reason "T62: the notification of a closed window can lie over the tray window"
+}
+
+function Show-T62EmptyWindow {
+    Stop-T62
+    Set-GuestSettings
+    if (-not (Test-GuestProcess "feathercode-tray")) { Restart-GuestTray }
+    Start-FeatherAgain
+    if (-not (Wait-Step "a window without a project" 60 { @(Get-AppWindows).Count })) { throw "a start without a folder opened no window" }
+    Wait-Settled "the empty window" 5
+    Show-GuestWindow -ProcessName $app.Process | Out-Null
+    $windows = @(Get-AppWindows)
+    if ($windows.Count -ne 1 -or $windows[0] -like "*t62*") { throw "expected one window without a project, saw: $($windows -join ' | ')" }
+}
+
+# The tray window on its page Projects, and where -Row is in it.
+function Get-T62Row {
+    param([string]$Row)
+    Open-TrayByIcon
+    Show-TrayProjects $script:popup
+    if (-not (Invoke-NamedControl $Row -ProcessName "feathercode-tray" -NoClick -TimeoutSec 10)) {
+        throw "the tray window has no '$Row': $(@($script:seenNames | Select-Object -Unique) -join ', ')"
+    }
+    $script:namedPoint
+}
+
+# The Run dialog is Explorer's: what it starts, it starts as Explorer starts a program or a link for
+# the user, with the right to come to the front.
+function Open-T62RunDialog {
+    Send-Keys "win+r"
+    if (-not (Wait-Step "the Run dialog" 10 { (Get-T62Front) -eq "Run" })) { throw "no Run dialog; in front: '$(Get-T62Front)'" }
+}
+
+# What Explorer's entry for a folder runs. On Windows 11 it is the package of the installer, whose
+# command (crates\explorer_command_injector) is "feathercode.exe <folder>"; before, a registry key.
+function Get-T62ExplorerEntry {
+    param([string]$Folder)
+    $said = Invoke-GuestCode -Code @'
+"appx=$(@(Get-AppxPackage -Name 'FeatherCode*' | ForEach-Object { $_.PackageFullName }) -join ',')"
+"key=$((Get-ItemProperty -LiteralPath 'HKCU:\Software\Classes\directory\shell\FeatherCode\command' -ErrorAction SilentlyContinue).'(default)')"
+'@
+    $appx = if ($said -match '(?m)^appx=(.*?)\s*$') { $Matches[1] } else { "" }
+    $key = if ($said -match '(?m)^key=(.*?)\s*$') { $Matches[1] } else { "" }
+    $command = if ($key) { $key.Replace('%V', $Folder).Replace('%1', $Folder) } else { "`"$($app.Target)\feathercode.exe`" `"$Folder`"" }
+    [pscustomobject]@{ Command = $command; Note = "the guest has the package '$appx' and the key '$key'; ran: $command" }
+}
+
+function Get-T62AgentCheck {
+    $state = Get-ReportState
+    $processes = @(Get-ClaudeProcesses).Count
+    New-Check "the agent of the closed window still works" ($state -eq "working" -and $processes) "state '$state', $processes processes of the made-up claude"
+}
+
+# The time comes first in what was observed, and each check says what it saw, also when it holds.
+function Set-T62Verdict {
+    param([string]$Time, [object[]]$Checks, [string]$Look)
+    $said = @($Checks | ForEach-Object { "$(if ($_.Ok) { 'ok' } else { 'FAILED' }): expected $($_.Expected); saw $($_.Saw)" }) -join " || "
+    Set-Verdict -Status $(if (@($Checks | Where-Object { -not $_.Ok })) { "fail" } else { "pass" }) -Observed "$Time || $said. Read the picture: $Look"
+}
+
+function Format-T62Time {
+    param([string]$Project, [object]$Seen)
+    if ($Seen.Milliseconds -ge 0) { "$($Seen.Milliseconds) ms until the window of $Project was in front" }
+    else { "no window of $Project in front within $([int](20000 * $Pace)) ms" }
+}
+
+# One way of opening t62-shop. -Prepare goes up to the last move of the way: it sets
+# $script:t62Point to click there, or leaves it empty for Enter.
+function Invoke-T62Way {
+    param([string]$Id, [string]$Title, [scriptblock]$Prepare, [string]$Look, [switch]$EmptyWindow)
+    $expected = "a window of Feather with t62-shop visible and in front within 20 s, no bin\feathercode.exe left 5 s later$(if (-not $EmptyWindow) { ', and the agent still works' })"
+    Invoke-Step -Id $Id -Title $Title -Expect $expected -LimitSec 220 {
+        $number = $Id -replace '^.*\.', ''
+        try {
+            if ($EmptyWindow) { Show-T62EmptyWindow } else { New-T62HiddenWindow $number }
+            $script:t62Point = $null
+            $script:t62Note = ""
+            & $Prepare
+            $point = $script:t62Point
+            Start-T62Watch -Key $(if ($point) { 1 } else { 13 }) -Name "t62-shop"
+            if ($point) { Send-Click -X $point.X -Y $point.Y } else { Send-Keys "enter" }
+            $seen = Receive-T62Watch
+            Add-Picture "t62-$number"
+            $windows = @(Get-AppWindows) -join ' | '
+            $checks = @(
+                (New-Check "the watcher saw the $(if ($point) { 'click' } else { 'Enter key' })" $seen.Triggered "$($seen.Triggered)"),
+                (New-Check "a window of Feather with t62-shop visible and in front within 20 s" ($seen.Milliseconds -ge 0) "$($seen.Milliseconds) ms (-1: none); any window of Feather in front after $($seen.Any) ms; in front then: $($seen.Front)"),
+                (New-Check "no bin\feathercode.exe left" (-not $seen.Left) $(if ($seen.Left) { $seen.Left -join ' | ' } else { "none" })),
+                (New-Check "a window of the new project" ($windows -like "*t62-shop*") "windows: $windows"))
+            if (-not $EmptyWindow) { $checks += Get-T62AgentCheck }
+            $time = Format-T62Time "t62-shop" $seen
+            if ($script:t62Note) { $time += " ($($script:t62Note))" }
+            Set-T62Verdict $time $checks $Look
+        } catch {
+            Add-Picture "t62-$number-stopped"
+            throw
+        } finally {
+            Stop-T62
+        }
+    }
+}
+
+function Invoke-HiddenWindowGroup {
+    $script:t62Shop = "$guestHome\Documents\t62-shop"
+    $notes = "$guestHome\Documents\t62-notes"
+    Start-PackageGroup -Minutes 18
+
+    Invoke-Step -Id "T62.0" -Title "The made-up claude, two projects that Feather opened once, and the tray" -Expect "the tray lists both" -LimitSec 240 -Setup {
+        Stop-T62
+        Install-MadeUpClaude
+        [void](Invoke-GuestCode -Code "foreach (`$folder in '$($script:t62Shop)', '$notes') { New-Item -ItemType Directory -Force `$folder | Out-Null; [IO.File]::WriteAllText(`"`$folder\readme.txt`", 't62') }" -InProcess)
+        Set-GuestSettings
+        foreach ($folder in $notes, $script:t62Shop) {
+            Start-Feather $folder
+            Hold-For 3 -Reason "the opened project reaches the database"
+            Stop-App
+            $script:openProject = ""
+        }
+        $names = (Get-ToolboxProjects "t62-projects") -join " | "
+        Set-Checks @((New-Check "t62-shop in the tray window" ($names -like "*t62-shop*") $names),
+            (New-Check "t62-notes in the tray window" ($names -like "*t62-notes*") $names))
+    }
+
+    Invoke-T62Way -Id "T62.1" -Title "A click on the project's row in the tray window" -Look "'t62-1'" -Prepare {
+        $script:t62Point = Get-T62Row "Open t62-shop, *"
+    }
+
+    Invoke-T62Way -Id "T62.2" -Title "Open in New Window in the menu of that row" -Look "'t62-2'" -Prepare {
+        $more = Get-T62Row "More actions for t62-shop"
+        Send-Click -X $more.X -Y $more.Y
+        Wait-Settled "the menu of the row" 1
+        if (-not (Invoke-NamedControl "Open in New Window" -ProcessName "feathercode-tray" -NoClick -TimeoutSec 8)) {
+            throw "the menu of the row has no 'Open in New Window': $(@($script:seenNames | Select-Object -Unique) -join ', ')"
+        }
+        $script:t62Point = $script:namedPoint
+    }
+
+    Invoke-T62Way -Id "T62.3" -Title "Explorer's entry for the folder" -Look "'t62-3'" -Prepare {
+        $entry = Get-T62ExplorerEntry $script:t62Shop
+        $script:t62Note = $entry.Note
+        Open-T62RunDialog
+        Send-Text $entry.Command
+    }
+
+    Invoke-T62Way -Id "T62.4" -Title "feathercode <folder> typed in a terminal" -Look "in 't62-4', no question in the terminal" -Prepare {
+        Open-T62RunDialog
+        Send-Text "cmd /k title t62term"
+        Send-Keys "enter"
+        if (-not (Wait-Step "the terminal" 15 { (Get-T62Front) -like "*t62term*" })) { throw "no terminal in front: '$(Get-T62Front)'" }
+        # Explorer may not yet know the PATH that the installer set.
+        Send-Text "set PATH=%PATH%;$($app.Target)\bin"
+        Send-Keys "enter"
+        Send-Text "feathercode `"$($script:t62Shop)`""
+    }
+
+    Invoke-T62Way -Id "T62.5" -Title "A feathercode://file link to the folder" -Look "'t62-5'" -Prepare {
+        Open-T62RunDialog
+        Send-Text "feathercode://file/$($script:t62Shop.Replace('\', '/').Replace(' ', '%20'))"
+    }
+
+    Invoke-T62Way -Id "T62.6" -Title "A click in the tray while the only window has no project" -EmptyWindow -Look "'t62-6'" -Prepare {
+        $script:t62Point = Get-T62Row "Open t62-shop, *"
+    }
+
+    Invoke-Step -Id "T62.7" -Title "After a click on another project, hung or not, the click on the project itself" -Expect "its hidden window is in front within 20 s, the agent still works, and that click leaves no bin\feathercode.exe" -LimitSec 240 {
+        try {
+            New-T62HiddenWindow "7"
+            $point = Get-T62Row "Open t62-shop, *"
+            Start-T62Watch -Key 1 -Name "t62-shop" -Seconds 8
+            Send-Click -X $point.X -Y $point.Y
+            $other = Receive-T62Watch -Seconds 8
+            Close-T62Popup
+            $point = Get-T62Row "Open t62-home-7, *"
+            Start-T62Watch -Key 1 -Name "t62-home-7"
+            Send-Click -X $point.X -Y $point.Y
+            $seen = Receive-T62Watch
+            Add-Picture "t62-7"
+            $own = @($seen.Left | Where-Object { $_ -like "*t62-home-7*" })
+            $checks = @(
+                (New-Check "a window of Feather with t62-home-7 visible and in front within 20 s" ($seen.Milliseconds -ge 0) "$($seen.Milliseconds) ms (-1: none); in front then: $($seen.Front)"),
+                (New-Check "it is the window that was closed" ($seen.Window -eq $script:t62Window) "in front $($seen.Window), closed $($script:t62Window)"),
+                (New-Check "no bin\feathercode.exe of this click left" (-not $own) $(if ($own) { $own -join ' | ' } else { "none" })),
+                (Get-T62AgentCheck))
+            $time = "$(Format-T62Time 't62-home-7' $seen); before it, the click on t62-shop: $($other.Milliseconds) ms (-1: no window within 8 s)"
+            Set-T62Verdict $time $checks "'t62-7'"
+        } catch {
+            Add-Picture "t62-7-stopped"
+            throw
+        } finally {
+            Stop-T62
+        }
+    }
+
+    Stop-T62
+    $script:stepProject = ""
+    $script:guestExtraPath = $null
+    if (Test-GuestProcess "feathercode-tray") { [void](Invoke-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe" -Arguments "--quit" -TimeoutSec 20) }
+    Set-GuestSettings
+}
+
 $script:packageGroups = @(
     @{ Id = "T15"; Title = "Saving, stopping runs, status bar and tabs"; Body = { Invoke-QuickGroup } }
     @{ Id = "T16"; Title = "Commit window"; Body = { Invoke-CommitGroup } }
@@ -11863,4 +12195,5 @@ $script:packageGroups = @(
     @{ Id = "T59"; Title = "One entry in the Start menu, and the icon that comes back"; Body = { Invoke-OneEntryGroup } }
     @{ Id = "T60"; Title = "Feather after a rest, and when the screens change"; Body = { Invoke-RestGroup } }
     @{ Id = "T61"; Title = "Before and after pictures of ten small UI changes"; Body = { Invoke-BeforeAfterGroup } }
+    @{ Id = "T62"; Title = "Another project while a window is hidden"; Body = { Invoke-HiddenWindowGroup } }
 )
