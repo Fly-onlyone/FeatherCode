@@ -26,6 +26,11 @@ Feather only lists packages, under **External Libraries**, and completes version
 
 ## Faults to repair
 
+- [ ] **First in 1.1.1: Feather asks before it ends a working agent, whatever way closes its project.** Another folder opened with **This Window** ends the agent at once and without a question. The session can be resumed, but the turn is lost. The same happens in 1.0.1.
+  - Seen in the virtual machine, in 1.0.1 and in 1.1.0: This Window with an agent at work in a terminal.
+  - Tried, and right: closing the window lets the agent go on, and **Exit** asks.
+  - Not tried: **Close Project**, and closing a worktree in the worktree picker. By the code both go the same way without a question. Also not tried: a chat session instead of a terminal, and a session that is kept but idle, which once ended and once went on.
+  - Where: `may_close` in `crates/workspace/src/feather_hidden_windows.rs` answers yes for `CloseIntent::ReplaceWindow`; `open_project_as` in `feather_open_project.rs` and `remove` in `multi_workspace.rs` take the project out of the window.
 - [ ] **Closing a window with the keyboard can write two harmless error lines, "window not found".** Seen in the virtual machine.
   The cause is in the library: GPUI's `WindowsWindow` keeps its input callback while it is dropped, so the release of the key still arrives.
   - Where: the library GPUI 0.3.0, `WindowsWindow`.
