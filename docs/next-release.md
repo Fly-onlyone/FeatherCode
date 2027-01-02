@@ -33,6 +33,13 @@ Feather only lists packages, under **External Libraries**, and completes version
 - [ ] **Questions, messages and the count of Find have no name for UI Automation,** so a screen reader does not read them.
 - [ ] **A large zoom in a low window** leaves little of the Commit window: the unversioned files can be out of sight.
 - [ ] **Signing in to an MCP server can name the original editor.** Servers that take a client by its address get the one of the original project, `CIMD_URL` in `crates/context_server/src/oauth.rs`. Feather needs a page of its own for that, on a web host that serves it as JSON.
+- [ ] **A session that a script started and that waits for the trust question does not count as needing attention,** so nobody sees in the list that it waits.
+- [ ] **In a narrow list of sessions the time of a pause pushes the name out,** down to an ellipsis.
+- [ ] **A refused `--new-session <folder> --worktree`** in a folder without Git leaves an empty project in the list of sessions.
+- [ ] **The title bar leaves the branch name out too early** in a narrow window, where a short name still has room.
+- [ ] **A long name in the status bar, such as that of a Python interpreter, pushes the icons at its end out of a narrow window.** The name has to give way first.
+- [ ] **View, Appearance, Zoom names the older keys,** not `Ctrl+=`, `Ctrl+-` and `Ctrl+0`. Both work.
+- [ ] **The Debug Console for Python offers the names with underscores first,** before the members of an object.
 - [ ] **The message about projects on another computer names version 1.0.** It is `REMOTE_PROJECTS_UNAVAILABLE` in `crates/util/src/util.rs`, and needs no number.
 - [ ] **An HTTP request in a project that is not trusted gives the wrong reason.** Nothing is sent, as it should be, but the notice says that Feather does not know how to run the file.
 - [ ] **A long notice above a narrow editor is cut off** without a sign that it goes on, as the one about a large file.
