@@ -1759,7 +1759,8 @@ function Invoke-SettingsGroup {
         # The field for names has no name of its own; the search by shortcut has a button with one.
         Select-Named "Find Actions by Shortcut"
         Send-Keys "ctrl+d"
-        Send-Keys "esc", "esc", "esc"
+        # Feather ends the recording only when they come within 300 ms of each other.
+        Send-Keys "esc", "esc", "esc" -DelayMs 30
         Wait-ScreenSettled -TimeoutSec 4 -What "the actions with Ctrl+D"
         # From there to the list, and in it from the category to its first action.
         foreach ($attempt in 1..3) {
