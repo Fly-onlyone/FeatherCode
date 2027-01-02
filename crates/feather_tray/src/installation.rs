@@ -225,6 +225,10 @@ impl Installation {
 
     /// Without an input, so that the program never waits for an answer in a console that nobody
     /// sees.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the command stays one of the standard library"
+    )]
     fn command_line(&self) -> Command {
         let mut command = new_std_command(self.command_line_program());
         command.stdin(Stdio::null());
