@@ -7507,7 +7507,7 @@ Set-Content C:\vmtest\click.txt "ms=$($clock.ElapsedMilliseconds)"
 '@
         Set-GuestFile "C:\vmtest\click.ps1" $watch
         [void](Open-TrayPopup)
-        $row = Get-ControlPoint "Open *Claude Code in *" 10
+        $row = if (Invoke-NamedControl "Open *Claude Code in *" -ProcessName "feathercode-tray" -NoClick -TimeoutSec 10) { $script:namedPoint }
         [void](Invoke-GuestCode -Code "Remove-Item C:\vmtest\click.txt -ErrorAction SilentlyContinue; Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\vmtest\click.ps1'; foreach (`$i in 1..[Environment]::ProcessorCount) { Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-Command','`$end=(Get-Date).AddSeconds(40); while((Get-Date) -lt `$end){}' }")
         Hold-For 4 -Reason "T51.13: the load is there and the watcher waits"
         if ($row) { Send-Click -X $row.X -Y $row.Y }
