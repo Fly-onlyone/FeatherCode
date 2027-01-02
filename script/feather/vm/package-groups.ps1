@@ -12147,6 +12147,1472 @@ function Invoke-HiddenWindowGroup {
     Set-GuestSettings
 }
 
+# ---------------------------------------------------------------- T63, how fast a row lights up under the pointer
+# Measured from outside, so that it also runs with the published 1.1.0: one program in the guest moves
+# the pointer and reads the screen. A row is lit when its probe pixel, where the row has only its
+# background, differs from its color at rest by 2 or more in a channel. The tray that is measured runs
+# without ZED_EXPERIMENTAL_A11Y, as the user's does: building the controls for UI Automation costs time
+# in each frame. The places of the rows come from one opened with it.
+
+$script:t63Folder = "C:\vmtest\t63"
+
+# C# 5, which is what Add-Type of Windows PowerShell compiles.
+$script:t63Source = @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public static class Sampler
+{
+    [StructLayout(LayoutKind.Sequential)] struct MouseInput { public int X, Y; public uint Data, Flags, Time; public IntPtr Extra; }
+    [StructLayout(LayoutKind.Sequential)] struct KeyInput { public ushort Key, Scan; public uint Flags, Time; public IntPtr Extra; }
+    [StructLayout(LayoutKind.Explicit)] struct InputData { [FieldOffset(0)] public MouseInput Mouse; [FieldOffset(0)] public KeyInput Keyboard; }
+    [StructLayout(LayoutKind.Sequential)] struct Input { public uint Type; public InputData Data; }
+    [StructLayout(LayoutKind.Sequential)] struct BitmapHeader { public int Size, Width, Height; public short Planes, Bits; public int Compression, ImageSize, XPerMeter, YPerMeter, Used, Important; }
+    [StructLayout(LayoutKind.Sequential)] struct Area { public int Left, Top, Right, Bottom; }
+    delegate bool EachWindow(IntPtr window, IntPtr data);
+
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] inputs, int size);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EachWindow each, IntPtr data);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Area area);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr context);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr context, ref BitmapHeader header, uint usage, out IntPtr bits, IntPtr section, uint offset);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr context, IntPtr item);
+    [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr to, int x, int y, int width, int height, IntPtr from, int fromX, int fromY, uint operation);
+    [DllImport("gdi32.dll")] static extern bool GdiFlush();
+    [DllImport("gdi32.dll")] static extern int GetDeviceCaps(IntPtr context, int index);
+    [DllImport("kernel32.dll")] static extern bool QueryPerformanceCounter(out long count);
+    [DllImport("kernel32.dll")] static extern bool QueryPerformanceFrequency(out long frequency);
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint milliseconds);
+    [DllImport("dwmapi.dll")] static extern int DwmGetCompositionTimingInfo(IntPtr window, IntPtr timing);
+
+    static long frequency, origin;
+    static IntPtr screen;
+    static readonly StringBuilder samples = new StringBuilder("set,trial,row,t_ms,capture_ms,pointer_y,pixels\r\n");
+    static readonly StringBuilder trials = new StringBuilder("set,trial,row,name,latency_ms,at_ms,note\r\n");
+    static readonly List<double> captures = new List<double>();
+    static readonly List<string> info = new List<string>();
+    static readonly Dictionary<string, string> job = new Dictionary<string, string>();
+    static readonly List<Row> rows = new List<Row>();
+    static readonly List<string[]> pairs = new List<string[]>();
+
+    class Row { public string Name; public int Top, Bottom, Middle, Rest, Hover; }
+
+    // A column one pixel wide, copied from the screen.
+    class Strip
+    {
+        readonly int left, top, height;
+        readonly IntPtr memory, bits;
+        public int[] Pixels;
+        public double Before, After;
+
+        public Strip(int left, int top, int height)
+        {
+            this.left = left; this.top = top; this.height = height;
+            var header = new BitmapHeader();
+            header.Size = Marshal.SizeOf(typeof(BitmapHeader));
+            header.Width = 1; header.Height = -height; header.Planes = 1; header.Bits = 32;
+            memory = CreateCompatibleDC(screen);
+            var bitmap = CreateDIBSection(screen, ref header, 0, out bits, IntPtr.Zero, 0);
+            if (bitmap == IntPtr.Zero) throw new InvalidOperationException("no bitmap for the strip");
+            SelectObject(memory, bitmap);
+            Pixels = new int[height];
+        }
+
+        public void Capture()
+        {
+            Before = Now();
+            if (!BitBlt(memory, 0, 0, 1, height, screen, left, top, 0x00CC0020)) throw new InvalidOperationException("BitBlt failed");
+            GdiFlush();
+            Marshal.Copy(bits, Pixels, 0, height);
+            After = Now();
+            captures.Add(After - Before);
+        }
+
+        public int At(int y) { return Pixels[y - top] & 0xFFFFFF; }
+        public int Top { get { return top; } }
+        public int Height { get { return height; } }
+    }
+
+    static double Now()
+    {
+        long count;
+        QueryPerformanceCounter(out count);
+        return (count - origin) * 1000.0 / frequency;
+    }
+
+    static string Number(double value) { return value.ToString("F2", CultureInfo.InvariantCulture); }
+    static int Integer(string key) { return int.Parse(job[key], CultureInfo.InvariantCulture); }
+    static int[] Integers(string text)
+    {
+        var parts = text.Split(',');
+        var values = new int[parts.Length];
+        for (var index = 0; index < parts.Length; index++) values[index] = int.Parse(parts[index], CultureInfo.InvariantCulture);
+        return values;
+    }
+
+    static int Difference(int first, int second)
+    {
+        var red = Math.Abs(((first >> 16) & 255) - ((second >> 16) & 255));
+        var green = Math.Abs(((first >> 8) & 255) - ((second >> 8) & 255));
+        var blue = Math.Abs((first & 255) - (second & 255));
+        return Math.Max(red, Math.Max(green, blue));
+    }
+
+    static void Send(Input input)
+    {
+        if (SendInput(1, new[] { input }, Marshal.SizeOf(typeof(Input))) != 1) throw new InvalidOperationException("Windows refused the input");
+    }
+
+    static void Mouse(int x, int y, uint flags)
+    {
+        var width = GetSystemMetrics(0);
+        var height = GetSystemMetrics(1);
+        var input = new Input();
+        input.Data.Mouse.X = (int)(((long)x * 65535 + (width - 1) / 2) / (width - 1));
+        input.Data.Mouse.Y = (int)(((long)y * 65535 + (height - 1) / 2) / (height - 1));
+        input.Data.Mouse.Flags = flags;
+        Send(input);
+    }
+
+    // Move and absolute: a real WM_MOUSEMOVE.
+    static void Move(int x, int y) { Mouse(x, y, 0x8001); }
+
+    static void Key(ushort key, bool up)
+    {
+        var input = new Input();
+        input.Type = 1;
+        input.Data.Keyboard.Key = key;
+        input.Data.Keyboard.Flags = up ? 2u : 0u;
+        Send(input);
+    }
+
+    static void MoveOutside()
+    {
+        var outside = Integers(job["outside"]);
+        Move(outside[0], outside[1]);
+    }
+
+    static Strip RowStrip(int x)
+    {
+        var top = int.MaxValue;
+        var bottom = int.MinValue;
+        foreach (var row in rows) { top = Math.Min(top, row.Middle); bottom = Math.Max(bottom, row.Middle); }
+        return new Strip(x, top, bottom - top + 1);
+    }
+
+    static void Record(string set, int trial, int row, double time, int pointer, Strip strip)
+    {
+        samples.Append(set).Append(',').Append(trial).Append(',').Append(row).Append(',').Append(Number(time)).Append(',')
+            .Append(Number(strip.After - strip.Before)).Append(',').Append(pointer).Append(',');
+        // One pixel of a row, beside its tip.
+        if (strip.Height == 1) samples.Append(strip.At(strip.Top).ToString("X6"));
+        else for (var index = 0; index < rows.Count; index++)
+        {
+            if (index > 0) samples.Append(' ');
+            var y = rows[index].Middle;
+            if (y >= strip.Top && y < strip.Top + strip.Height) samples.Append(strip.At(y).ToString("X6"));
+        }
+        samples.Append("\r\n");
+    }
+
+    static void Trial(string set, int trial, int row, string name, string latency, string at, string note)
+    {
+        trials.Append(set).Append(',').Append(trial).Append(',').Append(row).Append(",\"").Append(name.Replace("\"", "\"\""))
+            .Append("\",").Append(latency).Append(',').Append(at).Append(',').Append(note).Append("\r\n");
+    }
+
+    static bool WaitRest(Strip strip, double limit)
+    {
+        var end = Now() + limit;
+        while (true)
+        {
+            strip.Capture();
+            var rest = true;
+            foreach (var row in rows) if (Difference(strip.At(row.Middle), row.Rest) >= 2) rest = false;
+            if (rest) return true;
+            if (Now() >= end) return false;
+            Thread.Sleep(5);
+        }
+    }
+
+    // The color of each row at rest and under a pointer that stays, and how long that one took. It
+    // also says whether the probe works: a row that never lights here is not measured.
+    static void Calibrate(Strip strip, int pointer)
+    {
+        MoveOutside();
+        Thread.Sleep(900);
+        strip.Capture();
+        foreach (var row in rows) row.Rest = strip.At(row.Middle);
+        var measurable = 0;
+        for (var index = 0; index < rows.Count; index++)
+        {
+            var row = rows[index];
+            MoveOutside();
+            Thread.Sleep(300);
+            var start = Now();
+            Move(pointer, row.Middle);
+            var latency = -1.0;
+            while (latency < 0 && Now() - start < 1500)
+            {
+                strip.Capture();
+                Record("calibration", 1, index, strip.After - start, row.Middle, strip);
+                if (Difference(strip.At(row.Middle), row.Rest) >= 2) latency = strip.After - start;
+                Thread.Sleep(1);
+            }
+            if (latency >= 0)
+            {
+                measurable++;
+                Thread.Sleep(100);
+                strip.Capture();
+                row.Hover = strip.At(row.Middle);
+            }
+            Trial("calibration", 1, index, row.Name, Number(latency), "", "");
+            info.Add("color" + index + "=" + row.Rest + "," + row.Hover);
+        }
+        info.Add("rows_measurable=" + measurable);
+        MoveOutside();
+        Thread.Sleep(700);
+    }
+
+    // The pointer enters one row from outside and rests: 250 ms, and until 900 ms while the row is
+    // not lit, before it is called never lit.
+    static void Single(Strip strip, int pointer)
+    {
+        var set = job["set"];
+        var repeats = job.ContainsKey("repeats") ? Integer("repeats") : 0;
+        var seconds = job.ContainsKey("seconds") ? Integer("seconds") : 0;
+        var random = new Random(7);
+        var end = Now() + seconds * 1000.0;
+        for (var trial = 1; seconds > 0 ? Now() < end : trial <= repeats; trial++)
+        {
+            for (var index = 0; index < rows.Count; index++)
+            {
+                if (seconds > 0 && Now() >= end) break;
+                var row = rows[index];
+                MoveOutside();
+                var rested = WaitRest(strip, 600);
+                // Not in step with the screen.
+                Thread.Sleep(150 + random.Next(17));
+                strip.Capture();
+                if (Difference(strip.At(row.Middle), row.Rest) >= 2)
+                {
+                    Trial(set, trial, index, row.Name, "", "", "lit before the pointer came");
+                    continue;
+                }
+                var start = Now();
+                Move(pointer, row.Middle);
+                var latency = -1.0;
+                while (Now() - start < 250 || (latency < 0 && Now() - start < 900))
+                {
+                    strip.Capture();
+                    Record(set, trial, index, strip.After - start, row.Middle, strip);
+                    if (latency < 0 && Difference(strip.At(row.Middle), row.Rest) >= 2) latency = strip.After - start;
+                    Thread.Sleep(1);
+                }
+                Trial(set, trial, index, row.Name, Number(latency), "", rested ? "" : "another row was still lit");
+            }
+        }
+    }
+
+    // Over the whole list in steps of 8 ms. The pointer is moved by a thread of its own, so that a
+    // slow capture does not slow it.
+    static void Sweep(Strip strip, int pointer)
+    {
+        var repeats = Integer("repeats");
+        var top = rows[0].Top - 14;
+        var bottom = rows[rows.Count - 1].Bottom + 14;
+        foreach (var duration in Integers(job["durations"]))
+        {
+            var set = job["set"] + " " + duration + " ms";
+            for (var trial = 1; trial <= repeats; trial++)
+            {
+                MoveOutside();
+                WaitRest(strip, 800);
+                Thread.Sleep(400);
+                var moves = new List<double[]>();
+                var begin = Now() + 30;
+                var length = duration;
+                var mover = new Thread(delegate ()
+                {
+                    var steps = (int)Math.Ceiling(length / 8.0);
+                    for (var step = 0; step <= steps; step++)
+                    {
+                        var passed = Math.Min(step * 8.0, length);
+                        while (Now() < begin + passed) { if (begin + passed - Now() > 2) Thread.Sleep(1); }
+                        var y = top + (int)Math.Round((bottom - top) * passed / length);
+                        var at = Now();
+                        Move(pointer, y);
+                        moves.Add(new[] { at, y });
+                    }
+                });
+                mover.Priority = ThreadPriority.Highest;
+                var lit = new double[rows.Count];
+                for (var index = 0; index < lit.Length; index++) lit[index] = -1;
+                mover.Start();
+                var tail = 0.0;
+                while (true)
+                {
+                    if (!mover.IsAlive)
+                    {
+                        if (tail == 0) tail = Now() + 300;
+                        if (Now() > tail) break;
+                    }
+                    strip.Capture();
+                    Record(set, trial, -1, strip.After - begin, -1, strip);
+                    for (var index = 0; index < rows.Count; index++)
+                        if (lit[index] < 0 && Difference(strip.At(rows[index].Middle), rows[index].Rest) >= 2) lit[index] = strip.After;
+                    Thread.Sleep(1);
+                }
+                mover.Join();
+                for (var index = 0; index < rows.Count; index++)
+                {
+                    var crossed = -1.0;
+                    foreach (var move in moves)
+                        if (move[1] >= rows[index].Top && move[1] < rows[index].Bottom) { crossed = move[0]; break; }
+                    if (crossed < 0) { Trial(set, trial, index, rows[index].Name, "", "", "no move inside it"); continue; }
+                    var latency = lit[index] >= crossed ? lit[index] - crossed : -1.0;
+                    Trial(set, trial, index, rows[index].Name, Number(latency), Number(crossed - begin), "");
+                }
+            }
+        }
+        MoveOutside();
+    }
+
+    // Clicks the icon of the tray, waits for the window, shows the page Projects and then moves from
+    // row to row.
+    static void Cold(Strip strip, int pointer)
+    {
+        var name = job["process"];
+        var before = new HashSet<int>();
+        foreach (var process in Process.GetProcessesByName(name)) before.Add(process.Id);
+        var icon = Integers(job["icon"]);
+        Move(icon[0], icon[1]);
+        Thread.Sleep(200);
+        Mouse(icon[0], icon[1], 0x8003);
+        Mouse(icon[0], icon[1], 0x8005);
+        var clicked = Now();
+        var window = IntPtr.Zero;
+        var others = new HashSet<int>();
+        EachWindow look = delegate (IntPtr candidate, IntPtr data)
+        {
+            Area area;
+            uint owner;
+            if (!IsWindowVisible(candidate) || !GetWindowRect(candidate, out area) || area.Right - area.Left <= 200) return true;
+            GetWindowThreadProcessId(candidate, out owner);
+            var id = (int)owner;
+            if (before.Contains(id) || others.Contains(id)) return true;
+            try
+            {
+                if (Process.GetProcessById(id).ProcessName != name) { others.Add(id); return true; }
+            }
+            catch (ArgumentException) { return true; }
+            window = candidate;
+            return false;
+        };
+        while (window == IntPtr.Zero && Now() - clicked < 15000) { EnumWindows(look, IntPtr.Zero); Thread.Sleep(1); }
+        if (window == IntPtr.Zero) throw new InvalidOperationException("no tray window 15 s after the click");
+        var visible = Now();
+        info.Add("click_to_window_ms=" + Number(visible - clicked));
+        while (GetForegroundWindow() != window && Now() - visible < 1000) Thread.Sleep(1);
+        // Ctrl+2, the page Projects.
+        Key(0x11, false); Key(0x32, false); Key(0x32, true); Key(0x11, true);
+        var keyed = Now();
+        info.Add("key_after_window_ms=" + Number(keyed - visible));
+
+        var set = job["set"];
+        var interval = Integer("interval");
+        var end = visible + Integer("seconds") * 1000.0;
+        var next = keyed;
+        var drawn = -1.0;
+        var first = -1.0;
+        var moves = 0;
+        var current = -1;
+        var moved = 0.0;
+        var latency = -1.0;
+        var wasDrawn = false;
+        while (Now() < end)
+        {
+            if (Now() >= next)
+            {
+                if (current >= 0)
+                    Trial(set, moves, current, rows[current].Name, Number(latency), Number(moved - visible), wasDrawn ? "list drawn" : "list not yet drawn");
+                current = moves % rows.Count;
+                moves++;
+                latency = -1;
+                wasDrawn = drawn >= 0;
+                moved = Now();
+                Move(pointer, rows[current].Middle);
+                next += interval;
+            }
+            strip.Capture();
+            Record(set, moves, current, strip.After - visible, current < 0 ? -1 : rows[current].Middle, strip);
+            var all = true;
+            foreach (var row in rows)
+            {
+                var pixel = strip.At(row.Middle);
+                var isLit = Difference(pixel, row.Hover) <= 2 && Difference(pixel, row.Rest) >= 2;
+                if (!isLit && Difference(pixel, row.Rest) >= 2) all = false;
+                if (isLit && first < 0) first = strip.After - visible;
+            }
+            if (all && drawn < 0) drawn = strip.After - visible;
+            if (current >= 0 && latency < 0)
+            {
+                var pixel = strip.At(rows[current].Middle);
+                if (Difference(pixel, rows[current].Hover) <= 2 && Difference(pixel, rows[current].Rest) >= 2) latency = strip.After - moved;
+            }
+            Thread.Sleep(1);
+        }
+        if (current >= 0)
+            Trial(set, moves, current, rows[current].Name, Number(latency), Number(moved - visible), wasDrawn ? "list drawn" : "list not yet drawn");
+        info.Add("list_drawn_ms=" + Number(drawn));
+        info.Add("first_lit_ms=" + Number(first));
+        MoveOutside();
+    }
+
+    static int[] Grab(Area area)
+    {
+        using (var picture = new Bitmap(area.Right - area.Left, area.Bottom - area.Top, PixelFormat.Format32bppRgb))
+        {
+            using (var canvas = Graphics.FromImage(picture))
+                canvas.CopyFromScreen(area.Left, area.Top, 0, 0, picture.Size);
+            var data = picture.LockBits(new Rectangle(0, 0, picture.Width, picture.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            var pixels = new int[picture.Width * picture.Height];
+            Marshal.Copy(data.Scan0, pixels, 0, pixels.Length);
+            picture.UnlockBits(data);
+            return pixels;
+        }
+    }
+
+    static void Save(Area area, int[] pixels, string file)
+    {
+        using (var picture = new Bitmap(area.Right - area.Left, area.Bottom - area.Top, PixelFormat.Format32bppRgb))
+        {
+            var data = picture.LockBits(new Rectangle(0, 0, picture.Width, picture.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
+            Marshal.Copy(pixels, 0, data.Scan0, pixels.Length);
+            picture.UnlockBits(data);
+            picture.Save(file, ImageFormat.Png);
+        }
+    }
+
+    // What the hover of the row alone changes: a part of the way from its color at rest to the other.
+    static bool Explained(int before, int after, Row row)
+    {
+        for (var shift = 0; shift <= 16; shift += 8)
+        {
+            var change = ((after >> shift) & 255) - ((before >> shift) & 255);
+            var hover = ((row.Hover >> shift) & 255) - ((row.Rest >> shift) & 255);
+            if (change < Math.Min(0, hover) - 2 || change > Math.Max(0, hover) + 2) return false;
+        }
+        return true;
+    }
+
+    // Where the tip is: what changed between the two pictures and is not the hover of its row.
+    static bool FindTip(Area window, int[] early, int[] late, Row row, out Area tip)
+    {
+        tip = new Area { Left = int.MaxValue, Top = int.MaxValue, Right = int.MinValue, Bottom = int.MinValue };
+        var width = window.Right - window.Left;
+        for (var index = 0; index < late.Length; index++)
+        {
+            var before = early[index] & 0xFFFFFF;
+            var after = late[index] & 0xFFFFFF;
+            if (Difference(before, after) < 2) continue;
+            var x = window.Left + index % width;
+            var y = window.Top + index / width;
+            if (y >= row.Top && y < row.Bottom && Explained(before, after, row)) continue;
+            tip.Left = Math.Min(tip.Left, x); tip.Right = Math.Max(tip.Right, x + 1);
+            tip.Top = Math.Min(tip.Top, y); tip.Bottom = Math.Max(tip.Bottom, y + 1);
+        }
+        return tip.Right - tip.Left > 40 && tip.Bottom - tip.Top > 14;
+    }
+
+    static bool Inside(Area area, int x, int y) { return x >= area.Left - 2 && x < area.Right + 2 && y >= area.Top - 2 && y < area.Bottom + 2; }
+
+    // For a short and for a long name: rest until the tip shows, then go down to the next row,
+    // through the place of the tip and beside it.
+    static void Tip(int pointer)
+    {
+        var bounds = Integers(job["window"]);
+        var window = new Area { Left = bounds[0], Top = bounds[1], Right = bounds[2], Bottom = bounds[3] };
+        var repeats = Integer("repeats");
+        foreach (var pair in pairs)
+        {
+            var label = pair[0];
+            var above = rows[int.Parse(pair[1], CultureInfo.InvariantCulture)];
+            var index = int.Parse(pair[2], CultureInfo.InvariantCulture);
+            var target = rows[index];
+
+            MoveOutside();
+            Thread.Sleep(900);
+            Move(pointer, above.Middle);
+            Thread.Sleep(250);
+            var early = Grab(window);
+            Thread.Sleep(950);
+            var late = Grab(window);
+            Save(window, late, job["path"] + "." + label + ".png");
+            Area tip;
+            var shows = FindTip(window, early, late, above, out tip);
+            var where = (tip.Top + tip.Bottom) / 2 >= above.Top && (tip.Top + tip.Bottom) / 2 < above.Bottom ? "over its own row" : "over another row";
+            info.Add("tip_" + label + "=" + (shows ? where + " (" + tip.Left + "," + tip.Top + " to " + tip.Right + "," + tip.Bottom + "; its row is " + above.Top + " to " + above.Bottom + ")" : "none"));
+
+            var ways = shows ? new[] { "through", "beside" } : new[] { "plain" };
+            foreach (var way in ways)
+            {
+                var x = pointer;
+                var y = target.Middle;
+                if (way == "through")
+                {
+                    x = Math.Max(Integer("x") + 12, Math.Min((tip.Left + tip.Right) / 2, Integer("xright") - 40));
+                    var from = Math.Max(tip.Top, target.Top);
+                    var to = Math.Min(tip.Bottom, target.Bottom);
+                    if (from < to) y = (from + to) / 2;
+                }
+                else if (way == "beside")
+                {
+                    if (tip.Left - Integer("x") > 24) x = (Integer("x") + tip.Left) / 2;
+                    else if (Integer("xright") - tip.Right > 24) x = (tip.Right + Integer("xright")) / 2;
+                    else { info.Add("skipped_" + label + "_beside=the tip covers the whole width"); continue; }
+                }
+                var probeX = Integer("x");
+                var probeY = target.Middle;
+                if (shows && Inside(tip, probeX, probeY)) probeX = Integer("xright");
+                if (shows && Inside(tip, probeX, probeY))
+                {
+                    probeX = Integer("x");
+                    probeY = (Math.Max(tip.Bottom + 3, target.Top) + target.Bottom - 4) / 2;
+                    if (probeY <= tip.Bottom + 2 || probeY >= target.Bottom - 3)
+                    {
+                        info.Add("skipped_" + label + "_" + way + "=no background of the row is outside the tip");
+                        continue;
+                    }
+                }
+                var strip = new Strip(probeX, probeY, 1);
+                var path = new List<int[]>();
+                for (var step = 1; step <= 3; step++) path.Add(new[] { pointer + (x - pointer) * step / 3, above.Middle });
+                for (var step = 1; step <= 6; step++) path.Add(new[] { x, above.Middle + (y - above.Middle) * step / 6 });
+                for (var trial = 1; trial <= repeats; trial++)
+                {
+                    MoveOutside();
+                    Thread.Sleep(900);
+                    Move(pointer, above.Middle);
+                    Thread.Sleep(1200);
+                    strip.Capture();
+                    var rest = strip.At(probeY);
+                    var entered = -1.0;
+                    var latency = -1.0;
+                    var set = label + " " + way;
+                    foreach (var point in path)
+                    {
+                        if (entered < 0 && point[1] >= target.Top && point[1] < target.Bottom) entered = Now();
+                        Move(point[0], point[1]);
+                        strip.Capture();
+                        if (entered >= 0) Record(set, trial, index, strip.After - entered, point[1], strip);
+                        if (entered >= 0 && latency < 0 && Difference(strip.At(probeY), rest) >= 2) latency = strip.After - entered;
+                        Thread.Sleep(8);
+                    }
+                    while (entered >= 0 && latency < 0 && Now() - entered < 1200)
+                    {
+                        strip.Capture();
+                        Record(set, trial, index, strip.After - entered, y, strip);
+                        if (Difference(strip.At(probeY), rest) >= 2) latency = strip.After - entered;
+                        Thread.Sleep(1);
+                    }
+                    Trial(set, trial, index, target.Name, entered < 0 ? "" : Number(latency), "", entered < 0 ? "the path did not reach the row" : "");
+                }
+            }
+        }
+        MoveOutside();
+    }
+
+    // Finds the rows of a list that gives UI Automation no names, by what lights under the pointer.
+    static void Scan(int pointer)
+    {
+        var from = Integer("from");
+        var to = Integer("to");
+        var strip = new Strip(Integer("x"), from, to - from);
+        MoveOutside();
+        Thread.Sleep(900);
+        strip.Capture();
+        var rest = (int[])strip.Pixels.Clone();
+        Func<int, bool> differs = y => Difference(strip.Pixels[y - from] & 0xFFFFFF, rest[y - from] & 0xFFFFFF) >= 2;
+        var found = new List<int[]>();
+        for (var y = from + 2; y < to && found.Count < 8; y += 5)
+        {
+            var start = Now();
+            Move(pointer, y);
+            strip.Capture();
+            while (!differs(y) && Now() - start < 250) { Thread.Sleep(5); strip.Capture(); }
+            if (!differs(y)) continue;
+            Thread.Sleep(60);
+            strip.Capture();
+            if (!differs(y)) continue;
+            var top = y;
+            var bottom = y;
+            while (top - 1 >= from && differs(top - 1)) top--;
+            while (bottom + 1 < to && differs(bottom + 1)) bottom++;
+            if (bottom - top < 10 || bottom - top > 80 || found.Exists(band => Math.Abs(band[0] - top) < 6)) continue;
+            found.Add(new[] { top, bottom + 1 });
+            info.Add("band" + (found.Count - 1) + "=" + top + "," + (bottom + 1));
+        }
+        MoveOutside();
+    }
+
+    static void Timing()
+    {
+        var timing = Marshal.AllocHGlobal(296);
+        for (var offset = 0; offset < 296; offset += 4) Marshal.WriteInt32(timing, offset, 0);
+        // The size of DWM_TIMING_INFO.
+        Marshal.WriteInt32(timing, 0, 292);
+        var result = DwmGetCompositionTimingInfo(IntPtr.Zero, timing);
+        var caps = GetDeviceCaps(screen, 116);
+        double rate = caps;
+        if (result == 0)
+        {
+            var numerator = (uint)Marshal.ReadInt32(timing, 4);
+            var denominator = (uint)Marshal.ReadInt32(timing, 8);
+            if (denominator != 0) rate = (double)numerator / denominator;
+        }
+        info.Add("refresh_hz=" + Number(rate));
+        info.Add("refresh_from=" + (result == 0 ? "DwmGetCompositionTimingInfo" : "GetDeviceCaps, DWM gave 0x" + result.ToString("X8")));
+        info.Add("processors=" + Environment.ProcessorCount);
+        Marshal.FreeHGlobal(timing);
+    }
+
+    static void Run()
+    {
+        var mode = job["mode"];
+        Timing();
+        var pointer = Integer("pointer");
+        if (mode == "scan") { Scan(pointer); return; }
+        var strip = RowStrip(Integer("x"));
+        if (mode == "cold") { Cold(strip, pointer); return; }
+        Calibrate(strip, pointer);
+        if (mode == "single") Single(strip, pointer);
+        else if (mode == "sweep") Sweep(strip, pointer);
+        else if (mode == "tip") Tip(pointer);
+    }
+
+    public static void Main(string[] arguments)
+    {
+        var path = arguments[0];
+        var status = "done";
+        try
+        {
+            SetProcessDPIAware();
+            timeBeginPeriod(1);
+            QueryPerformanceFrequency(out frequency);
+            QueryPerformanceCounter(out origin);
+            screen = GetDC(IntPtr.Zero);
+            job["path"] = path;
+            foreach (var line in File.ReadAllLines(path))
+            {
+                var equals = line.IndexOf('=');
+                if (equals < 0) continue;
+                var key = line.Substring(0, equals);
+                var value = line.Substring(equals + 1);
+                if (key == "row")
+                {
+                    var parts = value.Split(new[] { ',' }, 6);
+                    var row = new Row();
+                    row.Top = int.Parse(parts[0]); row.Bottom = int.Parse(parts[1]); row.Middle = int.Parse(parts[2]);
+                    row.Rest = int.Parse(parts[3]); row.Hover = int.Parse(parts[4]); row.Name = parts[5];
+                    rows.Add(row);
+                }
+                else if (key == "pair") pairs.Add(value.Split(','));
+                else job[key] = value;
+            }
+            Run();
+        }
+        catch (Exception error)
+        {
+            status = "error=" + error.Message.Replace("\r", " ").Replace("\n", " ");
+        }
+        captures.Sort();
+        if (captures.Count > 0)
+        {
+            info.Add("captures=" + captures.Count);
+            info.Add("capture_median_ms=" + Number(captures[(captures.Count - 1) / 2]));
+            info.Add("capture_p95_ms=" + Number(captures[(int)Math.Ceiling(captures.Count * 0.95) - 1]));
+            info.Add("capture_max_ms=" + Number(captures[captures.Count - 1]));
+        }
+        File.WriteAllText(path + ".samples.csv", samples.ToString());
+        File.WriteAllText(path + ".trials.csv", trials.ToString());
+        info.Add(status);
+        File.WriteAllText(path + ".info.tmp", string.Join("\r\n", info.ToArray()) + "\r\n");
+        File.Delete(path + ".info.txt");
+        File.Move(path + ".info.tmp", path + ".info.txt");
+    }
+}
+'@
+
+function Install-T63Sampler {
+    $source = "$($script:t63Folder)\sampler63.cs"
+    $program = "$($script:t63Folder)\sampler63.exe"
+    [void](Invoke-GuestCode -Code "Get-Process sampler63 -ErrorAction SilentlyContinue | Stop-Process -Force; New-Item -ItemType Directory -Force '$($script:t63Folder)' | Out-Null; Remove-Item '$program' -Force -ErrorAction SilentlyContinue" -InProcess)
+    Set-GuestFile $source $script:t63Source
+    # A windows application: a console would take the focus, and the tray window closes without it.
+    $said = Invoke-GuestCode -Code "Add-Type -TypeDefinition ([IO.File]::ReadAllText('$source')) -ReferencedAssemblies System.Drawing -OutputType WindowsApplication -OutputAssembly '$program'; `"built=`$(Test-Path '$program')`"" -TimeoutSec 150
+    if ($said -notmatch 'built=True') { throw "the sampler was not built: $said" }
+}
+
+# Runs the sampler on one job, and brings its samples and trials into the report's logs\t63.
+function Invoke-T63Sampler {
+    param([string]$Name, [string[]]$Job, [double]$Seconds, [switch]$Tray)
+    $path = "$($script:t63Folder)\$Name.job"
+    Set-GuestFile $path ($Job -join "`n")
+    [void](Invoke-GuestCode -Code "Remove-Item '$path.info.txt' -Force -ErrorAction SilentlyContinue; Start-Process '$($script:t63Folder)\sampler63.exe' -ArgumentList '$path'" -InProcess)
+    # Not asked about while it measures: each question takes processor time from the guest.
+    Hold-For $Seconds -Reason "T63: the sampler measures"
+    $read = Wait-GuestFile "$path.info.txt" '(?m)^(done|error=)' 90
+    if (-not $read.Ok) { throw "the sampler did not end: $Name" }
+    $info = @{}
+    foreach ($line in "$($read.Value)" -split "`r?`n") { if ($line -match '^(\w+)=(.*)$') { $info[$Matches[1]] = $Matches[2] } }
+    if ($info.ContainsKey("error")) { throw "the sampler of ${Name}: $($info.error)" }
+    if ($Tray -and -not (Get-TrayPopupWindow)) { throw "the tray window closed while $Name measured it" }
+    New-Item -ItemType Directory -Force (Join-Path $logs "t63") | Out-Null
+    foreach ($kind in "samples", "trials") { Copy-FromGuest -GuestPath "$path.$kind.csv" -Destination (Join-Path $logs "t63\$Name-$kind.csv") }
+    [pscustomobject]@{ Info = $info; Trials = @(Import-Csv (Join-Path $logs "t63\$Name-trials.csv")) }
+}
+
+function Format-T63Stats {
+    param([object[]]$Trials, [string]$Label, [double]$Frame)
+    $counted = @($Trials | Where-Object { $_.latency_ms -ne "" })
+    $lit = @($counted | ForEach-Object { [double]$_.latency_ms } | Where-Object { $_ -ge 0 } | Sort-Object)
+    $never = $counted.Count - $lit.Count
+    if (-not $lit.Count) { return "$($Label): count $($counted.Count), never lit $never" }
+    $median = $lit[[int][math]::Floor(($lit.Count - 1) / 2)]
+    $high = $lit[[int][math]::Ceiling(0.95 * $lit.Count) - 1]
+    "$($Label): count $($counted.Count), median $median ms ($([math]::Round($median / $Frame, 1)) frames), 95th percentile $high ms, maximum $($lit[-1]) ms, never lit $never"
+}
+
+# The numbers of a run, set by set. It passes when something was measured, whatever the times are.
+function Set-T63Verdict {
+    param([object]$Run, [string[]]$Sets, [string]$Note = "")
+    $info = $Run.Info
+    $rate = [double]"0$($info.refresh_hz)"
+    if ($rate -le 0) { $rate = 60 }
+    $lines = @()
+    $table = @()
+    foreach ($set in $Sets) {
+        $trials = @($Run.Trials | Where-Object { $_.set -eq $set })
+        $lines += Format-T63Stats $trials $set (1000 / $rate)
+        $never = @($trials | Where-Object { $_.latency_ms -ne "" -and [double]$_.latency_ms -lt 0 } | ForEach-Object { $_.name } | Select-Object -Unique)
+        if ($never) { $lines[-1] += " (rows: $(($never | ForEach-Object { ($_ -replace '^Open ', '') -replace ',.*$', '' }) -join ', '))" }
+        foreach ($row in $trials | Group-Object name) { $table += "$set | $(Format-T63Stats $row.Group $row.Name (1000 / $rate))" }
+    }
+    $calibration = @($Run.Trials | Where-Object { $_.set -eq "calibration" })
+    if ($calibration) { $lines += Format-T63Stats $calibration "a pointer that stays, once a row" (1000 / $rate) }
+    $measured = @($Run.Trials | Where-Object { $_.set -ne "calibration" -and $_.latency_ms -ne "" })
+    $ok = $measured.Count -and "$($info.rows_measurable)" -ne "0"
+    $context = "one capture: median $($info.capture_median_ms) ms, 95th percentile $($info.capture_p95_ms) ms, maximum $($info.capture_max_ms) ms; refresh $rate Hz (from $($info.refresh_from)); $($info.processors) processors"
+    Set-Verdict -Status $(if ($ok) { "pass" } else { "fail" }) -Observed "$($lines -join '; '). $context. $Note" -Output ($table -join "`n")
+}
+
+# The controls of a process with these names, with their edges in pixels of the screen.
+function Get-T63Controls {
+    param([string]$Process, [string[]]$Like, [int]$TimeoutSec = 10)
+    $code = $script:GuestTypes + "`n" + @'
+[void][VmTest.Windows]::SetProcessDPIAware()
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$automation = [System.Windows.Automation.AutomationElement]
+$everything = [System.Windows.Automation.Condition]::TrueCondition
+$patterns = @(__LIKE__)
+$deadline = (Get-Date).AddSeconds(__TIMEOUT__)
+do {
+    $ids = @(Get-Process -Name '__PROCESS__' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($window in $automation::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $everything)) {
+        if ($ids -notcontains $window.Current.ProcessId) { continue }
+        foreach ($element in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $everything)) {
+            $name = $element.Current.Name -replace '\s+', ' '
+            if (-not @($patterns | Where-Object { $name -like $_ }).Count) { continue }
+            $area = $element.Current.BoundingRectangle
+            if (-not $area.IsEmpty) { $lines.Add("control=$([int]$area.Left)|$([int]$area.Top)|$([int]$area.Right)|$([int]$area.Bottom)|$name") }
+        }
+    }
+    if (-not $lines.Count) { Start-Sleep -Milliseconds 400 }
+} while (-not $lines.Count -and (Get-Date) -lt $deadline)
+$lines
+'listed'
+'@.Replace('__LIKE__', (@($Like | ForEach-Object { "'$_'" }) -join ", ")).Replace('__TIMEOUT__', "$TimeoutSec").Replace('__PROCESS__', $Process)
+    $said = Invoke-GuestCode -Code $code
+    if ($said -notmatch '(?m)^listed') { throw "the guest did not list the controls: $said" }
+    @([regex]::Matches($said, '(?m)^control=(-?\d+)\|(-?\d+)\|(-?\d+)\|(-?\d+)\|(.*?)\s*$') | ForEach-Object {
+            [pscustomobject]@{ Left = [int]$_.Groups[1].Value; Top = [int]$_.Groups[2].Value; Right = [int]$_.Groups[3].Value; Bottom = [int]$_.Groups[4].Value; Name = $_.Groups[5].Value }
+        })
+}
+
+# The tray program, without its popup. -Named: with the variable that gives UI Automation the
+# controls.
+function Restart-T63Tray {
+    param([switch]$Named)
+    Close-T62Popup
+    if ($Named) { Restart-GuestTray; return }
+    $tray = "$($app.Target)\tools\feathercode-tray.exe"
+    if (Test-GuestProcess "feathercode-tray") {
+        [void](Invoke-GuestExe -Exe $tray -Arguments "--quit" -TimeoutSec 20)
+        [void](Wait-GuestProcessGone -Name "feathercode-tray" -TimeoutSec 20)
+    }
+    [void](Invoke-GuestCode -Code "Remove-Item Env:ZED_EXPERIMENTAL_A11Y -ErrorAction SilentlyContinue; Start-Process '$tray'")
+    Wait-Settled "the icon" 3
+    if (-not (Test-GuestProcess "feathercode-tray")) { throw "the tray program did not stay" }
+}
+
+function Open-T63Popup {
+    param([switch]$Projects)
+    Open-TrayByIcon
+    if ($Projects) { Show-TrayProjects $script:popup }
+}
+
+# Where the rows of a page of the tray window are, from a popup that names its controls. It leaves
+# the tray running without the names, and no popup.
+function Get-T63Layout {
+    param([ValidateSet("projects", "tools")][string]$Page)
+    if ($script:t63Layouts.ContainsKey($Page)) { return $script:t63Layouts[$Page] }
+    Restart-T63Tray -Named
+    Open-T63Popup -Projects:($Page -eq "projects")
+    $open = if ($Page -eq "projects") { @("Open t63-*, *") } else { @("Open Feather, *", "Open *Claude Code in *") }
+    $side = if ($Page -eq "projects") { "More actions for t63-*" } else { "Stop *" }
+    $controls = @(Get-T63Controls "feathercode-tray" (@($open) + $side))
+    $popup = Get-TrayPopupWindow
+    $rows = @($controls | Where-Object { $name = $_.Name; @($open | Where-Object { $name -like $_ }).Count -and $_.Bottom -le $popup.Bottom } | Sort-Object Top)
+    Add-Picture "t63-rows-$Page"
+    if (-not $rows) { throw "the tray window has no rows on the page ${Page}: $(@($controls.Name) -join ', ')" }
+    $right = [int](@($controls | Where-Object { $_.Name -like $side } | ForEach-Object { $_.Right }) | Measure-Object -Maximum).Maximum
+    if (-not $right) { $right = $rows[0].Right }
+    $layout = [pscustomobject]@{
+        Rows    = $rows
+        Left    = $rows[0].Left
+        Pointer = $rows[0].Left + [int](($rows[0].Right - $rows[0].Left) * 0.4)
+        Right   = $right + 2
+        Window  = $popup
+        Outside = "$([int](($popup.Left + $popup.Right) / 2)),$($popup.Top + 28)"
+    }
+    Restart-T63Tray
+    $script:t63Layouts[$Page] = $layout
+    $layout
+}
+
+# A job of the sampler. -Colors: rest and hover of each row, which the mode cold is given.
+function New-T63Job {
+    param([string]$Mode, [object]$Layout, [string[]]$More = @(), [hashtable]$Colors = @{})
+    $lines = @("mode=$Mode", "x=$($Layout.Left + 4)", "xright=$($Layout.Right)", "pointer=$($Layout.Pointer)", "outside=$($Layout.Outside)") + $More
+    $index = 0
+    foreach ($row in $Layout.Rows) {
+        $color = if ($Colors.ContainsKey("color$index")) { $Colors["color$index"] } else { "0,0" }
+        $lines += "row=$($row.Top),$($row.Bottom),$([int](($row.Top + $row.Bottom) / 2)),$color,$($row.Name)"
+        $index++
+    }
+    $lines
+}
+
+function Get-T63Claudes {
+    @(Get-ClaudeProcesses | Where-Object { $_.Name -like 'powershell*' } | ForEach-Object { $_.Id })
+}
+
+# A line for every made-up claude, which it takes when it waits for one.
+function Send-T63Lines {
+    param([string]$Line)
+    $writes = @(Get-T63Claudes | ForEach-Object {
+            "`$file = '$($script:claudeFolder)\message-$_.txt'; Set-Content `"`$file.new`" '$Line'; Move-Item `"`$file.new`" `$file -Force"
+        }) -join "`n"
+    [void](Invoke-GuestCode -Code $writes -InProcess)
+}
+
+# Ends what writes lines to the made-up claudes, and removes the ones that wait.
+function Stop-T63Writer {
+    [void](Invoke-GuestCode -Code @'
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { "$($_.CommandLine)" -match 't63-writer' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Remove-Item C:\vmtest\made-up-claude\message-* -Force -ErrorAction SilentlyContinue
+'@ -InProcess)
+}
+
+# Two sessions of the made-up claude in a window of Feather on t63-a, unless they are there.
+function Start-T63Sessions {
+    if (@(Get-T63Claudes).Count -ge 2 -and @(Get-AppWindows).Count) { return }
+    Stop-T62
+    Set-GuestSettings @{ agent = @{ notify_when_agent_waiting = "never" } }
+    Start-Feather "$guestHome\Documents\t63-a"
+    Close-OtherWindows "$guestHome\Documents\t63-a"
+    Start-MadeUpSession
+    Start-MadeUpSession
+    if (@(Get-T63Claudes).Count -lt 2) { throw "two sessions of the made-up claude did not start" }
+}
+
+function Invoke-HoverGroup {
+    $documents = "$guestHome\Documents"
+    $long = "t63-long-folder-name-that-no-row-of-the-tray-window-can-show-in-full-0123456789"
+    $panel = "$documents\t63-panel"
+    $script:t63Layouts = @{}
+    Start-PackageGroup -Minutes 14
+
+    Invoke-Step -Id "T63.0" -Title "The sampler, six projects that Feather opened once, and their rows in the tray window" -Expect "the sampler compiles, and the page Projects has at least six rows" -LimitSec 300 -Setup {
+        Stop-T62
+        Install-T63Sampler
+        Install-MadeUpClaude
+        # The newest comes first in the tray: t63-a, t63-b, t63-c, the long name, t63-d, t63-panel.
+        $names = @("t63-d", $long, "t63-c", "t63-b", "t63-a")
+        $list = @($names | ForEach-Object { "'$documents\$_'" }) -join ", "
+        [void](Invoke-GuestCode -Code "foreach (`$folder in @($list, '$panel')) { New-Item -ItemType Directory -Force `$folder | Out-Null; [IO.File]::WriteAllText(`"`$folder\readme.txt`", 't63') }; foreach (`$letter in 'abcdefghijklmn'.ToCharArray()) { [IO.File]::WriteAllText('$panel\' + `$letter + '.txt', 't63') }" -InProcess)
+        Set-GuestSettings @{ agent = @{ notify_when_agent_waiting = "never" } }
+        Start-Feather $panel
+        [void](Invoke-GuestCode -Code "foreach (`$folder in @($list)) { Start-Process '$($app.Target)\bin\feathercode.exe' -ArgumentList '--new', ('`"' + `$folder + '`"') -WindowStyle Hidden; Start-Sleep -Seconds 3 }" -TimeoutSec 90)
+        [void](Wait-Step "a window for each project" 40 { @(Get-AppWindows).Count -ge 6 })
+        Hold-For 5 -Reason "the opened projects reach the database"
+        Stop-App
+        $script:openProject = ""
+        $layout = Get-T63Layout "projects"
+        $found = @($layout.Rows.Name)
+        Set-Check ($found.Count -ge 6 -and @($found -like "*t63-long*").Count) "$($found.Count) rows on the page Projects: $($found -join ' | ')"
+    }
+
+    Invoke-Step -Id "T63.1" -Title "Warm: the pointer enters one row from outside the list, ten times each row" -Expect "the time from the move to the lit row" -LimitSec 240 {
+        $layout = Get-T63Layout "projects"
+        try {
+            Open-T63Popup -Projects
+            Hold-For 5 -Reason "T63.1: the tray window is warm"
+            Add-Picture "t63-1"
+            $run = Invoke-T63Sampler "t63-1" -Tray (New-T63Job "single" $layout @("set=warm", "repeats=10")) 55
+            Set-T63Verdict $run @("warm") "$($layout.Rows.Count) rows"
+        } finally { Close-T62Popup }
+    }
+
+    Invoke-Step -Id "T63.2" -Title "Warm: a sweep over all rows in 150, 300 and 600 ms" -Expect "per row, the time from crossing its edge to lit, and the rows that never light" -LimitSec 240 {
+        $layout = Get-T63Layout "projects"
+        try {
+            Open-T63Popup -Projects
+            Hold-For 5 -Reason "T63.2: the tray window is warm"
+            $run = Invoke-T63Sampler "t63-2" -Tray (New-T63Job "sweep" $layout @("set=sweep", "repeats=5", "durations=150,300,600")) 35
+            Set-T63Verdict $run @("sweep 150 ms", "sweep 300 ms", "sweep 600 ms") "$($layout.Rows.Count) rows, five sweeps each"
+        } finally { Close-T62Popup }
+    }
+
+    Invoke-Step -Id "T63.3" -Title "Cold: from row to row every 100 ms as soon as the window is there, three times" -Expect "the time from the visible window to the first lit row, and the delay of each move" -LimitSec 240 {
+        $layout = Get-T63Layout "projects"
+        try {
+            Open-T63Popup -Projects
+            $calibration = Invoke-T63Sampler "t63-3-colors" -Tray (New-T63Job "calibrate" $layout) 12
+        } finally { Close-T62Popup }
+        $all = @()
+        $starts = @()
+        foreach ($number in 1..3) {
+            Wait-Settled "the tray window is gone" 2
+            $icon = Get-TrayIconPoint
+            if (-not $icon) { throw "there is no tray icon" }
+            $more = @("set=cold", "icon=$($icon.X),$($icon.Y)", "process=feathercode-tray", "seconds=3", "interval=100")
+            try { $run = Invoke-T63Sampler "t63-3-cold$number" -Tray (New-T63Job "cold" $layout $more $calibration.Info) 6 }
+            finally { Close-T62Popup }
+            $all += $run.Trials
+            $starts += "run ${number}: window $($run.Info.click_to_window_ms) ms after the click, list drawn $($run.Info.list_drawn_ms) ms and first row lit $($run.Info.first_lit_ms) ms after the window (-1: never)"
+        }
+        $byTime = foreach ($from in 0, 500, 1000, 1500, 2000, 2500) {
+            $moves = @($all | Where-Object { [double]$_.at_ms -ge $from -and [double]$_.at_ms -lt $from + 500 })
+            if ($moves) { Format-T63Stats $moves "moves from $from ms" (1000 / [math]::Max(1, [double]"0$($run.Info.refresh_hz)")) }
+        }
+        Set-T63Verdict ([pscustomobject]@{ Info = $run.Info; Trials = $all }) @("cold") "$($starts -join '; '). By the time since the window: $($byTime -join '; ')"
+        $script:verdict.Output += "`n" + (@($all | ForEach-Object { "at $($_.at_ms) ms | $($_.name) | $($_.latency_ms) | $($_.note)" }) -join "`n")
+    }
+
+    Invoke-Step -Id "T63.4" -Title "With the tip: rest 1.2 s, then to the row below, through the place of the tip and beside it" -Expect "the time to lit, and where a tip showed, for a short and for a long name" -LimitSec 240 {
+        $layout = Get-T63Layout "projects"
+        $found = @($layout.Rows.Name)
+        $count = $found.Count
+        $short = @(1..($count - 2) + 0 | Where-Object { $found[$_] -notlike "*t63-long*" -and $found[$_ + 1] -notlike "*t63-long*" })[0]
+        $longRow = @(0..($count - 1) | Where-Object { $found[$_] -like "*t63-long*" })[0]
+        $pairs = @("pair=short,$short,$($short + 1)")
+        $note = ""
+        if ($null -ne $longRow) {
+            $below = if ($longRow -lt $count - 1) { $longRow + 1 } else { $longRow - 1 }
+            $pairs += "pair=long,$longRow,$below"
+        } else { $note = "the long name has no row in view. " }
+        try {
+            Open-T63Popup -Projects
+            Hold-For 2 -Reason "T63.4: the tray window is warm"
+            $window = "window=$($layout.Window.Left),$($layout.Window.Top),$($layout.Window.Right),$($layout.Window.Bottom)"
+            $run = Invoke-T63Sampler "t63-4" -Tray (New-T63Job "tip" $layout (@($window, "repeats=3") + $pairs)) 45
+            foreach ($label in "short", "long") {
+                if (-not $run.Info.ContainsKey("tip_$label")) { continue }
+                $script:shotCount += 1
+                $file = "{0:d2}-t63-4-tip-{1}.png" -f $script:shotCount, $label
+                Copy-FromGuest -GuestPath "$($script:t63Folder)\t63-4.job.$label.png" -Destination (Join-Path $shots $file)
+                $script:pictures.Add($file)
+                $note += "tip on the $label name: $($run.Info["tip_$label"]). "
+            }
+            $skipped = @($run.Info.Keys | Where-Object { $_ -like "skipped_*" } | ForEach-Object { "$($_): $($run.Info[$_])" })
+            if ($skipped) { $note += "Not measured: $($skipped -join ', '). " }
+            $sets = @($run.Trials | Where-Object { $_.set -ne "calibration" } | ForEach-Object { $_.set } | Select-Object -Unique)
+            Set-T63Verdict $run $sets "$note Read the pictures t63-4-tip-*."
+        } finally { Close-T62Popup }
+    }
+
+    Invoke-Step -Id "T63.6" -Title "Comparison: the rows of the Project window of the main window" -Expect "the same numbers as T63.1 and T63.2 for a list of the main window" -LimitSec 300 {
+        Stop-T62
+        Set-GuestSettings @{ agent = @{ notify_when_agent_waiting = "never" } }
+        Start-Feather $panel
+        Show-Maximized
+        $buttons = "Options", "Collapse All", "Select Opened File"
+        $header = @(Get-T63Controls "feathercode" $buttons 5)
+        if (-not $header) { Send-Keys "alt+1"; Wait-Settled "the Project window" 2; $header = @(Get-T63Controls "feathercode" $buttons) }
+        if (-not $header) { throw "the Project window has no header buttons" }
+        $right = [int]($header | Measure-Object Right -Maximum).Maximum
+        $top = [int]($header | Measure-Object Top -Minimum).Minimum
+        $bottom = [int]($header | Measure-Object Bottom -Maximum).Maximum
+        # Again as the user has it, without the variable.
+        Stop-App
+        $script:openProject = ""
+        [void](Invoke-GuestCode -Code "Remove-Item Env:ZED_EXPERIMENTAL_A11Y -ErrorAction SilentlyContinue; Start-Process '$($app.Target)\feathercode.exe' -ArgumentList '`"$panel`"'")
+        if (-not (Wait-Step "the window of the app" 60 { @(Get-AppWindows).Count })) { throw "no window of the app" }
+        Wait-Settled "the project is drawn" 5
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Show-Maximized
+        $list = [pscustomobject]@{ Rows = @(); Left = $right - 44; Right = $right - 40; Pointer = $right - 140; Outside = "$($right - 150),$([int](($top + $bottom) / 2))" }
+        $scan = Invoke-T63Sampler "t63-6-scan" (New-T63Job "scan" $list @("from=$($bottom + 2)", "to=$($bottom + 360)")) 8
+        $list.Rows = @(0..7 | Where-Object { $scan.Info.ContainsKey("band$_") } | ForEach-Object {
+                $edges = $scan.Info["band$_"] -split ","
+                [pscustomobject]@{ Top = [int]$edges[0]; Bottom = [int]$edges[1]; Name = "row $($_ + 1)" }
+            })
+        Add-Picture "t63-6"
+        if (-not $list.Rows) { throw "no row of the Project window lit under the pointer" }
+        $single = Invoke-T63Sampler "t63-6-single" (New-T63Job "single" $list @("set=main window warm", "repeats=10")) 45
+        $sweep = Invoke-T63Sampler "t63-6-sweep" (New-T63Job "sweep" $list @("set=main window", "repeats=3", "durations=150,300,600")) 20
+        $run = [pscustomobject]@{ Info = $single.Info; Trials = @($single.Trials) + @($sweep.Trials | Where-Object { $_.set -ne "calibration" }) }
+        Set-T63Verdict $run @("main window warm", "main window 150 ms", "main window 300 ms", "main window 600 ms") "$($list.Rows.Count) rows, each $($list.Rows[0].Bottom - $list.Rows[0].Top) px high"
+        Stop-App
+        $script:openProject = ""
+    }
+
+    Invoke-Step -Id "T63.5" -Title "As T63.1 for 20 s while two sessions start and end their work" -Expect "the time from the move to the lit row while the tray's lists refresh" -LimitSec 300 {
+        Start-T63Sessions
+        Stop-T63Writer
+        $script:t63Layouts.Remove("projects")
+        $layout = Get-T63Layout "projects"
+        $ids = @(Get-T63Claudes) -join ", "
+        $writer = @'
+$end = (Get-Date).AddSeconds(60)
+while ((Get-Date) -lt $end) {
+    foreach ($id in __IDS__) {
+        $file = "__FOLDER__\message-$id.txt"
+        if (-not (Test-Path $file)) { Set-Content "$file.new" 'work 2'; Move-Item "$file.new" $file -Force -ErrorAction SilentlyContinue }
+    }
+    Start-Sleep -Seconds 3
+}
+'@.Replace('__IDS__', $ids).Replace('__FOLDER__', $script:claudeFolder)
+        Set-GuestFile "$($script:t63Folder)\t63-writer.ps1" $writer
+        try {
+            Open-T63Popup -Projects
+            Skip-ClaudeLines
+            [void](Invoke-GuestCode -Code "Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','$($script:t63Folder)\t63-writer.ps1'" -InProcess)
+            $run = Invoke-T63Sampler "t63-5" -Tray (New-T63Job "single" $layout @("set=while agents work", "seconds=20")) 35
+            $turns = @(Get-ClaudeLines | Where-Object { $_ -like "* read work 2" }).Count
+            Set-T63Verdict $run @("while agents work") "the two made-up claudes started work $turns times meanwhile"
+        } finally {
+            Stop-T63Writer
+            Close-T62Popup
+        }
+    }
+
+    Invoke-Step -Id "T63.7" -Title "The page Tools with two sessions, as T63.1" -Expect "the time from the move to the lit row" -LimitSec 300 {
+        Start-T63Sessions
+        Stop-T63Writer
+        Skip-ClaudeLines
+        Send-T63Lines "work 600"
+        if (-not (Wait-Step "both work" 30 { @(Get-ClaudeLines | Where-Object { $_ -like "* read work 600" }).Count -ge 2 })) { throw "the made-up claudes did not take their line" }
+        $script:t63Layouts.Remove("tools")
+        $layout = Get-T63Layout "tools"
+        try {
+            Open-T63Popup
+            Hold-For 5 -Reason "T63.7: the tray window is warm"
+            Add-Picture "t63-7"
+            $run = Invoke-T63Sampler "t63-7" -Tray (New-T63Job "single" $layout @("set=tools", "repeats=10")) 30
+            Set-T63Verdict $run @("tools") "$($layout.Rows.Count) rows (Feather and two sessions are expected)"
+        } finally { Close-T62Popup }
+    }
+
+    Stop-T63Writer
+    Stop-T62
+    $script:stepProject = ""
+    $script:guestExtraPath = $null
+    if (Test-GuestProcess "feathercode-tray") { [void](Invoke-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe" -Arguments "--quit" -TimeoutSec 20) }
+    Set-GuestSettings
+}
+
+# ---------------------------------------------------------------- T64, a working agent is never ended without a question
+# Fails at T64.1 to T64.3 with the installer of 1.1.0, which ends the agent without asking. Each way
+# starts from one window with one project t64-home, in a folder of its own, so that no session of an
+# earlier way is restored.
+
+function Test-T64Alive {
+    param([int]$Id)
+    (Invoke-GuestCode -Code "`"alive=`$([bool](Get-Process -Id $Id -ErrorAction SilentlyContinue))`"" -InProcess) -match 'alive=True'
+}
+
+# Whether the process still runs after 10 seconds, in words and as a value.
+function Wait-T64Later {
+    param([int]$Id)
+    Hold-For 10 -Reason "T64: 10 seconds later"
+    $alive = Test-T64Alive $Id
+    [pscustomobject]@{ Alive = $alive; Text = "the agent's process $Id $(if ($alive) { 'still lived' } else { 'was gone' }) 10 s later" }
+}
+
+function Stop-T64 {
+    Stop-T62
+    [void](Invoke-GuestCode -Code @'
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { "$($_.CommandLine)" -match 'made-up-agent\.ps1' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+'@ -InProcess)
+}
+
+# One window on t64-home, a repository with a worktree t64-wt beside it, and an editor tab.
+function New-T64State {
+    param([string]$Case, [switch]$Chat)
+    Stop-T64
+    $base = "$guestHome\Documents\t64-$Case"
+    $script:t64Project = "$base\t64-home"
+    $script:t64Other = "$base\t64-other"
+    $fixture = Get-Fixture -Project $script:t64Project -GitFolder $script:guestGit -Clear $base -Files @{ "readme.txt" = "home`n" } -Script @'
+Invoke-Git init -q -b main
+Set-Identity
+Invoke-Git add -A
+Invoke-Git commit -q -m 'vm t64'
+Invoke-Git worktree add -q -b t64-wt ..\t64-wt
+New-Item -ItemType Directory -Force ..\t64-other | Out-Null
+[IO.File]::WriteAllText((Join-Path (Get-Location).ProviderPath '..\t64-other\other.txt'), 'other')
+'@
+    $made = Invoke-GuestCode -Code $fixture -TimeoutSec 120
+    if ($made -notmatch 'fixture=ready') { throw "the projects were not made: $made" }
+    if ($Chat) { Set-AgentSettings } else { Set-GuestSettings }
+    if (-not (Test-GuestProcess "feathercode-tray")) { Restart-GuestTray }
+    Start-Feather $script:t64Project
+    Close-OtherWindows $script:t64Project
+    Open-InApp "$($script:t64Project)\readme.txt"
+}
+
+# A session of the made-up claude in a terminal tab that takes -Line. Without -Working it is waited
+# until the turn has ended, so that the session is idle.
+function Start-T64Agent {
+    param([string]$Line, [switch]$Working)
+    Start-MadeUpSession
+    $start = Wait-ClaudeLine ' start arguments=' 10 "the start of the made-up claude"
+    $script:t64Agent = [int][regex]::Match($start, ' pid=(\d+) ').Groups[1].Value
+    Skip-ClaudeLines
+    Send-Text $Line
+    Send-Keys "enter"
+    [void](Wait-ClaudeLine " read $Line`$" 15 "the typed line at the made-up claude")
+    if ($Working) {
+        if (-not (Wait-Step "the report says working" 15 { (Get-ReportState) -eq "working" })) { throw "the made-up claude does not work: $(Get-ReportState)" }
+    } else {
+        [void](Wait-ClaudeLine ' hook Stop ' 30 "the end of the turn")
+        if (-not (Wait-Step "the report says no longer working" 15 { (Get-ReportState) -ne "working" })) { throw "the made-up claude still works" }
+    }
+}
+
+# The user's way to another folder: it is opened, and the question which window is answered.
+function Open-T64ThisWindow {
+    Open-InApp $script:t64Other
+    Select-Named "This Window"
+}
+
+# File, Close Project, from the menu with the editor in front, or by its command.
+function Close-T64Project {
+    Open-InApp "$($script:t64Project)\readme.txt"
+    Send-Keys "f10"
+    Wait-Settled "the main menu" 2
+    if (Invoke-NamedControl "Close Project" -TimeoutSec 5) { Wait-Settled "'Close Project' was clicked" 2; return "File, Close Project" }
+    Send-Keys "esc", "esc"
+    Invoke-Palette "workspace: close project"
+    "the command 'workspace: close project', as the menu had no entry"
+}
+
+function Open-T64Worktrees {
+    param([string]$Name)
+    Invoke-Palette "git: worktree"
+    Send-Text $Name
+    Wait-Settled "the worktree is listed" 2
+}
+
+# The small buttons without a name, as the picker draws them on the row under the pointer.
+function Get-T64Buttons {
+    $code = $script:GuestTypes + "`n" + @'
+[void][VmTest.Windows]::SetProcessDPIAware()
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$automation = [System.Windows.Automation.AutomationElement]
+$buttons = New-Object System.Windows.Automation.PropertyCondition($automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+$ids = @(Get-Process feathercode -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+foreach ($window in $automation::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+    if ($ids -notcontains $window.Current.ProcessId) { continue }
+    foreach ($button in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttons)) {
+        $area = $button.Current.BoundingRectangle
+        if (-not $button.Current.Name -and -not $area.IsEmpty -and $area.Width -le 40) { "button=$([int]$area.Left)|$([int]$area.Top)|$([int]$area.Right)|$([int]$area.Bottom)" }
+    }
+}
+'listed'
+'@
+    $said = Invoke-GuestCode -Code $code
+    if ($said -notmatch '(?m)^listed') { throw "the guest did not list the buttons: $said" }
+    @([regex]::Matches($said, '(?m)^button=(-?\d+)\|(-?\d+)\|(-?\d+)\|(-?\d+)') | ForEach-Object {
+            [pscustomobject]@{ Left = [int]$_.Groups[1].Value; Top = [int]$_.Groups[2].Value; Right = [int]$_.Groups[3].Value; Bottom = [int]$_.Groups[4].Value }
+        })
+}
+
+# "Remove Worktree from Window" on the row of the worktree. 1.1.0 gives that button no name: it is
+# the second of the buttons that the row shows under the pointer, after "Open in New Window".
+function Remove-T64FromWindow {
+    if (Invoke-NamedControl "Remove Worktree from Window" -TimeoutSec 3) { return }
+    $footer = @(Get-T63Controls "feathercode" "Open in New Window" 5) | Sort-Object Top | Select-Object -Last 1
+    if (-not $footer) { throw "the worktree picker has no 'Open in New Window' below its list" }
+    $x = $footer.Left - 80
+    foreach ($step in 1..10) {
+        $y = $footer.Top - 20 * $step
+        Move-Pointer -X $x -Y $y
+        Wait-ScreenSettled -TimeoutSec 2 -MinSec 0.5 -What "the row under the pointer"
+        $row = @(Get-T64Buttons | Where-Object { [math]::Abs(($_.Top + $_.Bottom) / 2 - $y) -le 24 -and $_.Left -gt $x -and $_.Right -lt $footer.Right + 80 } | Sort-Object Left)
+        if ($row.Count -ge 2) {
+            Send-Click -X ([int](($row[1].Left + $row[1].Right) / 2)) -Y ([int](($row[1].Top + $row[1].Bottom) / 2))
+            return
+        }
+    }
+    throw "no row of the worktree picker showed its buttons"
+}
+
+# Waits 8 s for the question. Without one, the check says whether the agent lived on.
+function Wait-T64Question {
+    $question = Wait-Question "still working" 8
+    if ($question.Asked) {
+        $script:t64Checks = @(
+            (New-Check "the question '1 agent is still working.'" ($question.Text -like "*1 agent is still working.*") $question.Text),
+            (New-Check "the name of the session in it" ($question.Text -like "*Claude Code*t64-*") $question.Text),
+            (New-Check "Finish in Background, Stop Agents and Close, Cancel" ($question.Text -like "*Finish in Background*" -and $question.Text -like "*Stop Agents and Close*" -and $question.Text -like "*Cancel*") $question.Text))
+    } else {
+        $later = Wait-T64Later $script:t64Agent
+        $script:t64Checks = @(New-Check "the question '1 agent is still working.' within 8 s" $false "no question; $($later.Text)")
+    }
+    Add-Picture "t64-question"
+    $question.Asked
+}
+
+# Nothing of the project and the agent has changed, as after Cancel.
+function Get-T64Unchanged {
+    param([string]$When, [string]$Project = "t64-home")
+    $later = Wait-T64Later $script:t64Agent
+    $windows = @(Get-AppWindows) -join " | "
+    New-Check "${When}: the window still shows $Project" ($windows -like "*$Project*") $windows
+    New-Check "${When}: the same agent works on" ($later.Alive -and (Get-ReportState) -eq "working" -and -not @(Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' }).Count) "$($later.Text), report '$(Get-ReportState)'"
+}
+
+# An idle session closes with its project: no question, and its process ends.
+function Get-T64Ends {
+    param([string]$How)
+    $question = Wait-Question "still working|kept running" 5
+    $gone = Wait-Step "the process of the idle agent ends" 15 { -not (Test-T64Alive $script:t64Agent) }
+    New-Check "${How}: no question" (-not $question.Asked) $question.Text
+    New-Check "${How}: the process of the idle agent ends within 15 s" $gone "process $($script:t64Agent) $(if ($gone) { 'gone' } else { 'still runs' })"
+}
+
+# A step that leaves nothing behind.
+function Invoke-T64Step {
+    param([string]$Id, [string]$Title, [string]$Expect, [int]$LimitSec, [scriptblock]$Way)
+    Invoke-Step -Id $Id -Title $Title -Expect $Expect -LimitSec $LimitSec {
+        try { & $Way }
+        catch {
+            Add-Picture "$Id-stopped"
+            throw
+        } finally { Stop-T64 }
+    }
+}
+
+function Invoke-UnaskedEndGroup {
+    Start-PackageGroup -Minutes 22
+
+    Invoke-Step -Id "T64.0" -Title "The made-up claude, the made-up chat agent, the keys and the tray" -Expect "all is there" -LimitSec 200 -Setup {
+        Stop-T64
+        Install-MadeUpClaude
+        [void](Invoke-GuestCode -Code "Remove-Item '$($script:agentFolder)' -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force '$($script:agentFolder)' | Out-Null" -InProcess)
+        Copy-ToGuest -Path (Join-Path $PSScriptRoot "made-up-agent.ps1") -GuestDirectory $script:agentFolder
+        Set-GuestFile "$guestHome\AppData\Roaming\FeatherCode\keymap.json" '[{"context":"Workspace","bindings":{"ctrl-alt-shift-g":["agent::NewExternalAgentThread",{"agent":"made-up"}]}},{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus","ctrl-alt-shift-i":"agent::ToggleOptionsMenu"}}]'
+        Restart-GuestTray
+        Set-Check $true "the made-up agents are in the guest"
+    }
+
+    Invoke-T64Step "T64.1" "This Window with an agent at work, then Finish in Background" "the question; the project closes, the same agent works on, the tray lists it, and t64-home shows it again" 300 {
+        New-T64State "1"
+        Start-T64Agent "work 600" -Working
+        Open-T64ThisWindow
+        if (-not (Wait-T64Question)) { Set-Checks $script:t64Checks; return }
+        $checks = $script:t64Checks
+        Send-Answer "Finish in Background"
+        $closed = Wait-Value "the window shows t64-other" { @(Get-AppWindows) -join " | " } { param($titles) $titles -like "*t64-other*" -and $titles -notlike "*t64-home*" } 20
+        $later = Wait-T64Later $script:t64Agent
+        $checks += New-Check "the window shows t64-other, t64-home is closed" $closed.Ok $closed.Value
+        $checks += New-Check "the agent works on" ($later.Alive -and (Get-ReportState) -eq "working") "$($later.Text), report '$(Get-ReportState)'"
+        [void](Open-TrayPopup)
+        $listed = Invoke-NamedControl "Open *Claude Code in t64-home*" -ProcessName "feathercode-tray" -NoClick -TimeoutSec 10
+        Add-Picture "t64-1-tray"
+        $checks += New-Check "the tray window lists the session" $listed (@($script:seenNames | Where-Object { $_ -like "Open *" }) -join " | ")
+        Send-Keys "esc"
+        [void](Wait-Step "the tray window closes" 6 { -not (Get-TrayPopupWindow) })
+        Skip-ClaudeLines
+        Open-InApp $script:t64Project
+        $asked = Invoke-NamedControl "This Window" -NoClick -TimeoutSec 3
+        $back = Wait-Value "the window shows t64-home again" { @(Get-AppWindows) -join " | " } { param($titles) $titles -like "*t64-home*" } 20
+        Add-Picture "t64-1-back"
+        $checks += New-Check "t64-home opens again without a question" ($back.Ok -and -not $asked) "$($back.Value); asked which window: $asked"
+        $checks += New-Check "the same session is still at work" ((Test-T64Alive $script:t64Agent) -and (Get-ReportState) -eq "working" -and -not @(Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' }).Count) "process $($script:t64Agent) runs: $(Test-T64Alive $script:t64Agent), report '$(Get-ReportState)'"
+        Set-Checks $checks -Look "the terminal of the session in 't64-1-back'"
+    }
+
+    Invoke-T64Step "T64.2" "Close Project with an agent at work, then Cancel" "the question; Cancel leaves project and agent as they are" 240 {
+        New-T64State "2"
+        Start-T64Agent "work 600" -Working
+        Skip-ClaudeLines
+        $by = Close-T64Project
+        if (-not (Wait-T64Question)) { Set-Checks $script:t64Checks -Output "closed by $by"; return }
+        $checks = $script:t64Checks
+        Send-Answer "Cancel"
+        $checks += @(Get-T64Unchanged "after Cancel")
+        Add-Picture "t64-2-cancelled"
+        Set-Checks $checks -Output "closed by $by"
+    }
+
+    Invoke-T64Step "T64.3" "A worktree with an agent at work, removed from the window in the worktree picker, then Stop Agents and Close" "the question; the agent's process ends, the worktree leaves the window and stays on disk" 300 {
+        New-T64State "3"
+        Open-T64Worktrees "t64-wt"
+        Send-Keys "enter"
+        $there = Wait-Value "the window shows the worktree" { @(Get-AppWindows) -join " | " } { param($titles) $titles -like "*t64-wt*" } 30
+        if (-not $there.Ok) { throw "the picker did not open the worktree: $($there.Value)" }
+        Wait-Settled "the worktree is drawn" 4
+        Start-T64Agent "work 600" -Working
+        Open-T64Worktrees "t64-home"
+        Send-Keys "enter"
+        $home3 = Wait-Value "the window shows t64-home again" { @(Get-AppWindows) -join " | " } { param($titles) $titles -like "*t64-home*" } 30
+        Wait-Settled "t64-home is drawn" 3
+        if (-not $home3.Ok) { throw "the picker did not go back to t64-home: $($home3.Value)" }
+        if (-not (Test-T64Alive $script:t64Agent)) { throw "the agent of the worktree ended when the window went back to t64-home" }
+        Open-T64Worktrees "t64-wt"
+        Remove-T64FromWindow
+        if (-not (Wait-T64Question)) { Set-Checks $script:t64Checks; return }
+        $checks = $script:t64Checks
+        Send-Answer "Stop Agents and Close"
+        $gone = Wait-Step "the process of the agent ends" 30 { -not (Test-T64Alive $script:t64Agent) }
+        Send-Keys "esc", "esc"
+        Wait-Settled "the picker closes" 2
+        Add-Picture "t64-3-stopped"
+        $list = Get-GuestGit $script:t64Project "worktree list"
+        $checks += New-Check "the agent's process ends" $gone "process $($script:t64Agent) $(if ($gone) { 'gone' } else { 'still runs' })"
+        $checks += New-Check "the worktree stays on disk" ($list -match 't64-wt') $list
+        Set-Checks $checks
+    }
+
+    Invoke-T64Step "T64.4" "Alt+F4 with an agent at work" "no question and no window; the agent works on" 200 {
+        New-T64State "4"
+        Start-T64Agent "work 600" -Working
+        $closed = Close-AgentWindow
+        $question = Wait-Question "still working" 3
+        $later = Wait-T64Later $script:t64Agent
+        Add-Picture "t64-4"
+        Set-Checks @((New-Check "no window and no question" ($closed -and -not $question.Asked) "window closed: $closed; $($question.Text)"),
+            (New-Check "the agent works on" ($later.Alive -and (Get-ReportState) -eq "working") "$($later.Text), report '$(Get-ReportState)'"))
+    }
+
+    Invoke-T64Step "T64.5" "Exit with an agent at work, then Cancel" "the question of Exit; Cancel leaves all as it is" 220 {
+        New-T64State "5"
+        Start-T64Agent "work 600" -Working
+        Skip-ClaudeLines
+        Invoke-Palette "feather: quit"
+        $question = Wait-Question "still working" 8
+        Add-Picture "t64-5-question"
+        $checks = @(New-Check "Exit asks with Finish in Background, Stop Agents and Exit, Cancel" ($question.Text -like "*1 agent is still working.*" -and $question.Text -like "*Finish in Background*" -and $question.Text -like "*Stop Agents and Exit*" -and $question.Text -like "*Cancel*") $question.Text)
+        if ($question.Asked) { Send-Answer "Cancel" }
+        $checks += @(Get-T64Unchanged "after Cancel")
+        Set-Checks $checks
+    }
+
+    Invoke-T64Step "T64.6" "This Window with an idle agent that is kept running, three times" "each time no question, and its process lives 10 s later" 600 {
+        $checks = @()
+        $runs = @()
+        foreach ($number in 1..3) {
+            New-T64State "6-$number"
+            Start-T64Agent "work 2"
+            Send-Keys "ctrl+alt+shift+i"
+            Wait-Settled "the menu of the session" 2
+            Select-Named "Keep Running When Closed"
+            Wait-Settled "the switch" 3
+            Open-T64ThisWindow
+            $question = Wait-Question "still working|kept running" 5
+            $later = Wait-T64Later $script:t64Agent
+            Add-Picture "t64-6-$number"
+            $runs += "run ${number}: $($later.Text)$(if ($question.Asked) { ', after a question' })"
+            $checks += New-Check "run ${number}: no question, and the process lives 10 s later" ($later.Alive -and -not $question.Asked) "$($later.Text); $($question.Text)"
+        }
+        Set-Checks $checks
+        $script:verdict.Observed = "$($runs -join '; '). $($script:verdict.Observed)"
+    }
+
+    Invoke-T64Step "T64.7" "This Window, and Close Project, with an idle agent that is not kept" "no question, and its process ends" 400 {
+        New-T64State "7-window"
+        Start-T64Agent "work 2"
+        Open-T64ThisWindow
+        $checks = @(Get-T64Ends "This Window")
+        Add-Picture "t64-7-this-window"
+        New-T64State "7-close"
+        Start-T64Agent "work 2"
+        $by = Close-T64Project
+        $checks += @(Get-T64Ends "Close Project")
+        Add-Picture "t64-7-close-project"
+        Set-Checks $checks -Output "closed by $by"
+    }
+
+    Invoke-T64Step "T64.8" "This Window with a chat of the made-up agent at work, then Finish in Background" "the question; the same agent works on" 300 {
+        New-T64State "8" -Chat
+        $script:agentLogStart = 0
+        $script:agentLogStart = @(Get-AgentLines).Count
+        Send-Keys "ctrl+alt+shift+g"
+        [void](Wait-AgentLine ' out \{.*"result":\{"sessionId"' 40 "a new session of the made-up agent")
+        Wait-ScreenSettled -TimeoutSec 4 -What "the session's tab takes text"
+        Send-Text "work 600"
+        Send-Keys "enter"
+        $prompt = Wait-AgentLine ' in \{.*"method":"session/prompt"' 20 "the prompt at the agent"
+        $script:t64Agent = [int][regex]::Match($prompt, ' pid=(\d+) ').Groups[1].Value
+        Open-T64ThisWindow
+        $question = Wait-Question "still working" 8
+        Add-Picture "t64-8-question"
+        if (-not $question.Asked) {
+            $later = Wait-T64Later $script:t64Agent
+            Set-Checks @(New-Check "the question '1 agent is still working.' within 8 s" $false "no question; $($later.Text)")
+            return
+        }
+        $checks = @(New-Check "the question with its three buttons" ($question.Text -like "*1 agent is still working.*" -and $question.Text -like "*Finish in Background*" -and $question.Text -like "*Stop Agents and Close*" -and $question.Text -like "*Cancel*") $question.Text)
+        Send-Answer "Finish in Background"
+        $before = @(Get-AgentLines | Where-Object { $_ -match 'session/update' }).Count
+        $later = Wait-T64Later $script:t64Agent
+        $after = @(Get-AgentLines | Where-Object { $_ -match 'session/update' }).Count
+        $cancelled = @(Get-AgentLines | Where-Object { $_ -match 'session/cancel' }).Count
+        Add-Picture "t64-8-after"
+        $checks += New-Check "the same agent works on" ($later.Alive -and $after -gt $before -and -not $cancelled) "$($later.Text); parts of the answer went from $before to $after; cancels: $cancelled"
+        Set-Checks $checks
+    }
+
+    Stop-T64
+    $script:stepProject = ""
+    $script:guestExtraPath = $null
+    if (Test-GuestProcess "feathercode-tray") { [void](Invoke-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe" -Arguments "--quit" -TimeoutSec 20) }
+    Remove-GuestFile "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
+    Set-GuestSettings
+}
+
 $script:packageGroups = @(
     @{ Id = "T15"; Title = "Saving, stopping runs, status bar and tabs"; Body = { Invoke-QuickGroup } }
     @{ Id = "T16"; Title = "Commit window"; Body = { Invoke-CommitGroup } }
@@ -12196,4 +13662,6 @@ $script:packageGroups = @(
     @{ Id = "T60"; Title = "Feather after a rest, and when the screens change"; Body = { Invoke-RestGroup } }
     @{ Id = "T61"; Title = "Before and after pictures of ten small UI changes"; Body = { Invoke-BeforeAfterGroup } }
     @{ Id = "T62"; Title = "Another project while a window is hidden"; Body = { Invoke-HiddenWindowGroup } }
+    @{ Id = "T63"; Title = "How fast a row lights up under the pointer"; Body = { Invoke-HoverGroup } }
+    @{ Id = "T64"; Title = "A working agent is never ended without a question"; Body = { Invoke-UnaskedEndGroup } }
 )

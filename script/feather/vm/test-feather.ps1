@@ -105,6 +105,12 @@
 #   T62  limit 18, not measured: another project opened while the only window is
 #        hidden with a working agent, by five ways, and from a window without a
 #        project; each timed until its window is in front.
+#   T63  limit 14, not measured, about 10: how fast a row of the tray window and of
+#        the Project window lights up under the pointer, in numbers. Run it again
+#        with -Gpu for a guest with the graphics card.
+#   T64  limit 22, not measured: each way that closes a project on its agent, with
+#        the made-up claude in a terminal and the made-up chat agent, working,
+#        idle and kept.
 #   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a
 #        terminal tab: New Session in the toolbar, its states in the list at the
 #        left, a closed tab, Alt+F4 while it works, the conversation continued, a

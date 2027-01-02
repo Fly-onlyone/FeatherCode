@@ -18,6 +18,10 @@ Add `-UpdateFrom <older installer>` to also check the in-app update: on a fresh 
 
 `-Only T62` closes a window whose agent works and opens another project by the tray's row and its menu, Explorer's entry, `feathercode <folder>` in a terminal and a link, then by a click in the tray from a window without a project. Each way is timed in the guest; with the installer of 1.1.0 the ways that stop at a question nobody can see fail.
 
+`-Only T63` measures how long a row of the tray window takes to light up under the pointer, warm, swept over, cold, beside its tip, while sessions change and on the page Tools, and the Project window for comparison; one program in the guest moves the pointer and reads the screen, and the samples land in `logs\t63`. Its steps pass when something was measured, whatever the times are. Add `-Gpu` for the numbers with a graphics card.
+
+`-Only T64` closes the project of an agent by This Window, Close Project, the worktree picker, Alt+F4 and Exit, with the made-up claude working, idle and kept running, and a chat of the made-up agent: where a working agent would end, Feather has to ask. With the installer of 1.1.0, which does not ask, `T64.1` to `T64.3` and `T64.8` fail and say whether the agent lived on.
+
 `real-claude.ps1` checks the code tools with the real Claude Code in one running guest after one sign-in by the user, in phases (`-Prepare`, `-Check`, `-Install`, `-Finish`); its header says how, and no checkpoint ever holds the sign-in.
 
 The reports land in `target\vm-reports\<date>\` and `target\vm-reports\<date>-gpu\`, outside git; `cargo clean` deletes them. Start with `logs\results.json`, then read every picture in `screenshots\`.
