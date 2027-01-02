@@ -3334,6 +3334,14 @@ mod tests {
     async fn test_e2e_a_folder_opens_in_the_window_without_a_project(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         insert_projects(&app_state).await;
+        // What a user starts with. The settings of the tests add projects to the window.
+        cx.update(|cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.open_project_in = Some(settings::OpenProjectIn::Ask);
+                });
+            });
+        });
         cx.update(|cx| {
             workspace::open_new(Default::default(), app_state.clone(), cx, |_, _, _| {})
         })
