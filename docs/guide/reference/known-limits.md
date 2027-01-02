@@ -1,10 +1,10 @@
 ---
-description: What Feather 1.0 does not do, or does only in part.
+description: What Feather does not do, or does only in part.
 ---
 
 # Known limits
 
-This page lists what Feather 1.0 does not do.
+This page lists what Feather does not do.
 
 ## System and installer
 
@@ -15,7 +15,7 @@ This page lists what Feather 1.0 does not do.
 
 ## Projects on another computer
 
-There is no remote development in Feather 1.0: it cannot open a project over SSH, in WSL or in a dev container. No menu or command offers it, and `feathercode --wsl` or an `ssh://` address only says so. `git clone` over SSH and the SSH tunnel of a database work.
+There is no remote development in Feather: it cannot open a project over SSH, in WSL or in a dev container. No menu or command offers it, and `feathercode --wsl` or an `ssh://` address only says so. `git clone` over SSH and the SSH tunnel of a database work.
 
 ## Code intelligence
 
