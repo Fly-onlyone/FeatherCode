@@ -1996,14 +1996,14 @@ function Invoke-BackgroundGroup {
             -Output "before:`n$(Format-Processes $before)`nleft:`n$($gone.Left -join "`n")"
     }
 
-    Invoke-Step -Id "T13.4" -Title "A command left running keeps the IDE, and Stop ends it" -Expect "after the idle time the IDE and the command still run, a notification names the command, and Stop ends all" -LimitSec 170 {
+    Invoke-Step -Id "T13.4" -Title "A command left running keeps the IDE, and Stop ends it" -Expect "after the idle time the IDE and the command still run, without a notification, because the command was left before the window closed, and Stop ends all" -LimitSec 170 {
         $session = Start-AgentProject "Feather agents 4" "leave"
         [void](Wait-AgentLine ' out \{.*"stopReason":"end_turn"' 20 "the end of the turn")
         $since = [System.Diagnostics.Stopwatch]::StartNew()
         $command = [int](Get-GuestText "$($script:agentFolder)\left.pid").Trim()
         $closed = Close-AgentWindow
         Add-ToastPicture "agents-toast-at-close"
-        # The notification about the command comes when the idle time has passed, and does not stay.
+        # A notification about the command would come when the idle time has passed.
         Hold-For ([math]::Max(0, 61 - $since.Elapsed.TotalSeconds)) -Exact -Reason "T13.4: the app's idle time of 60 s passes while the command runs"
         Add-ToastPicture "agents-toast-command"
         Hold-For ([math]::Max(0, 70 - $since.Elapsed.TotalSeconds)) -Exact -Reason "T13.4: the command still runs after the idle time"
@@ -2019,7 +2019,7 @@ function Invoke-BackgroundGroup {
             Send-BackgroundRequest "stop/$($agents[0].id)"
             $left = @((Wait-ProcessesGone $running 30).Left)
         }
-        Set-Check ($closed -and $kept -and $named -and $left.Count -eq 0) "no window after Alt+F4: $closed; 70 s after the turn IDE and command run: $kept; status file: $(if ($status) { $status | ConvertTo-Json -Depth 5 -Compress } else { 'absent' }); processes left after Stop: $($left.Count); read the picture: the notification names the command and offers Stop" `
+        Set-Check ($closed -and $kept -and $named -and $left.Count -eq 0) "no window after Alt+F4: $closed; 70 s after the turn IDE and command run: $kept; status file: $(if ($status) { $status | ConvertTo-Json -Depth 5 -Compress } else { 'absent' }); processes left after Stop: $($left.Count); read the picture: no notification about the command" `
             -Output "while the command ran:`n$(Format-Processes $running)`nleft after Stop:`n$($left -join "`n")"
     }
 
@@ -2053,7 +2053,7 @@ function Invoke-BackgroundGroup {
         Add-ToastPicture "agents-toast-ended"
         $gone = Wait-ProcessesGone $processes 30
         $heard = @(Get-AgentLines | Where-Object { $_ -match ' in \{.*("outcome"|session/cancel)' } | ForEach-Object { $_ -replace '^.*? in ', '' })
-        Set-Check ($closed -and $gone.Left.Count -eq 0 -and $waited -ge 50) "no window after Alt+F4: $closed; the agent ended after $waited s; processes left: $($gone.Left.Count); read the pictures: the question's notification, then the one that says the agent was ended" `
+        Set-Check ($closed -and $gone.Left.Count -eq 0 -and $waited -ge 50) "no window after Alt+F4: $closed; the agent ended after $waited s; processes left: $($gone.Left.Count); read the picture with the question's notification, and the film for the one that says the agent was ended: it is gone after 5 seconds" `
             -Output "the agent heard:`n$($heard -join "`n")`nleft:`n$($gone.Left -join "`n")"
     }
 
