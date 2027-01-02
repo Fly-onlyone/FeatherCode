@@ -313,10 +313,11 @@ impl TestProject {
         });
         self.window
             .update(cx, |multi_workspace, window, cx| {
-                multi_workspace.open_project_from_ui(vec![PathBuf::from(path)], window, cx)
+                multi_workspace
+                    .open_project_from_ui(vec![PathBuf::from(path)], window, cx)
+                    .detach_and_log_err(cx);
             })
-            .unwrap()
-            .detach_and_log_err(cx);
+            .unwrap();
         cx.run_until_parked();
     }
 
