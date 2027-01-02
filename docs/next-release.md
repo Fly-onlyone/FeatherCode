@@ -33,6 +33,11 @@ Feather only lists packages, under **External Libraries**, and completes version
 - [ ] **Questions, messages and the count of Find have no name for UI Automation,** so a screen reader does not read them.
 - [ ] **A large zoom in a low window** leaves little of the Commit window: the unversioned files can be out of sight.
 - [ ] **Signing in to an MCP server can name the original editor.** Servers that take a client by its address get the one of the original project, `CIMD_URL` in `crates/context_server/src/oauth.rs`. Feather needs a page of its own for that, on a web host that serves it as JSON.
+- [ ] **The message about projects on another computer names version 1.0.** It is `REMOTE_PROJECTS_UNAVAILABLE` in `crates/util/src/util.rs`, and needs no number.
+- [ ] **An HTTP request in a project that is not trusted gives the wrong reason.** Nothing is sent, as it should be, but the notice says that Feather does not know how to run the file.
+- [ ] **A long notice above a narrow editor is cut off** without a sign that it goes on, as the one about a large file.
+- [ ] **The search in Customize Toolbar shows nothing at all** when no action fits.
+- [ ] **A tool window can be dragged down to 6 pixels,** where nobody finds it any more.
 - **Questions in the look of the theme.** Feather asks with the dialogs of Windows, which stay light beside a dark theme. The setting `use_system_prompts` set to `false` shows its own, in the colors of the theme. Before that becomes the default, every question has to be tried with them: keyboard, long texts, closing the window, and the tests in the virtual machine that press the buttons of the Windows dialogs.
 
 ## What the JetBrains IDEs have and Feather has not
