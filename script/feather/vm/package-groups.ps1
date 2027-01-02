@@ -4621,10 +4621,11 @@ $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             [void](Invoke-GuestCode -Code "Move-Item C:\vmtest\background-session.json `"`$env:USERPROFILE\.claude\sessions\$other.json`" -Force" -InProcess)
             Close-AllWindows
             $script:openProject = ""
+            # The tab that was shown last comes back and joins the session by itself.
+            Skip-ClaudeLines
             Start-Feather $project
             Show-SessionList
             [void](Get-ControlPoint "Third made up, *in the background*" 35)
-            Skip-ClaudeLines
             Select-Named "Third made up, *"
             [void](Wait-Step "it is joined again" 30 { Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' } })
             $again = @(Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' }) -join ' | '
@@ -7480,10 +7481,7 @@ $graphics.Clear([System.Drawing.Color]::Tomato)
         Send-Keys "enter"
         [void](Wait-ClaudeLine ' read work 600$' 15 "the typed line")
         [void](Wait-Step "the report says working" 15 { (Get-ReportState) -eq "working" })
-        Start-GuestExe -Exe $tray -Arguments "--quit"
-        [void](Wait-GuestProcessGone -Name "feathercode-tray" -TimeoutSec 20)
-        [void](Invoke-GuestCode -Code "`$env:ZED_EXPERIMENTAL_A11Y = '1'; Start-Process '$tray'")
-        Wait-Settled "the icon" 3
+        Restart-GuestTray
         Show-GuestWindow -ProcessName $app.Process | Out-Null
         Send-Keys "alt+f4"
         Wait-Settled "the window closes" 3
@@ -7545,6 +7543,10 @@ function Get-KeptChecks {
     Open-InApp "$project\notes.md"
     Show-SessionList
     $names = @(Get-AppElements -Until "Add Folder" -TimeoutSec 5 | ForEach-Object { $_.Name })
+    if (-not $resumed -and (Invoke-NamedControl "Claude Code, *" -TimeoutSec 5)) {
+        # A tab behind another one goes on when it is shown.
+        $resumed = Wait-Step "the session is resumed by a click" 30 { Get-ClaudeLines | Where-Object { $_ -match ' RESUMED ' } }
+    }
     Add-Picture "$Case-sessions"
     Open-InApp "$project\notes.md"
     Invoke-Palette "projects: open recent"
@@ -7662,10 +7664,10 @@ if ($file) {
         Add-Picture "back-installed"
         $newVersion = "$((Get-Item $Installer).VersionInfo.ProductVersion)".Trim()
         $copies = Invoke-GuestCode -Code "Get-ChildItem `"`$env:LOCALAPPDATA\FeatherCode\db\backups`" | ForEach-Object { `"copy=`$(`$_.Name) `$(`$_.Length)`" }; 'listed'" -InProcess
-        Set-Checks (@((New-Check "the tray asks first, and names the agent sessions" ($asked -and $question -like "*list of agent sessions*") $question),
+        Set-Checks (@((New-Check "the tray asks first" $asked $question),
                 (New-Check "version $oldVersion is installed" $done $script:backVersion),
                 (New-Check "the database of $newVersion is kept as a copy" ($copies -match "copy=$([regex]::Escape($newVersion))\.sqlite [1-9]") $copies)) + @(Get-KeptChecks "back")) `
-            -Look "'back-after' has the tabs of 'kept-before' and the font size; the session in 'back-sessions'" -Output ((Get-TrayLog) -join "`n")
+            -Look "'back-question' names the list of agent sessions; 'back-after' has the tabs of 'kept-before' and the font size; the session in 'back-sessions'" -Output ((Get-TrayLog) -join "`n")
     }
 
     Invoke-Step -Id "T52.4" -Title "The candidate once more, after the way back" -Expect "it starts, and the settings, projects, tabs and session are there" -LimitSec 400 {
@@ -10236,12 +10238,13 @@ function Invoke-LimitGroup {
         $checks = @()
         foreach ($percent in 100, 200) {
             Set-Zoom $percent
+            # Each zoom keeps what was dragged before.
             $wide = Get-ControlArea "s58 narrow*goes on when the usage limit resets*"
             Add-Picture "limit-zoom-$percent"
             # The edge of the dock is a few pixels beside the row.
             $edge = $wide.Right
             foreach ($beside in 2, 5, 8, 11) {
-                Send-Drag -FromX ($edge + $beside) -FromY ($wide.Bottom + 40) -ToX ($edge - 600) -ToY ($wide.Bottom + 40)
+                Send-Drag -FromX ($edge + $beside) -FromY ($wide.Bottom + 40) -ToX ($edge - $percent) -ToY ($wide.Bottom + 40)
                 Wait-Settled "the narrow list" 2
                 $narrow = Get-ControlArea "s58 narrow*goes on when the usage limit resets*"
                 if ($narrow.Right -lt $wide.Right - 10) { break }
