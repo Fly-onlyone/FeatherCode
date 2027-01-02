@@ -821,10 +821,11 @@ pub async fn refuse_remote_project(app_state: Arc<AppState>, cx: &mut AsyncApp) 
     })
 }
 
-/// Feather: opens folders the way "File > Open" does when a window has a project already, with
-/// the question "This Window" or "New Window". `None` leaves them to the upstream handling: when
-/// they are not all folders, when no window has a project, when `cli_default_open_behavior` is
-/// set in the settings file, or when `open_project_in` adds to the window.
+/// Feather: opens folders the way "File > Open" does: in a window without a project at once, and
+/// else with the question "This Window" or "New Window". `None` leaves them to the upstream
+/// handling: when they are not all folders, when the user sees no window, when a window without a
+/// project is in front and another one has them, when `cli_default_open_behavior` is set in the
+/// settings file, or when `open_project_in` adds to the window.
 async fn open_folders_from_ui(
     paths: &[String],
     app_state: &Arc<AppState>,
@@ -855,7 +856,7 @@ async fn open_folders_from_ui(
         workspace::workspace_windows_for_location(&SerializedWorkspaceLocation::Local, cx)
             .min_by_key(|window| Some(*window) != active_window)
             .filter(|window| {
-                window.read(cx).is_ok_and(|multi_workspace| {
+                let has_project = window.read(cx).is_ok_and(|multi_workspace| {
                     multi_workspace
                         .workspace()
                         .read(cx)
@@ -864,7 +865,8 @@ async fn open_folders_from_ui(
                         .visible_worktrees(cx)
                         .next()
                         .is_some()
-                })
+                });
+                has_project || !is_in_a_window(paths, cx)
             })
     })?;
     let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
@@ -877,6 +879,23 @@ async fn open_folders_from_ui(
         Ok(task) => task.await,
         Err(error) => Err(error),
     })
+}
+
+/// Whether a window has these paths, also one that the user closed while its agent works.
+fn is_in_a_window(paths: &[String], cx: &App) -> bool {
+    for window in cx.windows() {
+        if let Some(multi_workspace) = window.downcast::<MultiWorkspace>()
+            && let Ok(multi_workspace) = multi_workspace.read(cx)
+        {
+            for workspace in multi_workspace.workspaces() {
+                let project = workspace.read(cx).project().read(cx);
+                if project.visibility_for_paths(paths, false, cx).is_some() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Resolves the CLI open behavior when no explicit open behavior flag was given.
@@ -892,34 +911,16 @@ async fn resolve_open_behavior(
     requests: &mut mpsc::UnboundedReceiver<CliRequest>,
     cx: &mut AsyncApp,
 ) -> Option<settings::CliDefaultOpenBehavior> {
-    let has_existing_windows = cx.update(|cx| {
-        cx.windows()
-            .iter()
-            .any(|window| window.downcast::<MultiWorkspace>().is_some())
-    });
+    // Feather: a window that the user closed is none to open anything in, so nothing is asked.
+    let has_existing_windows = cx
+        .update(|cx| !workspace::feather_hidden_windows::visible_workspace_windows(cx).is_empty());
 
     if !has_existing_windows {
         return None;
     }
 
     if !paths.is_empty() {
-        let paths_in_existing_workspace = cx.update(|cx| {
-            for window in cx.windows() {
-                if let Some(multi_workspace) = window.downcast::<MultiWorkspace>()
-                    && let Ok(multi_workspace) = multi_workspace.read(cx)
-                {
-                    for workspace in multi_workspace.workspaces() {
-                        let project = workspace.read(cx).project().read(cx);
-                        if project.visibility_for_paths(&paths, false, cx).is_some() {
-                            return true;
-                        }
-                    }
-                }
-            }
-            false
-        });
-
-        if paths_in_existing_workspace {
+        if cx.update(|cx| is_in_a_window(paths, cx)) {
             return None;
         }
 
@@ -1333,7 +1334,7 @@ mod tests {
     use cli::CliResponse;
     use editor::Editor;
     use futures::poll;
-    use gpui::{AppContext as _, TestAppContext, UpdateGlobal as _};
+    use gpui::{AppContext as _, Task, TestAppContext, UpdateGlobal as _};
     use language::LineEnding;
     use remote::SshConnectionOptions;
     use rope::Rope;
@@ -1341,7 +1342,10 @@ mod tests {
     use session::Session;
     use std::{path::Path, sync::Arc, task::Poll};
     use util::path;
-    use workspace::{AppState, MultiWorkspace, Workspace};
+    use workspace::{
+        AppState, MultiWorkspace, Workspace,
+        feather_hidden_windows::{self, HiddenWindowHooks},
+    };
 
     struct DiscardResponseSink;
 
@@ -3248,6 +3252,167 @@ mod tests {
         assert_eq!(status, 0);
         assert!(!prompt_shown, "the setting answers the question");
         assert_eq!(cx.windows().len(), 2);
+    }
+
+    async fn insert_projects(app_state: &AppState) {
+        for project in [path!("/project_a"), path!("/project_b")] {
+            app_state
+                .fs
+                .as_fake()
+                .insert_tree(project, json!({ "file.txt": "content" }))
+                .await;
+        }
+    }
+
+    fn roots_of(window: WindowHandle<MultiWorkspace>, cx: &mut TestAppContext) -> Vec<PathBuf> {
+        window
+            .read_with(cx, |multi_workspace, cx| {
+                multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .root_paths(cx)
+                    .iter()
+                    .map(|path| path.to_path_buf())
+                    .collect()
+            })
+            .unwrap()
+    }
+
+    #[gpui::test]
+    async fn test_e2e_a_folder_opens_at_once_while_only_a_closed_window_is_left(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        insert_projects(&app_state).await;
+        open_workspace_file(
+            path!("/project_a"),
+            Default::default(),
+            app_state.clone(),
+            cx,
+        )
+        .await;
+        let closed = cx.update(|cx| {
+            feather_hidden_windows::init(
+                HiddenWindowHooks {
+                    may_close: |_, _| Task::ready(true),
+                    keep_alive: |_, _| Task::ready(true),
+                    show: |_, _| panic!("the other project stays closed"),
+                    may_restart: |_| Task::ready(true),
+                    before_restart: |_| Task::ready(()),
+                },
+                cx,
+            );
+            let window = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+            feather_hidden_windows::mark_hidden(window, cx);
+            window
+        });
+
+        let (status, prompt_shown) = run_cli_with_zed_handler(
+            cx,
+            app_state,
+            make_cli_open_request(
+                vec![path!("/project_b").to_string()],
+                cli::OpenBehavior::Default,
+            ),
+            None,
+        );
+
+        assert_eq!(status, 0);
+        assert!(!prompt_shown, "nobody sees a window to choose");
+        let visible = cx.update(|cx| feather_hidden_windows::visible_workspace_windows(cx));
+        assert_eq!(visible.len(), 1);
+        assert_eq!(
+            roots_of(visible[0], cx),
+            [PathBuf::from(path!("/project_b"))]
+        );
+        assert_eq!(roots_of(closed, cx), [PathBuf::from(path!("/project_a"))]);
+    }
+
+    #[gpui::test]
+    async fn test_e2e_a_folder_opens_in_the_window_without_a_project(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        insert_projects(&app_state).await;
+        cx.update(|cx| {
+            workspace::open_new(Default::default(), app_state.clone(), cx, |_, _, _| {})
+        })
+        .await
+        .unwrap();
+        assert_eq!(cx.windows().len(), 1);
+
+        let (status, prompt_shown) = run_cli_with_zed_handler(
+            cx,
+            app_state,
+            make_cli_open_request(
+                vec![path!("/project_b").to_string()],
+                cli::OpenBehavior::Default,
+            ),
+            None,
+        );
+
+        assert_eq!(status, 0);
+        assert!(!prompt_shown, "an empty window leaves nothing to choose");
+        assert_eq!(cx.windows().len(), 1);
+        let window = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+        assert_eq!(roots_of(window, cx), [PathBuf::from(path!("/project_b"))]);
+    }
+
+    #[gpui::test]
+    async fn test_e2e_a_question_without_an_answer_opens_the_folder_and_saves_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        insert_projects(&app_state).await;
+        keep_projects_in_the_window(cx);
+        open_workspace_file(
+            path!("/project_a"),
+            Default::default(),
+            app_state.clone(),
+            cx,
+        )
+        .await;
+
+        let (request_tx, request_rx) = mpsc::unbounded::<CliRequest>();
+        let (response_tx, response_rx) = std::sync::mpsc::channel::<CliResponse>();
+        request_tx
+            .unbounded_send(make_cli_open_request(
+                vec![path!("/project_b").to_string()],
+                cli::OpenBehavior::Default,
+            ))
+            .unwrap();
+        // What the command line does when nobody can see its question.
+        drop(request_tx);
+        cx.spawn({
+            let app_state = app_state.clone();
+            |mut cx| async move {
+                let responses = Box::new(SyncResponseSender(response_tx));
+                handle_cli_connection((request_rx, responses), app_state, &mut cx).await;
+            }
+        })
+        .await;
+        cx.run_until_parked();
+
+        let responses: Vec<CliResponse> = response_rx.try_iter().collect();
+        assert!(
+            matches!(
+                responses.as_slice(),
+                [
+                    CliResponse::PromptOpenBehavior,
+                    CliResponse::Exit { status: 0 }
+                ]
+            ),
+            "{responses:?}"
+        );
+        let is_open = cx.update(|cx| is_in_a_window(&[path!("/project_b").to_string()], cx));
+        assert!(is_open);
+        let settings = app_state
+            .fs
+            .load(paths::settings_file())
+            .await
+            .unwrap_or_default();
+        assert!(
+            !settings.contains("cli_default_open_behavior"),
+            "{settings}"
+        );
     }
 
     #[gpui::test]

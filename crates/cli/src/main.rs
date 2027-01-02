@@ -23,8 +23,9 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::ExitStatus,
-    sync::Arc,
+    sync::{Arc, mpsc},
     thread::{self, JoinHandle},
+    time::Duration,
 };
 use tempfile::{NamedTempFile, TempDir};
 use util::paths::{PathWithPosition, parse_path_with_position};
@@ -689,6 +690,7 @@ fn run() -> Result<()> {
         .build_global()
         .unwrap();
 
+    let (answered, first_answer) = mpsc::channel();
     let sender: JoinHandle<anyhow::Result<()>> = thread::Builder::new()
         .name("CliReceiver".to_string())
         .spawn({
@@ -697,6 +699,7 @@ fn run() -> Result<()> {
             move || {
                 // Feather: name the product the user runs.
                 let (_, handshake) = server.accept().context("Handshake after Feather spawn")?;
+                answered.send(()).ok();
                 let (tx, rx) = (handshake.requests, handshake.responses);
 
                 #[cfg(target_os = "windows")]
@@ -723,6 +726,7 @@ fn run() -> Result<()> {
                 } else {
                     open_request
                 })?;
+                let mut requests = Some(tx);
 
                 while let Ok(response) = rx.recv() {
                     match response {
@@ -734,9 +738,14 @@ fn run() -> Result<()> {
                             return Ok(());
                         }
                         CliResponse::PromptOpenBehavior => {
-                            let behavior = prompt_open_behavior()
-                                .unwrap_or(cli::CliBehaviorSetting::ExistingWindow);
-                            tx.send(CliRequest::SetOpenBehavior { behavior })?;
+                            // Feather: closing the channel leaves the question unanswered. The app
+                            // then goes on by its setting, and saves no answer that nobody gave.
+                            let answer = prompt_open_behavior();
+                            if let Some(requests) = requests.take()
+                                && let Some(behavior) = answer
+                            {
+                                requests.send(CliRequest::SetOpenBehavior { behavior })?;
+                            }
                         }
                     }
                 }
@@ -774,6 +783,13 @@ fn run() -> Result<()> {
         app.run_foreground(url, user_data_dir.as_deref())?;
     } else {
         app.launch(url, user_data_dir.as_deref())?;
+        // Feather: an app that ends or hangs before it takes the request would keep this program
+        // waiting for ever. An error of the receiver is not a timeout, and is reported below.
+        anyhow::ensure!(
+            first_answer.recv_timeout(ANSWER_LIMIT) != Err(mpsc::RecvTimeoutError::Timeout),
+            "Feather did not answer within {} seconds",
+            ANSWER_LIMIT.as_secs()
+        );
         sender.join().unwrap()?;
         if let Some(handle) = stdin_pipe_handle {
             handle.join().unwrap()?;
@@ -831,11 +847,20 @@ fn anonymous_fd(path: &str) -> Option<fs::File> {
     }
 }
 
+/// Feather: how long the app may take until it listens. A first start on a slow disk needs a while.
+const ANSWER_LIMIT: Duration = Duration::from_secs(120);
+
 /// Shows an interactive prompt asking the user to choose the default open
 /// behavior for `zed <path>`. Returns `None` if the prompt cannot be shown
 /// (e.g. stdin is not a terminal) or the user cancels.
 fn prompt_open_behavior() -> Option<cli::CliBehaviorSetting> {
     if !std::io::stdin().is_terminal() {
+        return None;
+    }
+    // Feather: a program without a window, such as the tray, starts this one with a console that
+    // nobody sees.
+    #[cfg(target_os = "windows")]
+    if !self::windows::console_is_seen() {
         return None;
     }
 
@@ -1163,7 +1188,8 @@ mod windows {
             Storage::FileSystem::{
                 CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE, OPEN_EXISTING, WriteFile,
             },
-            System::Threading::CreateMutexW,
+            System::{Console::GetConsoleWindow, Threading::CreateMutexW},
+            UI::WindowsAndMessaging::{GetClassNameW, IsWindowVisible},
         },
         core::HSTRING,
     };
@@ -1173,6 +1199,20 @@ mod windows {
     use std::path::{Path, PathBuf};
     use std::process::{ExitStatus, Stdio};
     use std::time::Duration;
+
+    /// Whether this program has a console with a window.
+    pub fn console_is_seen() -> bool {
+        let window = unsafe { GetConsoleWindow() };
+        if window.is_invalid() {
+            return false;
+        }
+        // The console of a terminal program has a stand-in window that is never visible.
+        let mut name = [0; 32];
+        let length = unsafe { GetClassNameW(window, &mut name) };
+        let name = name.get(..length as usize).unwrap_or_default();
+        unsafe { IsWindowVisible(window) }.as_bool()
+            || String::from_utf16_lossy(name) == "PseudoConsoleWindow"
+    }
 
     // Feather: the app takes one message at a time, and a script can start several sessions at once.
     const PIPE_ATTEMPTS: usize = 100;

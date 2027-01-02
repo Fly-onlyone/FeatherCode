@@ -6,7 +6,7 @@ use std::{
     fs, io,
     os::windows::process::CommandExt as _,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     ptr, slice,
     time::{Duration, Instant},
 };
@@ -223,21 +223,29 @@ impl Installation {
         command
     }
 
-    pub fn open_settings_command(&self) -> Command {
+    /// Without an input, so that the program never waits for an answer in a console that nobody
+    /// sees.
+    fn command_line(&self) -> Command {
         let mut command = new_std_command(self.command_line_program());
+        command.stdin(Stdio::null());
+        command
+    }
+
+    pub fn open_settings_command(&self) -> Command {
+        let mut command = self.command_line();
         command.arg(SETTINGS_LINK);
         command
     }
 
     /// The command line program opens the folders in the running IDE, or starts it.
     pub fn open_project_command(&self, paths: &[PathBuf]) -> Command {
-        let mut command = new_std_command(self.command_line_program());
+        let mut command = self.command_line();
         command.args(paths);
         command
     }
 
     pub fn open_in_new_window_command(&self, paths: &[PathBuf]) -> Command {
-        let mut command = new_std_command(self.command_line_program());
+        let mut command = self.command_line();
         command.arg("--new").args(paths);
         command
     }
