@@ -30,7 +30,7 @@ const UNDO_LIMIT: Duration = Duration::from_secs(30);
 const RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const OTHER_UPDATE_LIMIT: Duration = Duration::from_secs(120);
 
-const PROGRAM: &str = "feathercode.exe";
+pub(crate) const PROGRAM: &str = "feathercode.exe";
 /// The access right `DELETE` of Windows, which moving a file needs.
 const DELETE_ACCESS: u32 = 0x0001_0000;
 

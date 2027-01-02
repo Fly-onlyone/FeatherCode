@@ -1521,6 +1521,7 @@ dependencies = [
  "simplelog",
  "tempfile",
  "windows 0.62.2",
+ "windows-registry 0.6.1",
  "windows_resources",
 ]
 
@@ -6742,7 +6743,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui",
+ "gpui_platform",
  "log",
+ "raw-window-handle",
  "settings",
  "sysinfo 0.39.6",
  "util",
@@ -7250,6 +7253,7 @@ dependencies = [
  "command_palette_hooks",
  "db",
  "editor",
+ "feather_background",
  "feather_run",
  "feather_run_window",
  "file_icons",
@@ -7258,6 +7262,7 @@ dependencies = [
  "language",
  "log",
  "menu",
+ "notifications",
  "project",
  "serde_json",
  "settings",
@@ -7375,7 +7380,7 @@ dependencies = [
 
 [[package]]
 name = "feather_tray"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "assets",
@@ -24907,7 +24912,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "acp_thread",
  "acp_tools",

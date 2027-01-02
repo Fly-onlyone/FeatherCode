@@ -7,7 +7,7 @@ use futures::{FutureExt as _, channel::mpsc::UnboundedSender, future::BoxFuture}
 use gpui::{Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 
 use super::{
-    page::{RowKey, notes_while_waiting, state_in_words},
+    page::{RowKey, note_of_roll_back, notes_while_waiting, state_in_words},
     *,
 };
 use crate::releases::KnownReleases;
@@ -824,6 +824,18 @@ fn an_update_says_that_kept_sessions_hold_it_back(cx: &mut TestAppContext) {
     );
     assert!(notes_while_waiting(2, "Go Back Now")[0].starts_with("2 sessions are kept running."));
     assert!(!notes_while_waiting(0, "Update Now")[0].contains("kept"));
+}
+
+#[test]
+fn going_back_says_what_the_copy_of_the_database_replaces() {
+    for has_copy in [true, false] {
+        let note = note_of_roll_back(has_copy);
+        for part in ["agent sessions", "recent projects", "window layouts"] {
+            assert!(note.contains(part), "no {part} in: {note}");
+        }
+    }
+    // The copy is from the download of the update, which can be days before the restart.
+    assert!(note_of_roll_back(true).contains("before the update"));
 }
 
 #[gpui::test]

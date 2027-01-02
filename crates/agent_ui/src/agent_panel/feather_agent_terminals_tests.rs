@@ -693,6 +693,163 @@ async fn test_only_sessions_that_can_go_on_have_the_switch_of_the_user(cx: &mut 
     assert_eq!(have_it(cx), [true, true, false, true]);
 }
 
+/// The file that each running Claude Code has. The process of the test stands for it.
+async fn say_running(
+    panel: &Entity<AgentPanel>,
+    file: Option<serde_json::Value>,
+    cx: &mut VisualTestContext,
+) {
+    let fs = panel.read_with(cx, |panel, _| panel.fs.clone());
+    let process_id = std::process::id();
+    let path = Path::new(path!("/claude/sessions")).join(format!("{process_id}.json"));
+    match file {
+        Some(mut file) => {
+            file["pid"] = json!(process_id);
+            file["sessionId"] = json!("conversation-1");
+            file["startedAt"] = json!(chrono::Utc::now().timestamp_millis());
+            fs.atomic_write(path, file.to_string()).await.unwrap();
+        }
+        None => fs
+            .remove_file(&path, RemoveOptions::default())
+            .await
+            .unwrap(),
+    }
+}
+
+/// Ends the terminal of a session, opens the session again, and returns what was typed there.
+fn open_again(
+    panel: &Entity<AgentPanel>,
+    terminal_id: TerminalId,
+    cx: &mut VisualTestContext,
+) -> String {
+    panel.update_in(cx, |panel, window, cx| {
+        let conversation = SessionConversation::Terminal(terminal_id);
+        panel.stop_session(conversation, window, cx);
+        assert!(panel.show_session(conversation, window, cx));
+    });
+    cx.run_until_parked();
+    typed(panel, terminal_id, cx)
+}
+
+#[gpui::test]
+async fn test_a_session_in_the_background_is_joined_and_every_other_one_resumed(
+    cx: &mut TestAppContext,
+) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    cx.update(|_, cx| cx.set_global(ClaudeFolder(PathBuf::from(path!("/claude")))));
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    report(&panel, terminal_id, ReportedState::Done, cx);
+
+    let in_background = json!({ "kind": "bg", "jobId": "671f77ee", "status": "busy" });
+    say_running(&panel, Some(in_background), cx).await;
+    let command = open_again(&panel, terminal_id, cx);
+    assert!(command.contains(" attach 671f77ee"), "{command}");
+    for option in ["--resume", "--settings", "--mcp-config"] {
+        assert!(!command.contains(option), "{command}");
+    }
+
+    let in_terminal = json!({ "kind": "interactive", "status": "busy" });
+    say_running(&panel, Some(in_terminal), cx).await;
+    let command = open_again(&panel, terminal_id, cx);
+    assert!(command.contains("--resume conversation-1"), "{command}");
+
+    say_running(&panel, None, cx).await;
+    let command = open_again(&panel, terminal_id, cx);
+    assert!(command.contains("--resume conversation-1"), "{command}");
+}
+
+#[gpui::test]
+async fn test_a_session_in_the_background_is_left_without_a_question(cx: &mut TestAppContext) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    cx.update(|_, cx| {
+        cx.set_global(ClaudeFolder(PathBuf::from(path!("/claude"))));
+        cx.set_global(ClosedWindowsGoOn);
+    });
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    report(&panel, terminal_id, ReportedState::Done, cx);
+    let in_background = json!({ "kind": "bg", "jobId": "671f77ee", "status": "busy" });
+    say_running(&panel, Some(in_background), cx).await;
+    open_again(&panel, terminal_id, cx);
+
+    let conversation = SessionConversation::Terminal(terminal_id);
+    panel.read_with(cx, |panel, cx| {
+        assert!(panel.has_terminal(terminal_id));
+        // The question before a window closes names these terminals and sessions.
+        assert!(panel.terminals_without_reports(cx).is_empty());
+        let is_loaded = panel
+            .loaded_sessions(cx)
+            .iter()
+            .any(|session| session.conversation == conversation);
+        assert!(!is_loaded);
+        assert!(!panel.has_keep_entry(conversation, cx));
+        assert_eq!(panel.takes_text(terminal_id), None);
+    });
+    let work = |cx: &mut VisualTestContext| {
+        panel.read_with(cx, |panel, _| panel.work_of_joined_session(terminal_id))
+    };
+    assert_eq!(work(cx), Some(ThreadWork::Working));
+    let waiting = json!({ "kind": "bg", "jobId": "671f77ee", "status": "waiting" });
+    say_running(&panel, Some(waiting), cx).await;
+    cx.executor().advance_clock(JOB_CHECK_INTERVAL * 2);
+    cx.run_until_parked();
+    assert_eq!(work(cx), Some(ThreadWork::WaitingForAnswer));
+
+    panel.update_in(cx, |panel, window, cx| panel.end_terminals(&[], window, cx));
+    panel.read_with(cx, |panel, _| assert!(!panel.has_terminal(terminal_id)));
+}
+
+#[gpui::test]
+async fn test_a_session_that_ended_in_the_background_is_resumed_in_place_of_its_shell(
+    cx: &mut TestAppContext,
+) {
+    let (panel, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    install(&panel, &["claude"], cx).await;
+    cx.update(|_, cx| cx.set_global(ClaudeFolder(PathBuf::from(path!("/claude")))));
+    let terminal_id = insert(&panel, "claude", "Fix it", cx);
+    report(&panel, terminal_id, ReportedState::Done, cx);
+    let in_background = json!({ "kind": "bg", "jobId": "671f77ee", "status": "busy" });
+    say_running(&panel, Some(in_background), cx).await;
+    open_again(&panel, terminal_id, cx);
+    let conversation = SessionConversation::Terminal(terminal_id);
+    let leave = async |cx: &mut VisualTestContext| {
+        let leaving = panel.update_in(cx, |panel, window, cx| {
+            panel.leave_ended_session(conversation, window, cx)
+        });
+        leaving.await;
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| panel.has_terminal(terminal_id))
+    };
+    // It still runs.
+    assert!(leave(cx).await);
+
+    say_running(&panel, None, cx).await;
+    cx.executor().advance_clock(JOB_CHECK_INTERVAL * 2);
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| {
+        assert!(panel.joined_session_has_ended(conversation));
+        assert_eq!(
+            panel.work_of_joined_session(terminal_id),
+            Some(ThreadWork::Idle)
+        );
+    });
+    assert!(!leave(cx).await);
+    let is_shown = panel.update_in(cx, |panel, window, cx| {
+        panel.show_session(conversation, window, cx)
+    });
+    assert!(is_shown);
+    cx.run_until_parked();
+    let command = typed(&panel, terminal_id, cx);
+    assert!(command.contains("--resume conversation-1"), "{command}");
+    panel.read_with(cx, |panel, _| {
+        assert!(!panel.joined_session_has_ended(conversation));
+    });
+}
+
 /// Starts Claude Code in a terminal, and returns what was typed there.
 fn start_claude(panel: &Entity<AgentPanel>, cx: &mut VisualTestContext) -> (TerminalId, String) {
     let agent = TerminalAgent::by_id("claude").unwrap();

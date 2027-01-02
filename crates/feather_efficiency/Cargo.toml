@@ -21,8 +21,14 @@ sysinfo.workspace = true
 util.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6.2"
 windows.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 util = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+gpui = { workspace = true, features = ["windows-manifest"] }
+gpui_platform.workspace = true
+raw-window-handle = "0.6.2"

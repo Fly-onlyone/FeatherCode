@@ -59,12 +59,16 @@ async fn draws(window: AnyWindowHandle, cx: &mut AsyncApp) -> Option<bool> {
 
 fn report(window: AnyWindowHandle, cx: &mut AsyncApp) {
     let state = window.update(cx, |_, window, cx| {
-        format!(
+        let state = format!(
             "{:?}, {:?}, focus: {}",
             window.visibility(),
             window.window_bounds(),
             window.focused(cx).is_some()
-        )
+        );
+        // What GPUI believes and what Windows knows can differ.
+        #[cfg(windows)]
+        let state = format!("{state}, {:?}", feather_efficiency::window_state(window));
+        state
     });
     log::error!(
         "the window in front has not drawn for {} seconds, while the main thread works: {state:?}",

@@ -7,7 +7,7 @@ icon: inbox
 
 The tray application is a small Feather icon in the notification area. You can use it while Feather is closed.
 
-If you do not see the icon, click the arrow beside the clock. To start it again, open the Start menu and choose **Feather Tray**.
+If you do not see the icon, click the arrow beside the clock. Feather brings the icon back each time it starts, as long as **Start with Windows** is on. To show it at once, choose **Help**, then **Show Tray Icon**.
 
 ## The window
 
@@ -43,7 +43,7 @@ Right-click the icon. The menu is dark or light, as Windows is.
 | --- | --- |
 | **Open Feather** | Starts Feather. |
 | **Settings** | Opens the settings of the tray application. |
-| **Exit** | Closes Feather and removes the icon. |
+| **Exit** | Closes Feather and removes the icon until Feather starts again. |
 
 **Exit** asks about unsaved files and working agents first, as **File**, **Exit** does. If you cancel there, Feather and the icon stay. If you let the agents finish in the background, the icon goes when they are done.
 

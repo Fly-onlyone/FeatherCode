@@ -80,6 +80,8 @@ pub struct Elsewhere {
     pub is_unopened: bool,
     /// Another program has it open right now.
     pub running: Option<RunningState>,
+    /// That program is Claude Code itself, which runs it in the background.
+    pub is_in_background: bool,
     pub branch: Option<SharedString>,
 }
 

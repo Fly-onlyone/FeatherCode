@@ -1,10 +1,10 @@
 # Plan for the next release
 
-What is still open after 1.0.1. Tick an item when its change is on `feather`, and move what does not fit to [Later](#later).
+What is still open after 1.1.0. Tick an item when its change is on `feather`, and move what does not fit to [Later](#later).
 
 What Feather does not do at all is in the guide, in [Known limits](guide/reference/known-limits.md).
 
-## First in 1.1.0: a Packages tool window
+## Planned after the agent features: a Packages tool window
 
 Feather only lists packages, under **External Libraries**, and completes versions in `package.json`. A tool window shall manage them, as Python Packages in PyCharm, NuGet in Rider and the Cargo window in RustRover do.
 
@@ -26,6 +26,11 @@ Feather only lists packages, under **External Libraries**, and completes version
 
 ## Faults to repair
 
+- [ ] **First in 1.1.1: Feather asks before it ends a working agent, whatever way closes its project.** Another folder opened with **This Window** ends the agent at once and without a question. The session can be resumed, but the turn is lost. The same happens in 1.0.1.
+  - Seen in the virtual machine, in 1.0.1 and in 1.1.0: This Window with an agent at work in a terminal.
+  - Tried, and right: closing the window lets the agent go on, and **Exit** asks.
+  - Not tried: **Close Project**, and closing a worktree in the worktree picker. By the code both go the same way without a question. Also not tried: a chat session instead of a terminal, and a session that is kept but idle, which once ended and once went on.
+  - Where: `may_close` in `crates/workspace/src/feather_hidden_windows.rs` answers yes for `CloseIntent::ReplaceWindow`; `open_project_as` in `feather_open_project.rs` and `remove` in `multi_workspace.rs` take the project out of the window.
 - [ ] **Closing a window with the keyboard can write two harmless error lines, "window not found".** Seen in the virtual machine.
   The cause is in the library: GPUI's `WindowsWindow` keeps its input callback while it is dropped, so the release of the key still arrives.
   - Where: the library GPUI 0.3.0, `WindowsWindow`.
@@ -33,6 +38,18 @@ Feather only lists packages, under **External Libraries**, and completes version
 - [ ] **Questions, messages and the count of Find have no name for UI Automation,** so a screen reader does not read them.
 - [ ] **A large zoom in a low window** leaves little of the Commit window: the unversioned files can be out of sight.
 - [ ] **Signing in to an MCP server can name the original editor.** Servers that take a client by its address get the one of the original project, `CIMD_URL` in `crates/context_server/src/oauth.rs`. Feather needs a page of its own for that, on a web host that serves it as JSON.
+- [ ] **A session that a script started and that waits for the trust question does not count as needing attention,** so nobody sees in the list that it waits.
+- [ ] **In a narrow list of sessions the time of a pause pushes the name out,** down to an ellipsis.
+- [ ] **A refused `--new-session <folder> --worktree`** in a folder without Git leaves an empty project in the list of sessions.
+- [ ] **The title bar leaves the branch name out too early** in a narrow window, where a short name still has room.
+- [ ] **A long name in the status bar, such as that of a Python interpreter, pushes the icons at its end out of a narrow window.** The name has to give way first.
+- [ ] **View, Appearance, Zoom names the older keys,** not `Ctrl+=`, `Ctrl+-` and `Ctrl+0`. Both work.
+- [ ] **The Debug Console for Python offers the names with underscores first,** before the members of an object.
+- [ ] **The message about projects on another computer names version 1.0.** It is `REMOTE_PROJECTS_UNAVAILABLE` in `crates/util/src/util.rs`, and needs no number.
+- [ ] **An HTTP request in a project that is not trusted gives the wrong reason.** Nothing is sent, as it should be, but the notice says that Feather does not know how to run the file.
+- [ ] **A long notice above a narrow editor is cut off** without a sign that it goes on, as the one about a large file.
+- [ ] **The search in Customize Toolbar shows nothing at all** when no action fits.
+- [ ] **A tool window can be dragged down to 6 pixels,** where nobody finds it any more.
 - **Questions in the look of the theme.** Feather asks with the dialogs of Windows, which stay light beside a dark theme. The setting `use_system_prompts` set to `false` shows its own, in the colors of the theme. Before that becomes the default, every question has to be tried with them: keyboard, long texts, closing the window, and the tests in the virtual machine that press the buttons of the Windows dialogs.
 
 ## What the JetBrains IDEs have and Feather has not

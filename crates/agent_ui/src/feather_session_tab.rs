@@ -63,9 +63,9 @@ pub struct SessionTabHeader(pub fn(Entity<AgentSessionTab>, &mut Window, &mut Ap
 
 impl gpui::Global for SessionTabHeader {}
 
-/// Says whether another program has a session of Claude Code open. Set by the crate that reads the
-/// files of Claude Code.
-pub struct RunsElsewhere(pub fn(SharedString, &App) -> Task<bool>);
+/// Says whether another program has a session of Claude Code open, so that opening it here as well
+/// would make two writers. Set by the crate that reads the files of Claude Code.
+pub struct RunsElsewhere(pub fn(SessionConversation, SharedString, &App) -> Task<bool>);
 
 impl gpui::Global for RunsElsewhere {}
 
@@ -1377,7 +1377,7 @@ fn check_runs_elsewhere(session: SessionConversation, cx: &App) -> Task<bool> {
         }
     };
     match (cx.try_global::<RunsElsewhere>(), claude_session()) {
-        (Some(check), Some(session_id)) => check.0(session_id, cx),
+        (Some(check), Some(session_id)) => check.0(session, session_id, cx),
         _ => Task::ready(false),
     }
 }
@@ -1697,7 +1697,9 @@ impl AgentPanel {
                     icon_from_external_svg: None,
                     work: self
                         .agent_state(terminal_id)
-                        .map_or(ThreadWork::Idle, TerminalAgentState::work),
+                        .map(TerminalAgentState::work)
+                        .or_else(|| self.work_of_joined_session(terminal_id))
+                        .unwrap_or(ThreadWork::Idle),
                     pause: self.pause_of_agent(terminal_id),
                     is_unread,
                 })

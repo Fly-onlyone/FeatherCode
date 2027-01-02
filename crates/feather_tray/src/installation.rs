@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
-use feather_background::{BackgroundAgent, BackgroundRequest, BackgroundStatus};
+use feather_background::{BackgroundAgent, BackgroundRequest, BackgroundStatus, TRAY_PROGRAM};
 use feather_update::DatabaseBackups;
 use semver::Version;
 use util::{ResultExt as _, command::new_std_command};
@@ -25,8 +25,6 @@ use windows::{
 };
 
 use crate::processes;
-
-pub const TRAY_PROGRAM: &str = "feathercode-tray.exe";
 
 /// The link that `crates/zed/src/zed/open_listener.rs` opens the settings for.
 const SETTINGS_LINK: &str = "feathercode://settings";
@@ -191,7 +189,7 @@ impl Installation {
     }
 
     /// Lets the update helper finish what it was ended in. Without the program the IDE cannot
-    /// start it, so nobody else would.
+    /// start it, and Windows only does at the next sign-in.
     pub fn repair_interrupted_update(&self) -> Result<()> {
         if !self.lost_its_program()? || self.is_being_updated()? {
             return Ok(());

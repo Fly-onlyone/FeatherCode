@@ -18,7 +18,8 @@ anyhow.workspace = true
 log.workspace = true
 simplelog.workspace = true
 scopeguard = "1.2"
-windows = { workspace = true, features = ["Win32_System_RestartManager", "Win32_UI_Controls"] }
+windows = { workspace = true, features = ["Win32_System_Registry", "Win32_System_RestartManager", "Win32_UI_Controls"] }
+windows-registry.workspace = true
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 tempfile.workspace = true

@@ -4,6 +4,7 @@
 
 use super::{
     feather_background::PanelSessionSource,
+    feather_background_jobs::BackgroundJob,
     feather_jobs::{remember_jobs, remembered_jobs},
     feather_keep::{AgentKeep, ClosedWindowsGoOn, KeptRunning, is_kept_by_user},
     *,
@@ -51,6 +52,8 @@ const CHECK_DELAY: Duration = Duration::from_secs(10);
 const QUIET_TIME: Duration = Duration::from_secs(5);
 /// How often the end of a keep is looked at. A timer can stand still while the computer sleeps.
 const KEEP_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+/// How often the file of a session that Claude Code runs in the background is looked at.
+const JOB_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 /// As `KEEP_CHECK_INTERVAL`, for the end of a pause at the usage limit.
 const PAUSE_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// The user can end the wait of Claude Code for the usage limit and start it again. It reports
@@ -140,9 +143,17 @@ struct AgentSession {
     keep: Option<KeepOfAgent>,
     /// When the program began its conversation, see `AgentReport::conversation_began`.
     conversation_began: Option<u64>,
+    /// The terminal has only joined a session that goes on without it. Such an agent reports nothing
+    /// to Feather.
+    joined: Option<JoinedJob>,
     /// The tools of Feather, which end with it.
     _code_tools: Option<Registration>,
     program: Program,
+}
+
+struct JoinedJob {
+    job: BackgroundJob,
+    _follow: Task<()>,
 }
 
 /// The usage limit has ended the turn.
@@ -215,6 +226,7 @@ impl AgentSession {
             has_background_agents: false,
             keep: None,
             conversation_began: None,
+            joined: None,
             _code_tools: None,
             program: Program::Started,
         }
@@ -251,7 +263,10 @@ impl AgentSession {
 
     /// Whether the agent has started, and will only later say what it does.
     fn is_silent(&self) -> bool {
-        self.state.is_none() && self.agent.reports_state() && self.program != Program::Ended
+        self.state.is_none()
+            && self.agent.reports_state()
+            && self.program != Program::Ended
+            && self.joined.is_none()
     }
 
     /// What the agent does. A silent one waits for its first prompt, which counts only while the
@@ -435,6 +450,19 @@ async fn prepare_launch(
         command: Some(after_clearing_the_screen(shell, &line)),
         variables,
         has_prompt,
+    })
+}
+
+fn prepare_joining(
+    agent: &TerminalAgent,
+    job: &BackgroundJob,
+    program: &Path,
+    shell: ShellKind,
+) -> Result<Launch> {
+    let line = command_line(shell, program, &agent.join_arguments(&job.id)?)?;
+    Ok(Launch {
+        command: Some(after_clearing_the_screen(shell, &line)),
+        ..Launch::default()
     })
 }
 
@@ -732,6 +760,7 @@ impl AgentPanel {
         let fs = self.fs.clone();
         let store = KeyValueStore::global(cx);
         let conversation = request.conversation.clone();
+        let claude_folder = folder_of_claude_code(cx).filter(|_| agent.runs_in_background());
         let options = request.options.clone();
         let prompt = request.prompt.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -760,8 +789,18 @@ impl AgentPanel {
                     .into_iter()
                     .find(|found| found.agent.id == agent.id)
                     .map(|found| found.program);
-                let launch = match (program, shell) {
-                    (Some(program), Some(shell)) => {
+                // At the last moment, because such a session can begin and end at any time.
+                let job = match (&claude_folder, &conversation) {
+                    (Some(claude_folder), Some(conversation)) => {
+                        BackgroundJob::find(fs.as_ref(), claude_folder, conversation).await
+                    }
+                    _ => None,
+                };
+                let launch = match (program, shell, &job) {
+                    (Some(program), Some(shell), Some(job)) => {
+                        prepare_joining(agent, job, &program, shell)
+                    }
+                    (Some(program), Some(shell), None) => {
                         prepare_launch(
                             fs.as_ref(),
                             file_id,
@@ -777,9 +816,10 @@ impl AgentPanel {
                     }
                     _ => Err(not_installed(agent)),
                 };
-                (launch, has_reported)
+                let job = job.filter(|_| launch.is_ok());
+                (launch, has_reported, job)
             });
-            let (launch, has_reported) = launch.await;
+            let (launch, has_reported, job) = launch.await;
             this.update_in(cx, |this, window, cx| {
                 let session = this
                     .terminal_agents
@@ -792,7 +832,7 @@ impl AgentPanel {
                     return;
                 };
                 session.may_ask_about_reports = agent.asks_before_reporting() && !has_reported;
-                session._code_tools = code_tools.filter(|_| launch.is_ok());
+                session._code_tools = code_tools.filter(|_| launch.is_ok() && job.is_none());
                 if launch.is_err() {
                     session.program = Program::Ended;
                 }
@@ -816,6 +856,9 @@ impl AgentPanel {
                 this.terminal_agents
                     .launches
                     .insert(request.terminal_id, launch);
+                if let Some(job) = job {
+                    this.follow_job(request.terminal_id, job, cx);
+                }
                 this.place_terminal(
                     request.terminal_id,
                     request.working_directory,
@@ -834,6 +877,97 @@ impl AgentPanel {
             .ok();
         })
         .detach();
+    }
+
+    /// Keeps what is known of a session that the terminal has joined up to date.
+    fn follow_job(&mut self, terminal_id: TerminalId, job: BackgroundJob, cx: &mut Context<Self>) {
+        let Some(session) = self.terminal_agents.sessions.get_mut(&terminal_id) else {
+            return;
+        };
+        let fs = self.fs.clone();
+        let mut known = job.clone();
+        // It ends with the session, which holds it.
+        let follow = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(JOB_CHECK_INTERVAL).await;
+                let job = known.clone().look_again(fs.as_ref()).await;
+                if job == known {
+                    continue;
+                }
+                known = job.clone();
+                let updated = this.update(cx, |this, cx| {
+                    let session = this.terminal_agents.sessions.get_mut(&terminal_id);
+                    if let Some(joined) = session.and_then(|session| session.joined.as_mut()) {
+                        joined.job = job;
+                        cx.emit(AgentPanelEvent::EntryChanged);
+                        cx.notify();
+                    }
+                });
+                // The panel is gone, and its terminals with it.
+                if updated.is_err() {
+                    return;
+                }
+            }
+        });
+        session.joined = Some(JoinedJob {
+            job,
+            _follow: follow,
+        });
+    }
+
+    /// What the agent of a session does that the terminal has joined. `None` for every other one.
+    pub(super) fn work_of_joined_session(&self, terminal_id: TerminalId) -> Option<ThreadWork> {
+        let session = self.terminal_agents.sessions.get(&terminal_id)?;
+        Some(session.joined.as_ref()?.job.work())
+    }
+
+    /// Whether the session that a terminal had joined has ended, so that only the shell is left there.
+    pub fn joined_session_has_ended(&self, conversation: SessionConversation) -> bool {
+        let SessionConversation::Terminal(terminal_id) = conversation else {
+            return false;
+        };
+        let session = self.terminal_agents.sessions.get(&terminal_id);
+        session
+            .and_then(|session| session.joined.as_ref())
+            .is_some_and(|joined| joined.job.has_ended)
+    }
+
+    /// Ends the terminal of such a session, which then opens like every other one that is not open.
+    /// What the user runs in the shell meanwhile stays, and the terminal with it.
+    pub fn leave_ended_session(
+        &mut self,
+        conversation: SessionConversation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let SessionConversation::Terminal(terminal_id) = conversation else {
+            return Task::ready(());
+        };
+        let shell = self.terminals.get(&terminal_id).and_then(|terminal| {
+            let terminal = terminal.view.read(cx).terminal().read(cx);
+            terminal.shell_process_id()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let is_in_use = match shell {
+                Some(shell) => {
+                    cx.background_spawn(async move {
+                        feather_efficiency::any_process_has_children(&[shell])
+                    })
+                    .await
+                }
+                None => false,
+            };
+            if is_in_use {
+                return;
+            }
+            // The panel is gone, and its terminals with it.
+            this.update_in(cx, |this, window, cx| {
+                if this.joined_session_has_ended(conversation) {
+                    this.stop_session(conversation, window, cx);
+                }
+            })
+            .ok();
+        })
     }
 
     /// `None` when the agent gets no tools.
@@ -1281,9 +1415,7 @@ impl AgentPanel {
     /// Whether the agent takes text now. `None` when it does not say so.
     pub(super) fn takes_text(&self, terminal_id: TerminalId) -> Option<bool> {
         let session = self.terminal_agents.sessions.get(&terminal_id)?;
-        session
-            .agent
-            .says_when_ready()
+        (session.agent.says_when_ready() && session.joined.is_none())
             .then_some(session.state.is_some())
     }
 

@@ -857,14 +857,17 @@ impl AgentSessionsPanel {
             spoken.push_str(project);
         }
         let running = session.elsewhere.running;
+        let (place, place_label) = if session.elsewhere.is_in_background {
+            ("runs in the background", "In background")
+        } else {
+            ("open in another program", "Open elsewhere")
+        };
         if running.is_some() {
-            spoken.push_str(", open in another program");
+            spoken.push_str(", ");
+            spoken.push_str(place);
         }
         let hint = if running.is_some() {
-            format!(
-                "{} ({agent_name}, {state}, open in another program)",
-                session.title
-            )
+            format!("{} ({agent_name}, {state}, {place})", session.title)
         } else {
             format!("{} ({agent_name}, {state})", session.title)
         };
@@ -938,7 +941,7 @@ impl AgentSessionsPanel {
             })
             .when(running.is_some(), |this| {
                 this.child(
-                    Label::new("Open elsewhere")
+                    Label::new(place_label)
                         .size(LabelSize::Small)
                         .color(Color::Muted)
                         .single_line(),

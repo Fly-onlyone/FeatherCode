@@ -294,6 +294,22 @@ impl TerminalAgent {
         })
     }
 
+    /// Whether the agent can go on by itself in the background, where a terminal joins it.
+    pub fn runs_in_background(&self) -> bool {
+        self.kind == Kind::Claude
+    }
+
+    /// The arguments that join a session which the agent runs in the background as this job. It
+    /// keeps the settings and tools with which it began.
+    /// https://code.claude.com/docs/en/agent-view#attach-to-a-session
+    pub fn join_arguments(&self, job: &str) -> Result<Vec<String>> {
+        ensure!(
+            self.runs_in_background() && is_conversation_id(job),
+            "The session in the background cannot be opened."
+        );
+        Ok(vec!["attach".to_string(), job.to_string()])
+    }
+
     /// The arguments for what a preset chooses. They come before those of `arguments`. The names
     /// of models and efforts are the agent's own, and it says itself when one is wrong.
     pub fn option_arguments(&self, options: &TerminalAgentOptions) -> Result<Vec<String>> {
@@ -699,6 +715,20 @@ mod tests {
             let with = agent.arguments(Some(ID), settings, Some(tools)).unwrap();
             assert_eq!(with != without, agent.takes_code_tools(), "{}", agent.id);
         }
+    }
+
+    #[test]
+    fn test_only_claude_code_has_sessions_in_the_background_to_join() {
+        for agent in TerminalAgent::all() {
+            match agent.join_arguments("671f77ee") {
+                Ok(arguments) => {
+                    assert_eq!(agent.id, "claude");
+                    assert_eq!(arguments, ["attach", "671f77ee"]);
+                }
+                Err(_) => assert_ne!(agent.id, "claude"),
+            }
+        }
+        assert!(agent("claude").join_arguments("--help").is_err());
     }
 
     #[test]

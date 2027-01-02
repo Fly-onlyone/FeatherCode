@@ -289,6 +289,8 @@ function Set-GuestSettings {
 
 # The groups can be chosen alone, so each installs the app when it is missing.
 function Install-IfMissing {
+    # For the tray program too: Feather starts it with the variables of the user, not with its own.
+    [void](Invoke-GuestCode -Code "if (-not [Environment]::GetEnvironmentVariable('ZED_EXPERIMENTAL_A11Y', 'User')) { [Environment]::SetEnvironmentVariable('ZED_EXPERIMENTAL_A11Y', '1', 'User') }" -InProcess)
     $there = "there=`$(Test-Path '$($app.Target)\feathercode.exe')"
     if ((Invoke-GuestCode -Code "`"$there`"" -InProcess) -match "there=True") { return }
     $run = Invoke-GuestSetup -Exe $guestSetup -LogName "setup-groups"
@@ -1504,7 +1506,8 @@ if (Test-Path -LiteralPath '__PROJECT__\out\response.json') { "response=$([IO.Fi
 # ---------------------------------------------------------------- T6, the tray
 function Get-TrayProcesses {
     $code = @'
-Get-CimInstance Win32_Process -Filter "Name='feathercode-tray.exe'" | ForEach-Object {
+# A look for updates is a process of its own, which ends by itself.
+Get-CimInstance Win32_Process -Filter "Name='feathercode-tray.exe'" | Where-Object { "$($_.CommandLine)" -notmatch '--check' } | ForEach-Object {
     $memory = (Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "IDProcess=$($_.ProcessId)").WorkingSetPrivate
     "tray=$($_.ProcessId);popup=$([bool]("$($_.CommandLine)" -match '--popup'));bytes=$memory"
 }
@@ -1563,12 +1566,20 @@ function Get-TrayLog {
     if ($text) { "tray.log:`n$text" } else { "tray.log is absent or empty" }
 }
 
+# The tray program by a shortcut, as a user who has pinned it to the taskbar starts it. When the icon
+# is there already, only such a start opens the popup.
+function Start-TrayByShortcut {
+    [void](Invoke-GuestCode -Code "`$link = (New-Object -ComObject WScript.Shell).CreateShortcut('C:\vmtest\tray.lnk'); `$link.TargetPath = '$($app.Target)\tools\feathercode-tray.exe'; `$link.Save()")
+    Start-GuestExe -Exe "C:\Windows\explorer.exe" -Arguments "C:\vmtest\tray.lnk"
+}
+
 # Start the program that shows the popup and wait for its window. The crash
 # entries are looked at only after it had time to fail.
 function Open-TrayPopup {
     param([string[]]$Arguments = @())
     $since = Get-GuestTime
-    Start-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe" -Arguments $Arguments
+    if ($Arguments) { Start-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe" -Arguments $Arguments }
+    else { Start-TrayByShortcut }
     $script:popup = $null
     [void](Wait-Step "the popup's window" 15 { $script:popup = Get-TrayPopupWindow; $script:popup })
     # The list of releases comes from GitHub after the window is there.
@@ -1605,7 +1616,7 @@ function Show-TrayOlderVersions {
 function Initialize-TrayProject {
     Install-IfMissing
     if (-not $script:openedProjects.Count) {
-        $project = "$guestHome\Documents\Feather tray"
+        $project = "$guestHome\Documents\Feather icon"
         [void](Invoke-GuestCode -Code "New-Item -ItemType Directory -Force '$project' | Out-Null; [IO.File]::WriteAllText('$project\readme.txt', 'tray')")
         Set-GuestSettings
         $script:openProject = ""
@@ -1616,6 +1627,8 @@ function Initialize-TrayProject {
     if (@(Get-AppWindows).Count) { Close-AllWindows }
     Stop-App
     $script:openProject = ""
+    # Feather has brought the icon back, and the steps start the tray program themselves.
+    if (Test-GuestProcess "feathercode-tray") { [void](Invoke-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe" -Arguments "--quit" -TimeoutSec 20) }
 }
 
 function Invoke-TrayGroup {
@@ -1641,7 +1654,7 @@ function Invoke-TrayGroup {
         Set-Check $ok "tray processes: $($processes.Count); private working set of the icon: $($icon.Megabytes -join ', ') MB (limit 30 MB)"
     }
 
-    Invoke-Step -Id "T6.2" -Title "A second start opens the popup" -Expect "a window that stays, with the project on its Projects page; Escape closes it" -LimitSec 75 {
+    Invoke-Step -Id "T6.2" -Title "A second start by a shortcut opens the popup" -Expect "a window that stays, with the project on its Projects page; Escape closes it" -LimitSec 75 {
         $popup = Open-TrayPopup
         Add-Picture "tray-popup"
         $closed = $false
@@ -1983,14 +1996,14 @@ function Invoke-BackgroundGroup {
             -Output "before:`n$(Format-Processes $before)`nleft:`n$($gone.Left -join "`n")"
     }
 
-    Invoke-Step -Id "T13.4" -Title "A command left running keeps the IDE, and Stop ends it" -Expect "after the idle time the IDE and the command still run, a notification names the command, and Stop ends all" -LimitSec 170 {
+    Invoke-Step -Id "T13.4" -Title "A command left running keeps the IDE, and Stop ends it" -Expect "after the idle time the IDE and the command still run, without a notification, because the command was left before the window closed, and Stop ends all" -LimitSec 170 {
         $session = Start-AgentProject "Feather agents 4" "leave"
         [void](Wait-AgentLine ' out \{.*"stopReason":"end_turn"' 20 "the end of the turn")
         $since = [System.Diagnostics.Stopwatch]::StartNew()
         $command = [int](Get-GuestText "$($script:agentFolder)\left.pid").Trim()
         $closed = Close-AgentWindow
         Add-ToastPicture "agents-toast-at-close"
-        # The notification about the command comes when the idle time has passed, and does not stay.
+        # A notification about the command would come when the idle time has passed.
         Hold-For ([math]::Max(0, 61 - $since.Elapsed.TotalSeconds)) -Exact -Reason "T13.4: the app's idle time of 60 s passes while the command runs"
         Add-ToastPicture "agents-toast-command"
         Hold-For ([math]::Max(0, 70 - $since.Elapsed.TotalSeconds)) -Exact -Reason "T13.4: the command still runs after the idle time"
@@ -2006,7 +2019,7 @@ function Invoke-BackgroundGroup {
             Send-BackgroundRequest "stop/$($agents[0].id)"
             $left = @((Wait-ProcessesGone $running 30).Left)
         }
-        Set-Check ($closed -and $kept -and $named -and $left.Count -eq 0) "no window after Alt+F4: $closed; 70 s after the turn IDE and command run: $kept; status file: $(if ($status) { $status | ConvertTo-Json -Depth 5 -Compress } else { 'absent' }); processes left after Stop: $($left.Count); read the picture: the notification names the command and offers Stop" `
+        Set-Check ($closed -and $kept -and $named -and $left.Count -eq 0) "no window after Alt+F4: $closed; 70 s after the turn IDE and command run: $kept; status file: $(if ($status) { $status | ConvertTo-Json -Depth 5 -Compress } else { 'absent' }); processes left after Stop: $($left.Count); read the picture: no notification about the command" `
             -Output "while the command ran:`n$(Format-Processes $running)`nleft after Stop:`n$($left -join "`n")"
     }
 
@@ -2040,7 +2053,7 @@ function Invoke-BackgroundGroup {
         Add-ToastPicture "agents-toast-ended"
         $gone = Wait-ProcessesGone $processes 30
         $heard = @(Get-AgentLines | Where-Object { $_ -match ' in \{.*("outcome"|session/cancel)' } | ForEach-Object { $_ -replace '^.*? in ', '' })
-        Set-Check ($closed -and $gone.Left.Count -eq 0 -and $waited -ge 50) "no window after Alt+F4: $closed; the agent ended after $waited s; processes left: $($gone.Left.Count); read the pictures: the question's notification, then the one that says the agent was ended" `
+        Set-Check ($closed -and $gone.Left.Count -eq 0 -and $waited -ge 50) "no window after Alt+F4: $closed; the agent ended after $waited s; processes left: $($gone.Left.Count); read the picture with the question's notification, and the film for the one that says the agent was ended: it is gone after 5 seconds" `
             -Output "the agent heard:`n$($heard -join "`n")`nleft:`n$($gone.Left -join "`n")"
     }
 

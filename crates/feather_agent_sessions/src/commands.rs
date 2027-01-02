@@ -61,6 +61,40 @@ impl AgentSessionsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let ended = self
+            .list
+            .read(cx)
+            .loaded_panel(conversation, cx)
+            .filter(|(panel, _)| panel.read(cx).joined_session_has_ended(conversation));
+        let Some((panel, panel_window)) = ended else {
+            self.open_listed_conversation(conversation, form, window, cx);
+            return;
+        };
+        let panel_window = panel_window.unwrap_or_else(|| window.window_handle());
+        cx.spawn_in(window, async move |this, cx| {
+            let leaving = panel_window.update(cx, |_, window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.leave_ended_session(conversation, window, cx)
+                })
+            });
+            if let Some(leaving) = leaving.log_err() {
+                leaving.await;
+            }
+            this.update_in(cx, |this, window, cx| {
+                this.open_listed_conversation(conversation, form, window, cx);
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    fn open_listed_conversation(
+        &mut self,
+        conversation: SessionConversation,
+        form: Option<ContinueAs>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let list = self.list.read(cx);
         let Some(session) = list.session(conversation) else {
             return;
@@ -300,6 +334,7 @@ impl AgentSessionsPanel {
             .filter(|conversation| {
                 list.session(*conversation).is_some_and(|session| {
                     !session.elsewhere.is_unopened
+                        && !session.elsewhere.is_in_background
                         && can_keep_running(*conversation, &session.agent, cx)
                 })
             })

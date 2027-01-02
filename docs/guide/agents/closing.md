@@ -20,6 +20,10 @@ Your terminals, runs, debug sessions and language servers end with the window. F
 
 An agent in a terminal that shows its state is the exception. It goes on, waits and ends like a chat session. Any other program in a terminal counts as a running command: Feather asks, and then it ends.
 
+{% hint style="warning" %}
+This is about closing the window. When you open another folder and answer **This Window**, Feather ends the agent that works in the project of that window, without a question. Choose **New Window** while an agent works. The next release is to repair this.
+{% endhint %}
+
 When Claude Code in such a session uses a [code tool](code-tools.md) after the window closed, Feather starts the language servers of the project again. They end 10 minutes after the last call. Until then they use memory although you see no window.
 
 A program from the Microsoft Store that you started from a terminal, such as Notepad, stays open. Windows starts it apart from Feather.

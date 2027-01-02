@@ -4,7 +4,7 @@
 #   $env:FEATHER_VM_USER = '<guest account>'
 #   pwsh script\feather\vm\test-feather.ps1 -Installer target\FeatherCode-x86_64.exe
 #
-# The groups T5 to T14 are in feature-groups.ps1, T15 to T58 in
+# The groups T5 to T14 are in feature-groups.ps1, T15 to T60 in
 # package-groups.ps1. Each installs the app when it is missing and starts it by
 # itself, so each can be chosen alone, as -Only T9. The minutes are estimates for
 # one run, on top of about 3.5 minutes for the restored guest with A1, C1b, E1 and
@@ -75,7 +75,8 @@
 #   T50  what later builds of 1.0.1 add: the menu View, languages, the bubble,
 #        trailing spaces.
 #   T51  the last repairs of 1.0.1; its zoom steps are for -Screen 1024x768.
-#   T52  the candidate over the published version: what stays. Needs -UpdateFrom.
+#   T52  the candidate over the published version, and the way back: what stays. Needs
+#        -UpdateFrom.
 #   T53  the tray menu and Exit, the way back to a window that is behind, minimized
 #        or hidden, a second start, notifications, continued sessions with and
 #        without a job, Tab in the dialogs, the tray's settings and the zoom; its
@@ -94,6 +95,13 @@
 #        needs the internet, as T45, and waits 10 minutes for a server to end.
 #   T58  limit 45, not measured: the pause of an agent at its usage limit, with the
 #        made-up claude, and what Windows lists as the reason not to sleep.
+#   T59  limit 35, not measured: one entry in the Start menu after a new installation
+#        and after an update, the tray icon that comes back with Feather, and an
+#        update that a restart of Windows finishes. Needs -UpdateFrom for the last two.
+#   T60  limit 35, not measured: the priority of Feather after a minute in the
+#        background with every core busy, windows that were minimized or closed while
+#        the screens changed, and an update from an idle Feather. Run it with
+#        -ScreenChanges and -UpdateFrom.
 #   T14  about 12 min, limit 17: a made-up claude (made-up-claude.ps1) in a
 #        terminal tab: New Session in the toolbar, its states in the list at the
 #        left, a closed tab, Alt+F4 while it works, the conversation continued, a
@@ -168,7 +176,9 @@ param(
     # A MinGit zip for the guest, for the groups that need git.
     [string]$GitZip,
     # The size of the guest's screen, as "1920x1080". Default: what the VM has.
-    [ValidatePattern('^\d+x\d+$')][string]$Screen
+    [ValidatePattern('^\d+x\d+$')][string]$Screen,
+    # Let the guest change the size of its own screen, which T60.2 and T60.4 need.
+    [switch]$ScreenChanges
 )
 $ErrorActionPreference = "Stop"
 # "pwsh -File ... -Only A1,C1" hands the list over as one text.
@@ -335,7 +345,7 @@ $system32 = Join-Path $env:WINDIR 'System32'
 $userPath = @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ })
 $shell = New-Object -ComObject WScript.Shell
 $shortcuts = @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue |
-        Where-Object { $_.BaseName -in 'Feather', 'Feather IDE' } | ForEach-Object { [ordered]@{ path = $_.FullName; target = $shell.CreateShortcut($_.FullName).TargetPath } })
+        Where-Object { $_.BaseName -like 'Feather*' } | ForEach-Object { [ordered]@{ path = $_.FullName; target = $shell.CreateShortcut($_.FullName).TargetPath } })
 $processes = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'feathercode.exe' -or ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($target + '\', [System.StringComparison]::OrdinalIgnoreCase)) } | ForEach-Object {
         $process = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
         [ordered]@{ name = $_.Name; id = $_.ProcessId; path = $_.ExecutablePath
@@ -642,6 +652,10 @@ function Start-FreshGuest {
         $width, $height = $Screen -split "x"
         Set-VMVideo -VMName $VmName -ResolutionType Single -HorizontalResolution $width -VerticalResolution $height
     }
+    if ($ScreenChanges) {
+        $video = Get-VMVideo -VMName $VmName
+        Set-VMVideo -VMName $VmName -ResolutionType Maximum -HorizontalResolution $video.HorizontalResolution -VerticalResolution $video.VerticalResolution
+    }
     # A checkpoint does not keep the card, so it is attached after every restore.
     # A restore without -Gpu leaves none attached.
     if ($Gpu) { Enable-GuestGpu }
@@ -735,7 +749,7 @@ function Add-UpdateResult {
 $freshFiles = $null
 $updateLogs = $null
 Initialize-FeatureGroups -GitZip $GitZip -Cache (Join-Path $root "target\vm-cache")
-$videoBefore = if ($Screen) { Get-VMVideo -VMName $VmName }
+$videoBefore = if ($Screen -or $ScreenChanges) { Get-VMVideo -VMName $VmName }
 try {
     Start-FreshGuest
     $app = New-AppSettings $guestHome
@@ -867,6 +881,7 @@ if ((Test-Path '__TARGET__\unins000.dat') -and $shortcut -and -not $busy) { 'set
         }
         if ($facts.onUserPath -ne 1) { $problems += "PATH entry $($facts.onUserPath) times" }
         if (-not ($facts.shortcuts | Where-Object { $_.target -eq "$($app.Target)\feathercode.exe" })) { $problems += "no Start menu shortcut to the program" }
+        if (@($facts.shortcuts).Count -ne 1) { $problems += "Start menu entries: $(@($facts.shortcuts.path) -join ', ')" }
         if ($facts.urlCommand -notlike "*$($app.Target)\feathercode.exe*") { $problems += "feathercode:// not registered" }
         Add-Result -Id "C3" -Title "Installed files and registrations" -Expect "program, command-line program, PATH entry, shortcut and feathercode:// as promised" `
             -Status $(if ($problems) { "fail" } else { "pass" }) -Output (@($facts.files) -join "`n") `

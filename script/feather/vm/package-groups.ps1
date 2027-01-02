@@ -1759,7 +1759,8 @@ function Invoke-SettingsGroup {
         # The field for names has no name of its own; the search by shortcut has a button with one.
         Select-Named "Find Actions by Shortcut"
         Send-Keys "ctrl+d"
-        Send-Keys "esc", "esc", "esc"
+        # Feather ends the recording only when they come within 300 ms of each other.
+        Send-Keys "esc", "esc", "esc" -DelayMs 30
         Wait-ScreenSettled -TimeoutSec 4 -What "the actions with Ctrl+D"
         # From there to the list, and in it from the category to its first action.
         foreach ($attempt in 1..3) {
@@ -3886,7 +3887,7 @@ Invoke-Git commit -q -m 'vm chrome'
         $menu = New-NameCheck @("Remove from Toolbar", "Add Action to Main Toolbar*", "Customize Toolbar*") "the menu of a toolbar button"
         Add-Picture "toolbar-button-menu"
         Select-Named "Add Action to Main Toolbar*"
-        Send-Text "toggle left dock"
+        Send-Text "toggle left tool windows"
         Send-Keys "enter"
         Wait-ScreenSettled -TimeoutSec 3 -What "the action is chosen"
         if (Get-ControlPoint "OK" 3) { Select-Named "OK" }
@@ -4437,7 +4438,7 @@ function Invoke-OutsideGroup {
     $keymap = "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
     $keys = '[{"bindings":{"ctrl-alt-shift-j":"feather_agent_sessions::ToggleFocus"}}]'
     $make = { param($lines) [void](Invoke-GuestCode -Code ($script:madeUpSessions.Replace('__PROJECT__', $project) + "`n" + $lines) -InProcess) }
-    Start-PackageGroup -Minutes 10
+    Start-PackageGroup -Minutes 15
 
     Invoke-Step -Id "T40.0" -Title "A repository and two made-up session files" -Expect "the app opens the project" -LimitSec 100 -Setup {
         $fixture = Get-Fixture -Project $project -GitFolder $script:guestGit -Files @{ "notes.md" = "# Notes`n" } -Script @'
@@ -4570,6 +4571,84 @@ $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             Send-Text "exit"
             Send-Keys "enter"
         } finally { $script:guestExtraPath = "" }
+    }
+
+    Invoke-Step -Id "T40.6" -Title "A session that Claude Code runs in the background" -Expect "a click joins it with 'claude attach' and asks nothing; one that ended in its open tab is resumed; closing the window asks nothing and leaves it" -LimitSec 420 {
+        $code = @'
+$process = Start-Process powershell -ArgumentList '-NoProfile', '-NoExit' -WindowStyle Hidden -PassThru
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.claude\sessions" | Out-Null
+$now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+[IO.File]::WriteAllText("$env:USERPROFILE\.claude\sessions\$($process.Id).json",
+    ('{{"pid":{0},"sessionId":"__ID__","startedAt":{1},"kind":"bg","jobId":"671f77ee","status":"waiting"}}' -f $process.Id, $now))
+"pid=$($process.Id)"
+'@.Replace('__ID__', $thirdSession)
+        Install-MadeUpClaude
+        & $make "New-Session '$thirdSession' 'Third made up' (Get-Date)"
+        Close-AllWindows
+        $script:openProject = ""
+        Start-Feather $project
+        $said = Invoke-GuestCode -Code $code
+        if ($said -notmatch 'pid=(\d+)') { throw "no second program was started: $said" }
+        $other = $Matches[1]
+        try {
+            Show-SessionList
+            $marked = [bool](Get-ControlPoint "Third made up, *in the background*" 35)
+            $seen = $script:seenNames -join ', '
+            Add-Picture "background-session-list"
+            Skip-ClaudeLines
+            Select-Named "Third made up, *"
+            $asked = (Wait-Question "another program" 4).Asked
+            if ($asked) { Send-Answer "Cancel" }
+            $start = Wait-Step "the made-up claude starts" 30 { Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' } }
+            $line = @(Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' }) -join ' | '
+            Wait-Settled "the terminal" 3
+            Add-Picture "background-session-tab"
+            # It ends while its tab is open: the client and the process go, and the shell stays.
+            Skip-ClaudeLines
+            Send-Text "exit"
+            Send-Keys "enter"
+            [void](Invoke-GuestCode -Code "Move-Item `"`$env:USERPROFILE\.claude\sessions\$other.json`" C:\vmtest\background-session.json -Force" -InProcess)
+            Hold-For 6 -Reason "T40.6: Feather looks at the session again"
+            Add-Picture "background-session-ended"
+            Show-SessionList
+            Select-Named "Third made up, *"
+            [void](Wait-Step "the session is resumed" 30 { Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' } })
+            $resumed = @(Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' }) -join ' | '
+            Add-Picture "background-session-resumed"
+            # And it runs in the background again.
+            Send-Text "exit"
+            Send-Keys "enter"
+            Hold-For 12 -Reason "T40.6: the agent has ended"
+            [void](Invoke-GuestCode -Code "Move-Item C:\vmtest\background-session.json `"`$env:USERPROFILE\.claude\sessions\$other.json`" -Force" -InProcess)
+            Close-AllWindows
+            $script:openProject = ""
+            # The tab that was shown last comes back and joins the session by itself.
+            Skip-ClaudeLines
+            Start-Feather $project
+            Show-SessionList
+            [void](Get-ControlPoint "Third made up, *in the background*" 35)
+            Select-Named "Third made up, *"
+            [void](Wait-Step "it is joined again" 30 { Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' } })
+            $again = @(Get-ClaudeLines | Where-Object { $_ -match ' start arguments=' }) -join ' | '
+            Wait-Settled "the terminal" 3
+            Show-GuestWindow -ProcessName $app.Process | Out-Null
+            Send-Keys "alt+f4"
+            $closed = Wait-Step "no window and no question" 12 { -not @(Get-AppWindows).Count }
+            if (-not $closed) { Add-Picture "background-session-question" }
+            $lives = (Invoke-GuestCode -Code "`"lives=`$([bool](Get-Process -Id $other -ErrorAction SilentlyContinue))`"" -InProcess) -match 'lives=True'
+        } finally {
+            [void](Invoke-GuestCode -Code "Stop-Process -Id $other -Force -ErrorAction SilentlyContinue; Remove-Item `"`$env:USERPROFILE\.claude\sessions\$other.json`" -Force -ErrorAction SilentlyContinue" -InProcess)
+        }
+        $script:openProject = ""
+        Start-Feather $project
+        Set-Checks @(
+            (New-Check "'In background' on the row" $marked $seen),
+            (New-Check "no question before it opens" (-not $asked) "a question"),
+            (New-Check "claude attach 671f77ee, without other arguments" ($start -and $line -match 'start arguments=attach 671f77ee\s*$') $line),
+            (New-Check "resumed by a click after it ended in its open tab" ($resumed -match "--resume $thirdSession") $resumed),
+            (New-Check "joined again after a restart of Feather" ($again -match 'start arguments=attach 671f77ee\s*$') $again),
+            (New-Check "the window closes without a question" $closed "a window stayed"),
+            (New-Check "the session in the background still runs" $lives "it ended")) -Look "'In background' on the row in 'background-session-list'; the tab shows that the agent waits"
     }
 
     Stop-App
@@ -7289,7 +7368,7 @@ $graphics.Clear([System.Drawing.Color]::Tomato)
         $popup = Get-TrayPopupWindow
         if ($popup) { Set-TrayFocus $popup; Send-Keys "esc" }
         Wait-Settled "the popup closes" 2
-        Start-GuestExe -Exe $tray
+        Start-TrayByShortcut
         [void](Wait-Step "the popup's window" 15 { $script:popup = Get-TrayPopupWindow; $script:popup })
         Add-Picture "popup-second-at-once"
         Hold-For 6 -Reason "T51.10: a second request would have answered by now"
@@ -7403,10 +7482,7 @@ $graphics.Clear([System.Drawing.Color]::Tomato)
         Send-Keys "enter"
         [void](Wait-ClaudeLine ' read work 600$' 15 "the typed line")
         [void](Wait-Step "the report says working" 15 { (Get-ReportState) -eq "working" })
-        Start-GuestExe -Exe $tray -Arguments "--quit"
-        [void](Wait-GuestProcessGone -Name "feathercode-tray" -TimeoutSec 20)
-        [void](Invoke-GuestCode -Code "`$env:ZED_EXPERIMENTAL_A11Y = '1'; Start-Process '$tray'")
-        Wait-Settled "the icon" 3
+        Restart-GuestTray
         Show-GuestWindow -ProcessName $app.Process | Out-Null
         Send-Keys "alt+f4"
         Wait-Settled "the window closes" 3
@@ -7418,8 +7494,11 @@ Add-Type -Namespace VmTest -Name Click -MemberDefinition '
 [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);'
+[void][VmTest.Click]::GetAsyncKeyState(1)
+Set-Content C:\vmtest\click-ready.txt 'ready'
 $end = (Get-Date).AddSeconds(90)
-while (-not ([VmTest.Click]::GetAsyncKeyState(1) -band 0x8000) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 10 }
+# 1: the button was pressed since the last look, also when it is up again.
+while (-not ([VmTest.Click]::GetAsyncKeyState(1) -band 0x8001) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 10 }
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
 while ($clock.Elapsed.TotalSeconds -lt 20) {
     $id = [uint32]0
@@ -7431,9 +7510,10 @@ Set-Content C:\vmtest\click.txt "ms=$($clock.ElapsedMilliseconds)"
 '@
         Set-GuestFile "C:\vmtest\click.ps1" $watch
         [void](Open-TrayPopup)
-        $row = Get-ControlPoint "Open *Claude Code in *" 10
-        [void](Invoke-GuestCode -Code "Remove-Item C:\vmtest\click.txt -ErrorAction SilentlyContinue; Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\vmtest\click.ps1'; foreach (`$i in 1..[Environment]::ProcessorCount) { Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-Command','`$end=(Get-Date).AddSeconds(40); while((Get-Date) -lt `$end){}' }")
+        $row = if (Invoke-NamedControl "Open *Claude Code in *" -ProcessName "feathercode-tray" -NoClick -TimeoutSec 10) { $script:namedPoint }
+        [void](Invoke-GuestCode -Code "Remove-Item C:\vmtest\click.txt, C:\vmtest\click-ready.txt -ErrorAction SilentlyContinue; Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\vmtest\click.ps1'; foreach (`$i in 1..[Environment]::ProcessorCount) { Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-Command','`$end=(Get-Date).AddSeconds(40); while((Get-Date) -lt `$end){}' }")
         Hold-For 4 -Reason "T51.13: the load is there and the watcher waits"
+        [void](Wait-GuestFile "C:\vmtest\click-ready.txt" 'ready' 30)
         if ($row) { Send-Click -X $row.X -Y $row.Y }
         Add-Picture "tray-opening"
         $timed = Wait-GuestFile "C:\vmtest\click.txt" 'ms=\d+' 40
@@ -7454,12 +7534,45 @@ Set-Content C:\vmtest\click.txt "ms=$($clock.ElapsedMilliseconds)"
 # ---------------------------------------------------------------- T52, the candidate over the published version
 # What an update keeps, as far as it can be seen before the release. Needs -UpdateFrom.
 
+# What T52 wants to find again after the program was replaced. Starts the app on the project.
+function Get-KeptChecks {
+    param([string]$Case)
+    Stop-App
+    $script:openProject = ""
+    Skip-ClaudeLines
+    Start-Feather $project
+    Wait-Settled "the restored window" 4
+    Add-Picture "$Case-after"
+    # The command palette opens from the editor in every version; the terminal of the session keeps its keys.
+    $resumed = Wait-Step "the session is resumed" 20 { Get-ClaudeLines | Where-Object { $_ -match ' RESUMED ' } }
+    Open-InApp "$project\notes.md"
+    Show-SessionList
+    $names = @(Get-AppElements -Until "Add Folder" -TimeoutSec 5 | ForEach-Object { $_.Name })
+    if (-not $resumed -and (Invoke-NamedControl "Claude Code, *" -TimeoutSec 5)) {
+        # A tab behind another one goes on when it is shown.
+        $resumed = Wait-Step "the session is resumed by a click" 30 { Get-ClaudeLines | Where-Object { $_ -match ' RESUMED ' } }
+    }
+    Add-Picture "$Case-sessions"
+    Open-InApp "$project\notes.md"
+    Invoke-Palette "projects: open recent"
+    Wait-Settled "the recent projects" 3
+    Add-Picture "$Case-recent"
+    $recent = @(Get-AppElements -Until "*Feather earlier*" -TimeoutSec 5 | ForEach-Object { $_.Name })
+    Send-Keys "esc"
+    $after = Get-GuestText $settingsFile
+    $keymapAfter = Get-GuestText "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
+    New-Check "settings.json unchanged" ($after -ceq $script:settingsBefore) $after
+    New-Check "keymap.json unchanged" ($keymapAfter -ceq $script:keymapBefore) $keymapAfter
+    New-Check "'Feather earlier' among the recent projects" ([bool]($recent -like "*Feather earlier*")) ($recent -join ', ')
+    New-Check "the agent session is resumed and listed" ($script:session -eq "started" -and $resumed -and [bool]($names -like "*Claude Code*")) "$($script:session); resumed: $resumed; $($names -join ', ')"
+}
+
 function Invoke-OverOldGroup {
     $project = "$guestHome\Documents\Feather kept"
     $older = "$guestHome\Documents\Feather earlier"
     $settingsFile = "$guestHome\AppData\Roaming\FeatherCode\settings.json"
     $oldSetup = "$guestHome\Downloads\FeatherCode-published.exe"
-    Start-PackageGroup -Minutes 20
+    Start-PackageGroup -Minutes 36
 
     Invoke-Step -Id "T52.0" -Title "The published version alone in the guest" -Expect "the candidate is uninstalled, its data is removed, the published version is installed" -LimitSec 400 -Setup {
         if (-not $UpdateFrom) { Set-Verdict -Status inconclusive -Observed "no -UpdateFrom installer"; $script:groupEnd = Get-AwakeSeconds; return }
@@ -7475,7 +7588,7 @@ function Invoke-OverOldGroup {
         $run = Invoke-GuestSetup -Exe $oldSetup -LogName "setup-published"
         Stop-App
         $version = Get-ProgramVersion
-        Set-Check ($run.Output -match 'setup exit: 0' -and $version -like '1.0.0*') "installed $version" -Output "$($removed.Output)`n$($run.Output)"
+        Set-Check ($run.Output -match 'setup exit: 0' -and $version -like "$oldVersion*") "installed $version" -Output "$($removed.Output)`n$($run.Output)"
     }
 
     Invoke-Step -Id "T52.1" -Title "The published version is used: settings, two projects, open tabs, an agent session" -Expect "all of it is there" -LimitSec 300 {
@@ -7510,45 +7623,76 @@ function Invoke-OverOldGroup {
         $script:openProject = ""
         # Or the next step would start the app again before the setup runs over it.
         $script:stepProject = ""
-        Set-Verdict -Status note -Observed "agent session: $($script:session); settings: $($script:settingsBefore)"
+        # Feather's own update copies the database first; the setup of the next step does not. The app has ended, so its log is in the file.
+        $copied = Invoke-GuestCode -Code @'
+$folder = "$env:LOCALAPPDATA\FeatherCode\db"
+$file = Get-ChildItem $folder -Recurse -Filter db.sqlite | Where-Object { $_.Directory.Name -ne 'backups' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if ($file) {
+    New-Item -ItemType Directory -Force "$folder\backups" | Out-Null
+    Copy-Item -LiteralPath $file.FullName "$folder\backups\__VERSION__.sqlite" -Force
+    $log = Get-Item "$($file.FullName)-wal" -ErrorAction SilentlyContinue
+    "database=$($file.FullName) log=$([int64]$log.Length)"
+}
+'@.Replace('__VERSION__', "$oldVersion")
+        Set-Verdict -Status $(if ($copied -match 'database=.* log=0') { "note" } else { "fail" }) -Observed "agent session: $($script:session); copy of the database: $copied; settings: $($script:settingsBefore)"
     }
 
     Invoke-Step -Id "T52.2" -Title "The candidate over it keeps settings, recent projects, tabs and sessions" -Expect "settings and keymap unchanged; the tabs, the other project and the session are there" -LimitSec 400 {
-        $keymapFile = "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
-        $keymapBefore = Get-GuestText $keymapFile
+        $script:keymapBefore = Get-GuestText "$guestHome\AppData\Roaming\FeatherCode\keymap.json"
         $run = Invoke-GuestSetup -Exe $guestSetup -LogName "setup-over-published"
+        $newVersion = "$((Get-Item $Installer).VersionInfo.ProductVersion)".Trim()
         $version = Get-ProgramVersion
+        Set-Checks (@(New-Check "the setup of the candidate ends well" ($run.Output -match 'setup exit: 0' -and $version -like "$newVersion*") "$($run.Output) $version") + @(Get-KeptChecks "kept")) `
+            -Look "'kept-after' has the tabs of 'kept-before' and the font size; the session in 'kept-sessions'"
+    }
+
+    # The real way back: the tray gets the published version from GitHub and puts its copy of the database in place.
+    Invoke-Step -Id "T52.3" -Title "'Go Back to This' in the tray: the published version again" -Expect "it starts, and the settings, projects, tabs and session of that version are there" -LimitSec 700 {
+        Close-AllWindows
         Stop-App
         $script:openProject = ""
-        Start-Feather $project
-        Wait-Settled "the restored window" 4
-        Add-Picture "kept-after"
-        # The command palette opens from the editor in every version; the terminal of the session keeps its keys.
-        $resumed = Wait-Step "the session is resumed" 20 { Get-ClaudeLines | Where-Object { $_ -match ' RESUMED ' } }
-        Open-InApp "$project\notes.md"
-        Show-SessionList
-        $names = @(Get-AppElements -Until "Add Folder" -TimeoutSec 5 | ForEach-Object { $_.Name })
-        Add-Picture "kept-sessions"
-        Open-InApp "$project\notes.md"
-        Invoke-Palette "projects: open recent"
-        Wait-Settled "the recent projects" 3
-        Add-Picture "kept-recent"
-        $recent = @(Get-AppElements -Until "*Feather earlier*" -TimeoutSec 5 | ForEach-Object { $_.Name })
-        Send-Keys "esc"
-        $after = Get-GuestText $settingsFile
-        $keymapAfter = Get-GuestText $keymapFile
-        Set-Checks @(
-            (New-Check "the setup of the candidate ends well" ($run.Output -match 'setup exit: 0' -and $version -like '1.0.1*') "$($run.Output) $version"),
-            (New-Check "settings.json unchanged" ($after -ceq $script:settingsBefore) $after),
-            (New-Check "keymap.json unchanged" ($keymapAfter -ceq $keymapBefore) $keymapAfter),
-            (New-Check "'Feather earlier' among the recent projects" ([bool]($recent -like "*Feather earlier*")) ($recent -join ', ')),
-            (New-Check "the agent session is resumed and listed" ($script:session -ne "started" -or ($resumed -and [bool]($names -like "*Claude Code*"))) "resumed: $resumed; $($names -join ', ')")) `
-            -Look "'kept-after' has the tabs of 'kept-before' and the font size; the session in 'kept-sessions'"
+        Restart-GuestTray
+        $popup = Open-TrayPopup
+        Show-TrayOlderVersions $popup.Window
+        Add-Picture "back-versions"
+        if (-not (Invoke-NamedControl "Go back to version $oldVersion" -ProcessName "feathercode-tray" -TimeoutSec 20)) { throw "the tray offers no $oldVersion`: $($script:seenNames -join ', ')" }
+        Wait-Settled "the question" 2
+        Add-Picture "back-question"
+        $asked = Invoke-NamedControl "Go Back" -ProcessName "feathercode-tray" -TimeoutSec 8
+        $question = $script:seenNames -join ' '
+        $done = Wait-Step "the published version is installed" 300 {
+            if (-not (Test-GuestPath "$($app.Target)\feathercode.exe")) { return $false }
+            $script:backVersion = Get-ProgramVersion
+            $script:backVersion -like "$oldVersion*" -and -not (Test-GuestProcess "auto_update_helper")
+        }
+        Hold-For 10 -Reason "T52.3: the tray finishes its work"
+        Add-Picture "back-installed"
+        $newVersion = "$((Get-Item $Installer).VersionInfo.ProductVersion)".Trim()
+        $copies = Invoke-GuestCode -Code "Get-ChildItem `"`$env:LOCALAPPDATA\FeatherCode\db\backups`" | ForEach-Object { `"copy=`$(`$_.Name) `$(`$_.Length)`" }; 'listed'" -InProcess
+        Set-Checks (@((New-Check "the tray asks first" $asked $question),
+                (New-Check "version $oldVersion is installed" $done $script:backVersion),
+                (New-Check "the database of $newVersion is kept as a copy" ($copies -match "copy=$([regex]::Escape($newVersion))\.sqlite [1-9]") $copies)) + @(Get-KeptChecks "back")) `
+            -Look "'back-question' names the list of agent sessions; 'back-after' has the tabs of 'kept-before' and the font size; the session in 'back-sessions'" -Output ((Get-TrayLog) -join "`n")
+    }
+
+    Invoke-Step -Id "T52.4" -Title "The candidate once more, after the way back" -Expect "it starts, and the settings, projects, tabs and session are there" -LimitSec 400 {
+        Close-AllWindows
+        Stop-App
+        $run = Invoke-GuestSetup -Exe $guestSetup -LogName "setup-again"
+        $newVersion = "$((Get-Item $Installer).VersionInfo.ProductVersion)".Trim()
+        $version = Get-ProgramVersion
+        Set-Checks (@(New-Check "the setup of the candidate ends well" ($run.Output -match 'setup exit: 0' -and $version -like "$newVersion*") "$($run.Output) $version") + @(Get-KeptChecks "again")) `
+            -Look "'again-after' has the tabs of 'kept-before' and the font size; the session in 'again-sessions'"
     }
 
     Stop-App
     $script:openProject = ""
+    $script:stepProject = ""
     $script:guestExtraPath = $null
+    if ($UpdateFrom) {
+        $run = Invoke-GuestSetup -Exe $guestSetup -LogName "setup-t52-end"
+        if ($run.Output -notmatch 'setup exit: 0') { Write-Warning "the release under test was not installed again: $($run.Output)" }
+    }
     Set-GuestSettings
 }
 
@@ -10088,6 +10232,35 @@ function Invoke-LimitGroup {
         Set-Checks $checks -Look "every 'limit-<number>-<part>-<mode>' against the look standards"
     }
 
+    Invoke-Step -Id "T58.6" -Title "The time of a pause in a narrow list and at 200 percent" -Expect "the clock and its time stay whole beside a name that is cut" -LimitSec 400 {
+        $own = Start-ToolProject "limit narrow"
+        $script:stepProject = ""
+        $session = Start-ToolSession $own "s58 narrow with a long name"
+        [void](Send-LimitLine $session.Agent "limit 90" " limit resets=")
+        Show-GuestWindow -ProcessName $app.Process | Out-Null
+        Show-Maximized
+        Show-SessionList
+        $checks = @()
+        foreach ($percent in 100, 200) {
+            Set-Zoom $percent
+            # Each zoom keeps what was dragged before.
+            $wide = Get-ControlArea "s58 narrow*goes on when the usage limit resets*"
+            Add-Picture "limit-zoom-$percent"
+            # The edge of the dock is a few pixels beside the row.
+            $edge = $wide.Right
+            foreach ($beside in 2, 5, 8, 11) {
+                Send-Drag -FromX ($edge + $beside) -FromY ($wide.Bottom + 40) -ToX ($edge - $percent) -ToY ($wide.Bottom + 40)
+                Wait-Settled "the narrow list" 2
+                $narrow = Get-ControlArea "s58 narrow*goes on when the usage limit resets*"
+                if ($narrow.Right -lt $wide.Right - 10) { break }
+            }
+            Add-Picture "limit-narrow-$percent"
+            $checks += New-Check "the list is narrower at $percent percent" ($narrow.Right -lt $wide.Right - 10) "right edge $($wide.Right), then $($narrow.Right)"
+        }
+        Set-Zoom 100
+        Set-Checks $checks -Look "the clock with its whole time in 'limit-zoom-200', 'limit-narrow-100' and 'limit-narrow-200'"
+    }
+
     Stop-App
     $script:openProject = ""
     $script:stepProject = ""
@@ -10610,6 +10783,484 @@ $global:LASTEXITCODE = 0
     $numbers = @(Get-ClaudeProcesses | ForEach-Object { $_.Id }) -join ","
     if ($numbers) { [void](Invoke-GuestCode -Code "Stop-Process -Id $numbers -Force -ErrorAction SilentlyContinue" -InProcess) }
     [void](Invoke-GuestCode -Code "Get-Process feathercode-tray -ErrorAction SilentlyContinue | Stop-Process -Force; Remove-Item '$keymap' -Force -ErrorAction SilentlyContinue" -InProcess)
+    Set-GuestSettings
+}
+
+# ---------------------------------------------------------------- T59, one entry in the Start menu, and the icon that comes back
+
+# The names of every entry of Feather in the Start menu, of the user and of the computer.
+function Get-StartEntries {
+    $code = @'
+foreach ($menu in [Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms')) {
+    Get-ChildItem $menu -Recurse -Filter 'Feather*.lnk' -ErrorAction SilentlyContinue | ForEach-Object { "entry=$($_.BaseName)" }
+}
+'listed'
+'@
+    $said = Invoke-GuestCode -Code $code -InProcess
+    if ($said -notmatch '(?m)^listed') { throw "the guest did not list the Start menu: $said" }
+    @([regex]::Matches($said, '(?m)^entry=(.*?)\s*$') | ForEach-Object { $_.Groups[1].Value } | Sort-Object)
+}
+
+function New-OneEntryCheck {
+    param([string]$When)
+    $entries = @(Get-StartEntries)
+    New-Check "only the entry 'Feather' $When" ($entries.Count -eq 1 -and $entries[0] -ceq "Feather") "entries: $($entries -join ', ')"
+}
+
+function Stop-GuestTray {
+    [void](Invoke-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe" -Arguments "--quit" -TimeoutSec 20)
+    if (@(Get-TrayProcesses).Count) { throw "the tray program did not end" }
+}
+
+# "Start with Windows" of the tray's settings.
+function Set-TrayLoginStart {
+    param([bool]$On)
+    $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+    $code = if ($On) { "Set-ItemProperty '$key' FeatherCodeTray '`"$($app.Target)\tools\feathercode-tray.exe`"'" }
+    else { "Remove-ItemProperty '$key' FeatherCodeTray -ErrorAction SilentlyContinue" }
+    [void](Invoke-GuestCode -Code $code -InProcess)
+}
+
+function Test-TrayLoginStart {
+    (Invoke-GuestCode -Code "`"on=`$([bool](Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).FeatherCodeTray)`"" -InProcess) -match "on=True"
+}
+
+# What the update helper leaves for the next sign-in.
+function Get-SignInCommand {
+    $code = @'
+$values = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -ErrorAction SilentlyContinue
+"command=$($values.'!FeatherCodeUpdate')"
+'@
+    $said = Invoke-GuestCode -Code $code -InProcess
+    if ($said -notmatch '(?m)^command=(.*?)\s*$') { throw "the guest did not read the registry: $said" }
+    $Matches[1]
+}
+
+# The icon runs, without its window, and the app has kept the front.
+function Get-IconChecks {
+    $tray = @(Get-TrayProcesses)
+    $front = Get-ForegroundName
+    @((New-Check "one tray process, without its window" ($tray.Count -eq 1 -and -not $tray[0].Popup) "$($tray.Count) processes, with a window: $(@($tray | Where-Object { $_.Popup }).Count)"),
+        (New-Check "Feather in front" ($front -eq "feathercode") $front))
+}
+
+# The app on the project with the icon beside the clock.
+function Start-WithIcon {
+    param([string]$Project)
+    Set-TrayLoginStart $true
+    Start-Feather $Project
+    if (-not (Wait-Step "the tray program" 20 { @(Get-TrayProcesses).Count })) { throw "Feather brought no icon" }
+}
+
+function Invoke-OneEntryGroup {
+    $project = "$guestHome\Documents\Feather t59"
+    $oldSetup = "$guestHome\Downloads\FeatherCode-before.exe"
+    Start-PackageGroup -Minutes 35
+
+    Invoke-Step -Id "T59.0" -Title "A project, and the installer of the version before" -Expect "the installer is given with -UpdateFrom" -LimitSec 150 -Setup {
+        [void](Invoke-GuestCode -Code "New-Item -ItemType Directory -Force '$project' | Out-Null; [IO.File]::WriteAllText('$project\notes.txt', 'notes')")
+        Set-GuestSettings
+        if ($UpdateFrom) {
+            New-Item -ItemType Directory -Force (Join-Path $logs "before") | Out-Null
+            $copy = Join-Path $logs "before\FeatherCode-before.exe"
+            Copy-Item -LiteralPath $UpdateFrom -Destination $copy -Force
+            Copy-ToGuest -Path $copy -GuestDirectory "$guestHome\Downloads"
+            Remove-Item -LiteralPath $copy -Force
+        }
+        Set-Check $true "version before: $(if ($UpdateFrom) { (Get-Item $UpdateFrom).VersionInfo.ProductVersion } else { 'none' })"
+    }
+
+    Invoke-Step -Id "T59.1" -Title "A new installation has one entry" -Expect "only 'Feather' in the Start menu" -LimitSec 300 {
+        Stop-App
+        $script:openProject = ""
+        $removed = Invoke-GuestSetup -Exe "$($app.Target)\unins000.exe" -LogName "uninstall-t59"
+        [void](Wait-Step "the program is uninstalled" 60 { -not (Test-GuestPath "$($app.Target)\unins000.exe") })
+        $left = @(Get-StartEntries)
+        $run = Invoke-GuestSetup -Exe $guestSetup -LogName "setup-t59-new"
+        Set-Checks @((New-Check "no entry after uninstalling" (-not $left.Count) ($left -join ', ')),
+            (New-Check "the setup ends well" ($run.Output -match 'setup exit: 0') $run.Output),
+            (New-OneEntryCheck "after a new installation")) -Output $removed.Output
+    }
+
+    Invoke-Step -Id "T59.2" -Title "'Start with Windows' on, no icon: Feather brings it back" -Expect "the tray program runs a moment after the window is there, and Feather keeps the front" -LimitSec 150 {
+        Set-TrayLoginStart $true
+        Stop-App
+        $script:openProject = ""
+        Stop-GuestTray
+        Start-Feather $project
+        [void](Wait-Step "the tray program" 20 { @(Get-TrayProcesses).Count })
+        Set-Checks (Get-IconChecks)
+        Add-Picture "icon-with-feather"
+    }
+
+    Invoke-Step -Id "T59.3" -Title "The icon runs already: Feather starts again, and Windows starts the tray program late" -Expect "the same tray process, and no tray window" -LimitSec 150 {
+        Start-WithIcon $project
+        $before = @(Get-TrayProcesses)
+        Stop-App
+        $script:openProject = ""
+        Start-Feather $project
+        Hold-For 8 -Reason "T59.3: a second tray program, or its window, would show"
+        # As Windows does it after the sign-in, when Feather was quicker.
+        Start-GuestExe -Exe "$($app.Target)\tools\feathercode-tray.exe"
+        Hold-For 8 -Reason "T59.3: the tray window would show over Feather"
+        $after = @(Get-TrayProcesses)
+        Set-Checks (@(New-Check "the same process" ($before.Count -eq 1 -and $after.Count -eq 1 -and $before[0].Id -eq $after[0].Id) "before $($before.Id -join ', '), after $($after.Id -join ', ')") + (Get-IconChecks))
+    }
+
+    Invoke-Step -Id "T59.4" -Title "Exit in the tray, then Feather again" -Expect "both end and stay away; the next start of Feather brings the icon back" -LimitSec 240 {
+        Start-WithIcon $project
+        Select-TrayMenu "Exit"
+        $gone = Wait-FeatherAndTrayGone 40
+        Hold-For 15 -Reason "T59.4: an icon that comes back by itself would show"
+        $away = @(Get-TrayProcesses).Count
+        $script:openProject = ""
+        Start-Feather $project
+        [void](Wait-Step "the tray program" 20 { @(Get-TrayProcesses).Count })
+        Set-Checks (@((New-Check "Feather and the icon end" ($gone.App -ge 0 -and $gone.Tray -ge 0) "app $($gone.App) ms, tray $($gone.Tray) ms"),
+                (New-Check "no icon until Feather starts" ($away -eq 0) "$away processes")) + (Get-IconChecks))
+    }
+
+    Invoke-Step -Id "T59.5" -Title "'Start with Windows' off: only the command brings the icon" -Expect "no icon after a start; Show Tray Icon in the palette and under Help shows it and leaves the option off" -LimitSec 300 {
+        Set-TrayLoginStart $false
+        Stop-App
+        $script:openProject = ""
+        Stop-GuestTray
+        Start-Feather $project
+        Hold-For 15 -Reason "T59.5: an icon that Feather brings back would show"
+        $checks = @(New-Check "no icon after the start" (-not @(Get-TrayProcesses).Count) "a tray process")
+        Invoke-Palette "feather shell: show tray icon"
+        Add-Picture "icon-by-command"
+        [void](Wait-Step "the tray program" 15 { @(Get-TrayProcesses).Count })
+        $checks += Get-IconChecks
+        Stop-GuestTray
+        Send-Keys "f10", "left"
+        Wait-Settled "the menu Help" 2
+        Add-Picture "menu-help"
+        Select-MenuEntry "Show Tray Icon"
+        [void](Wait-Step "the tray program" 15 { @(Get-TrayProcesses).Count })
+        $checks += Get-IconChecks
+        $checks += New-Check "the option is still off" (-not (Test-TrayLoginStart)) "on"
+        Set-Checks $checks -Look "'Show Tray Icon' beside 'Check for Updates' in 'menu-help'; the note says where the icon is in 'icon-by-command'"
+        Set-TrayLoginStart $true
+    }
+
+    Invoke-Step -Id "T59.6" -Title "An update from the version before deletes the second entry" -Expect "two entries before; one after a silent setup, and one after the setup that Feather starts itself" -LimitSec 900 {
+        if (-not $UpdateFrom) { Set-Verdict -Status inconclusive -Observed "no -UpdateFrom installer"; return }
+        Stop-App
+        $script:openProject = ""
+        $old = Invoke-GuestSetup -Exe $oldSetup -LogName "setup-t59-old"
+        $before = @(Get-StartEntries)
+        $new = Invoke-GuestSetup -Exe $guestSetup -LogName "setup-t59-over-old"
+        $checks = @((New-Check "two entries of the version before" ($before.Count -eq 2) ($before -join ', ')),
+            (New-Check "both setups end well" ($old.Output -match 'setup exit: 0' -and $new.Output -match 'setup exit: 0') "$($old.Output) $($new.Output)"),
+            (New-OneEntryCheck "after a silent setup"))
+        $staged = Start-StagedUpdate $oldSetup
+        $checks += New-OneEntryCheck "after the setup of Feather's own update"
+        Set-Checks $checks -Output $staged
+    }
+
+    # The tray program does not run and does not start with Windows. The helper is ended while it waits for the program. That Windows refuses to
+    # replace the program in one move cannot be forced here, so the step makes the two moves itself.
+    Invoke-Step -Id "T59.7" -Title "An update that a shutdown ends while the program is moved away" -Expect "after the next sign-in Feather is there in the new version, without the tray program" -LimitSec 1200 {
+        if (-not $UpdateFrom) { Set-Verdict -Status inconclusive -Observed "no -UpdateFrom installer"; return }
+        [void](Start-StagedUpdate $oldSetup)
+        Set-TrayLoginStart $false
+        Stop-GuestTray
+        $holder = Start-FileLock "$($app.Target)\feathercode.exe" 900
+        $helper = Start-UpdateHelper
+        # Within the 10 seconds in which it retries the locked file.
+        Start-Sleep -Seconds 4
+        $alive = Stop-GuestProcess $helper
+        [void](Stop-GuestProcess $holder)
+        $command = Get-SignInCommand
+        $code = @'
+if (Test-Path '__TARGET__\old\feathercode.exe') { Remove-Item '__TARGET__\feathercode.exe' -Force }
+else { New-Item -ItemType Directory -Force '__TARGET__\old' | Out-Null; Move-Item '__TARGET__\feathercode.exe' '__TARGET__\old\feathercode.exe' }
+"program=$(Test-Path '__TARGET__\feathercode.exe')"
+'@.Replace('__TARGET__', $app.Target)
+        $moved = Invoke-GuestCode -Code $code -InProcess
+        $middle = Get-UpdateFiles
+        Restart-Guest
+        Wait-Guest -TimeoutSec 900
+        $back = Wait-Step "the program is back and the helper has ended" 180 {
+            (Test-GuestPath "$($app.Target)\feathercode.exe") -and -not (Test-GuestProcess "auto_update_helper")
+        }
+        $version = if ($back) { Get-ProgramVersion } else { "" }
+        $newVersion = "$((Get-Item $Installer).VersionInfo.ProductVersion)".Trim()
+        $tray = @(Get-TrayProcesses).Count
+        $left = Get-SignInCommand
+        $search = Start-FromStartMenu
+        Add-Picture "update-finished-at-sign-in"
+        $log = (Get-GuestText "$($app.Target)\tools\auto_update_helper.log") -split "`r?`n" | Select-Object -Last 40
+        Set-Checks @((New-Check "the helper was ended half way" $alive "it had ended before"),
+            (New-Check "the program is missing before the restart" ($moved -match 'program=False') $moved),
+            (New-Check "Windows was asked to finish it" ($command -like '*auto_update_helper.exe" --launch false --finish-update') $command),
+            (New-Check "no tray program took part" ($tray -eq 0) "$tray processes"),
+            (New-Check "version $newVersion" ($version -like "$newVersion*") "'$version'"),
+            (New-Check "nothing is left for the next sign-in" (-not $left) $left),
+            (New-Check "'Feather' in the Start menu starts it" $script:startSeen $script:startText)) -Look "$search" `
+            -Output "files before the restart: $middle`n$($log -join "`n")"
+    }
+
+    Stop-App
+    $script:openProject = ""
+    $script:stepProject = ""
+    # Also when a step above stopped half way.
+    $run = Invoke-GuestSetup -Exe $guestSetup -LogName "setup-t59-end"
+    if ($run.Output -notmatch 'setup exit: 0') { Write-Warning "the release under test was not installed again: $($run.Output)" }
+    Set-TrayLoginStart $true
+    Set-GuestSettings
+}
+
+# ---------------------------------------------------------------- T60, Feather after a rest, and when the screens change
+# T60.1 to T60.4 also run with the installer of 1.0.1 as -Installer, which has the faults they look for.
+
+# Every process of the app with its priority class.
+function Get-PriorityClasses {
+    param([string]$Name = "feathercode")
+    $said = Invoke-GuestCode -Code "Get-Process '$Name' -ErrorAction SilentlyContinue | ForEach-Object { `"class=`$(`$_.PriorityClass)`" }; 'listed'" -InProcess
+    if ($said -notmatch '(?m)^listed') { throw "the guest did not list the processes: $said" }
+    @([regex]::Matches($said, '(?m)^class=(\S*)') | ForEach-Object { $_.Groups[1].Value })
+}
+
+function New-PriorityCheck {
+    param([string]$When)
+    $classes = @(Get-PriorityClasses)
+    New-Check "priority class Normal $When" ($classes.Count -and -not @($classes -ne "Normal").Count) "$($classes.Count) processes: $($classes -join ', ')"
+}
+
+# Minimizes the window of the app and lets the screens change, as -Changes says:
+#   screen  another resolution and back, twice, then the screen off and on. Needs -ScreenChanges.
+#   told    the message with which Windows tells a minimized window again that it is minimized.
+# -Close closes the window while it is minimized, and lets the same happen once more.
+function Invoke-MinimizedRound {
+    param([ValidateSet("screen", "told")][string[]]$Changes, [switch]$Close)
+    $code = $script:GuestTypes + "`n" + $script:GuestWindowOf + "`n" + @'
+Add-Type -Namespace VmTest -Name Screens -MemberDefinition '
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)] public struct Mode {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
+    public short SpecVersion, DriverVersion, Size, DriverExtra;
+    public int Fields, PositionX, PositionY, Orientation, FixedOutput;
+    public short Color, Duplex, YResolution, TrueType, Collate;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Form;
+    public short LogPixels;
+    public int Bits, Width, Height, Flags, Frequency, IcmMethod, IcmIntent, MediaType, DitherType, ReservedOne, ReservedTwo, PanningWidth, PanningHeight;
+}
+[DllImport("user32.dll", CharSet = CharSet.Ansi)] public static extern bool EnumDisplaySettingsA(string device, int number, ref Mode mode);
+[DllImport("user32.dll", CharSet = CharSet.Ansi)] public static extern int ChangeDisplaySettingsA(ref Mode mode, int flags);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
+[DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr first, IntPtr second, uint flags, uint milliseconds, out IntPtr result);
+[DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, IntPtr extra);'
+[void][VmTest.Windows]::SetProcessDPIAware()
+function New-Mode { $mode = New-Object VmTest.Screens+Mode; $mode.Size = [System.Runtime.InteropServices.Marshal]::SizeOf([type][VmTest.Screens+Mode]); $mode }
+function Update-Screens($window) {
+    if (__SCREEN__) {
+        $now = New-Mode
+        # -1 is the mode in use.
+        [void][VmTest.Screens]::EnumDisplaySettingsA([NullString]::Value, -1, [ref]$now)
+        $other = $null
+        for ($number = 0; ; $number++) {
+            $mode = New-Mode
+            if (-not [VmTest.Screens]::EnumDisplaySettingsA([NullString]::Value, $number, [ref]$mode)) { break }
+            if ($mode.Bits -eq $now.Bits -and $mode.Width -ge 800 -and $mode.Height -ge 600 -and $mode.Width -ne $now.Width -and $mode.Height -ne $now.Height) { $other = $mode }
+        }
+        if (-not $other) { "changes=0 of $number modes"; return }
+        $done = 0
+        foreach ($round in 1, 2) {
+            foreach ($target in $other, $now) {
+                if ([VmTest.Screens]::ChangeDisplaySettingsA([ref]$target, 0) -eq 0) { $done++ }
+                Start-Sleep -Seconds 2
+            }
+        }
+        "changes=$done"
+        "other=$($other.Width)x$($other.Height)"
+        # SC_MONITORPOWER: 2 is off. A move of the pointer turns it on again.
+        $result = [IntPtr]::Zero
+        [void][VmTest.Screens]::SendMessageTimeout([IntPtr]0xffff, 0x0112, [IntPtr]0xF170, [IntPtr]2, 2, 2000, [ref]$result)
+        Start-Sleep -Seconds 4
+        [VmTest.Screens]::mouse_event(1, 5, 5, 0, [IntPtr]::Zero)
+        Start-Sleep -Seconds 3
+    }
+    if (__TOLD__) {
+        # WM_SIZE with SIZE_MINIMIZED.
+        foreach ($time in 1, 2) { [void][VmTest.Screens]::PostMessage($window, 5, [IntPtr]1, [IntPtr]::Zero); Start-Sleep -Milliseconds 300 }
+    }
+}
+$window = Get-MainWindow 'feathercode'
+if ($window -eq [IntPtr]::Zero) { throw 'no window of the app' }
+[void][VmTest.Windows]::ShowWindow($window, 6)
+Start-Sleep -Seconds 2
+"minimized=$([VmTest.Windows]::IsIconic($window))"
+Update-Screens $window
+if (__CLOSE__) {
+    # WM_CLOSE
+    [void][VmTest.Screens]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+    Start-Sleep -Seconds 4
+    "visible=$([VmTest.Windows]::IsWindowVisible($window))"
+    Update-Screens $window
+} else {
+    [void][VmTest.Windows]::ShowWindow($window, 9)
+    Start-Sleep -Seconds 1
+}
+'done'
+'@
+    $code = $code.Replace('__SCREEN__', "`$$($Changes -contains 'screen')").Replace('__TOLD__', "`$$($Changes -contains 'told')").Replace('__CLOSE__', "`$$($Close.IsPresent)")
+    $said = Invoke-GuestCode -Code $code -TimeoutSec 120
+    if ($said -notmatch '(?m)^done') { throw "the guest did not finish the round: $said" }
+    New-Check "the window was minimized" ($said -match 'minimized=True') $said
+    if ($Changes -contains "screen") {
+        New-Check "the screen changed four times" ($said -match 'changes=4' -and $said -notmatch 'changes=[0-3]') $said
+    }
+    if ($Close) { New-Check "no window after it was closed" ($said -match 'visible=False') $said }
+    else { Show-GuestWindow -ProcessName $app.Process | Out-Null; Wait-Settled "the restored window" 2 }
+}
+
+function Invoke-RestGroup {
+    $oldSetup = "$guestHome\Downloads\FeatherCode-rest.exe"
+    Start-PackageGroup -Minutes 35
+
+    Invoke-Step -Id "T60.0" -Title "The made-up claude, the tray, and the installer of the version before" -Expect "all is there" -LimitSec 200 -Setup {
+        Stop-App
+        $script:openProject = ""
+        Install-MadeUpClaude
+        Set-GuestSettings
+        Restart-GuestTray
+        if ($UpdateFrom) {
+            New-Item -ItemType Directory -Force (Join-Path $logs "rest") | Out-Null
+            $copy = Join-Path $logs "rest\FeatherCode-rest.exe"
+            Copy-Item -LiteralPath $UpdateFrom -Destination $copy -Force
+            Copy-ToGuest -Path $copy -GuestDirectory "$guestHome\Downloads"
+            Remove-Item -LiteralPath $copy -Force
+        }
+        Set-Check $true "program under test: $(Get-ProgramVersion)"
+    }
+
+    Invoke-Step -Id "T60.1" -Title "Over a minute in the background, and every core busy" -Expect "the priority class stays Normal, and a click is answered within a second" -LimitSec 300 {
+        $project = New-T53Folder "load"
+        [void](Invoke-GuestCode -Code "[IO.File]::WriteAllText('$project\long.txt', ((1..80 | ForEach-Object { `"line `$_ of a long file`" }) -join `"``n`"))" -InProcess)
+        Start-T53App $project
+        Show-Maximized
+        Open-InApp "$project\long.txt"
+        # The tabs of the editor have no name for UI Automation. This button changes the whole dock.
+        $button = Get-ControlPoint "Commit" 10
+        $dock = Get-ControlPoint "Left dock" 5
+        if (-not $button -or -not $dock) { throw "no button 'Commit' or no dock; saw: $($script:seenNames -join ', ')" }
+        $checks = @(Start-Notepad)
+        # In the corner, away from the button and from what the watcher looks at.
+        $screen = Get-GuestScreenSize
+        $place = $script:GuestTypes + "`n" + $script:GuestWindowOf + "`n[void][VmTest.Windows]::SetWindowPos((Get-MainWindow 'notepad'), [IntPtr]::Zero, $($screen.Width - 430), $($screen.Height - 370), 400, 300, 0x14)"
+        [void](Invoke-GuestScript -InProcess -TimeoutSec 60 -Script $place)
+        # Looks at the first rows of the dock, above the tooltip of the button: how long after the click it changes. Above the load, or it would measure itself.
+        $watch = @'
+(Get-Process -Id $PID).PriorityClass = 'High'
+Add-Type -Namespace VmTest -Name Click -MemberDefinition '
+[DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
+[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
+[void][VmTest.Click]::SetProcessDPIAware()
+Add-Type -AssemblyName System.Drawing
+$area = New-Object System.Drawing.Rectangle __LEFT__, __TOP__, 160, 32
+$picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+$canvas = [System.Drawing.Graphics]::FromImage($picture)
+function Get-Look {
+    $canvas.CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+    $stream = New-Object IO.MemoryStream
+    $picture.Save($stream, [System.Drawing.Imaging.ImageFormat]::Bmp)
+    [BitConverter]::ToString([System.Security.Cryptography.MD5]::Create().ComputeHash($stream.ToArray()))
+}
+$before = Get-Look
+Start-Sleep -Milliseconds 1500
+$still = (Get-Look) -eq $before
+[void][VmTest.Click]::GetAsyncKeyState(1)
+Set-Content C:\vmtest\click-ready.txt "still=$still"
+$end = (Get-Date).AddSeconds(40)
+while (-not ([VmTest.Click]::GetAsyncKeyState(1) -band 0x8001) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 5 }
+$clock = [System.Diagnostics.Stopwatch]::StartNew()
+$changed = -1
+while ($clock.Elapsed.TotalSeconds -lt 20) {
+    if ((Get-Look) -ne $before) { $changed = $clock.ElapsedMilliseconds; break }
+    Start-Sleep -Milliseconds 10
+}
+Set-Content C:\vmtest\click.txt "ms=$changed"
+'@.Replace('__LEFT__', "$($dock.X - 80)").Replace('__TOP__', "82")
+        Set-GuestFile "C:\vmtest\click.ps1" $watch
+        Hold-For 75 -Reason "T60.1: Feather is without the focus for over a minute"
+        $checks += New-PriorityCheck "after 75 s without the focus"
+        [void](Invoke-GuestCode -Code "Remove-Item C:\vmtest\click.txt, C:\vmtest\click-ready.txt -Force -ErrorAction SilentlyContinue; foreach (`$i in 1..[Environment]::ProcessorCount) { Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-Command','`$end=(Get-Date).AddSeconds(50); while((Get-Date) -lt `$end){}' }; Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','C:\vmtest\click.ps1'")
+        $ready = Wait-GuestFile "C:\vmtest\click-ready.txt" 'still=\w+' 40
+        $checks += New-Check "the dock stands still before the click" ($ready.Value -match 'still=True') $ready.Value
+        Send-Click -X $button.X -Y $button.Y
+        $timed = Wait-GuestFile "C:\vmtest\click.txt" 'ms=-?\d+' 40
+        $milliseconds = if ($timed.Value -match 'ms=(-?\d+)') { [int]$Matches[1] } else { -1 }
+        Add-Picture "click-under-load"
+        $checks += New-Check "the click on 'Commit' is answered within 1 s" ($milliseconds -ge 0 -and $milliseconds -le 1000) "$milliseconds ms"
+        $checks += New-PriorityCheck "with every core busy"
+        Set-Checks $checks -Look "'click-under-load' shows the Commit window, and Notepad in the corner"
+        [void](Invoke-GuestCode -Code "Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force" -InProcess)
+        Hold-For 25 -Reason "T60.1: the load has ended"
+    }
+
+    Invoke-Step -Id "T60.2" -Title "Minimized while the screens change" -Expect "the restored window draws: what is typed shows" -LimitSec 240 {
+        $project = New-T53Folder "screens"
+        Start-T53App $project
+        Show-Maximized
+        $checks = @(Invoke-MinimizedRound -Changes screen)
+        Set-Checks ($checks + @(Test-ReturnTyping "screens" $project)) -Look "the typed words in 'screens-typing-2'"
+    }
+
+    Invoke-Step -Id "T60.3" -Title "Told twice that it is minimized" -Expect "the restored window draws: what is typed shows" -LimitSec 240 {
+        $project = New-T53Folder "told"
+        Start-T53App $project
+        Show-Maximized
+        $checks = @(Invoke-MinimizedRound -Changes told)
+        Set-Checks ($checks + @(Test-ReturnTyping "told" $project)) -Look "the typed words in 'told-typing-2'"
+    }
+
+    Invoke-Step -Id "T60.4" -Title "Closed while minimized, with an agent at work, and the screens change" -Expect "the tray brings the window back, and it draws" -LimitSec 400 {
+        $project = New-T53Folder "closed"
+        Start-T53App $project -Line "wait"
+        $checks = @(Invoke-MinimizedRound -Changes screen, told -Close)
+        $back = Invoke-TrayReturn "Open *Claude Code in *" "closed-minimized"
+        $checks += @(Get-ReturnChecks "closed-minimized" $back $project)
+        Set-Checks ($checks + @(Test-ReturnTyping "closed-minimized" $project)) -Look "the typed words in 'closed-minimized-typing-2'"
+    }
+
+    # The program that starts another one at the priority class Idle hands it on.
+    Invoke-Step -Id "T60.5" -Title "An update that an idle Feather of the version before applies" -Expect "the new version starts and runs at the priority class Normal" -LimitSec 700 {
+        if (-not $UpdateFrom) { Set-Verdict -Status inconclusive -Observed "no -UpdateFrom installer"; return }
+        Stop-T53Programs
+        $staged = Start-StagedUpdate $oldSetup
+        $code = @'
+$env:ZED_EXPERIMENTAL_A11Y = '1'
+$helper = '__TARGET__\tools\auto_update_helper.exe'
+# As an idle Feather starts it: the new process takes over the class.
+(Get-Process -Id $PID).PriorityClass = 'Idle'
+Start-Process $helper
+foreach ($attempt in 1..40) {
+    $process = Get-Process auto_update_helper -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($process) { "helper=$($process.PriorityClass)"; break }
+    Start-Sleep -Milliseconds 100
+}
+'started'
+'@.Replace('__TARGET__', $app.Target)
+        $said = Invoke-GuestCode -Code $code
+        $newVersion = "$((Get-Item $Installer).VersionInfo.ProductVersion)".Trim()
+        $runs = Wait-Step "the new version has a window" 180 { -not (Test-GuestProcess "auto_update_helper") -and @(Get-AppWindows).Count }
+        Wait-Settled "the updated app" 4
+        $version = Get-ProgramVersion
+        Add-Picture "updated-from-idle"
+        Set-Checks @((New-Check "the helper ran at Idle" ($said -match 'helper=Idle') $said),
+            (New-Check "Feather runs after the update" $runs "no window"),
+            (New-Check "version $newVersion" ($version -like "$newVersion*") $version),
+            (New-PriorityCheck "after the update")) -Output $staged
+    }
+
+    Stop-T53Programs
+    $script:stepProject = ""
+    $script:guestExtraPath = $null
+    if ((Get-ProgramVersion) -notlike "$("$((Get-Item $Installer).VersionInfo.ProductVersion)".Trim())*") {
+        $run = Invoke-GuestSetup -Exe $guestSetup -LogName "setup-t60-end"
+        if ($run.Output -notmatch 'setup exit: 0') { Write-Warning "the release under test was not installed again: $($run.Output)" }
+    }
     Set-GuestSettings
 }
 
@@ -11202,12 +11853,14 @@ $script:packageGroups = @(
     @{ Id = "T49"; Title = "1.0.1: the update helpers hard cases"; Body = { Invoke-NewUpdateGroup } }
     @{ Id = "T50"; Title = "1.0.1, later builds: View, languages, bubble, trailing spaces"; Body = { Invoke-NextBuildGroup } }
     @{ Id = "T51"; Title = "1.0.1, last repairs"; Body = { Invoke-LastRepairGroup } }
-    @{ Id = "T52"; Title = "1.0.1 over the published 1.0.0"; Body = { Invoke-OverOldGroup } }
+    @{ Id = "T52"; Title = "The candidate over the published version, and the way back"; Body = { Invoke-OverOldGroup } }
     @{ Id = "T53"; Title = "1.0.1, the tray, the way back, jobs and Tab"; Body = { Invoke-TrayReturnGroup } }
     @{ Id = "T54"; Title = "A script starts agent sessions"; Body = { Invoke-ScriptSessionGroup } }
     @{ Id = "T55"; Title = "The projects and the size of the toolbox, and the zoom keys"; Body = { Invoke-ToolboxGroup } }
     @{ Id = "T56"; Title = "The code tools of agents and kept sessions"; Body = { Invoke-AgentToolsGroup } }
     @{ Id = "T57"; Title = "The code tools with real language servers"; Body = { Invoke-ServerToolsGroup } }
     @{ Id = "T58"; Title = "The usage limit of an agent, and no sleep while agents work"; Body = { Invoke-LimitGroup } }
+    @{ Id = "T59"; Title = "One entry in the Start menu, and the icon that comes back"; Body = { Invoke-OneEntryGroup } }
+    @{ Id = "T60"; Title = "Feather after a rest, and when the screens change"; Body = { Invoke-RestGroup } }
     @{ Id = "T61"; Title = "Before and after pictures of ten small UI changes"; Body = { Invoke-BeforeAfterGroup } }
 )

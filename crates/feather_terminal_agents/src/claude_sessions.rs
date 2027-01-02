@@ -17,10 +17,14 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::is_conversation_id;
+
 /// How much is read at the beginning and at the end of a file.
 pub const WINDOW: u64 = 64 * 1024;
 const LONGEST_FOLDER_NAME: usize = 200;
 const LONGEST_TITLE: usize = 200;
+/// Seconds. Claude Code writes the file of a running session a moment after its process began.
+const START_TOLERANCE: i64 = 60;
 /// How `claude -p` marks each line of its sessions. The SDKs have `sdk-ts` and `sdk-py`, and the
 /// chats of other editors are among theirs. It is not documented. `claude-agent-acp` names it in
 /// `src/v1/session-writers.ts`.
@@ -383,6 +387,18 @@ pub struct RunningSession {
     pub state: RunningState,
     /// Another program runs Claude Code through its SDK.
     pub is_driven: bool,
+    /// Claude Code runs it in the background under this id, and a terminal can join it.
+    pub job_id: Option<String>,
+}
+
+impl RunningSession {
+    /// Whether the process that began at this time, in seconds since 1970, is the one that wrote the
+    /// file. The system can give the id of a process that has ended to another program.
+    pub fn is_of_process(&self, process_started_at: u64) -> bool {
+        self.started_at.is_none_or(|started_at| {
+            process_started_at as i64 <= started_at.timestamp() + START_TOLERANCE
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -396,6 +412,10 @@ struct RunningFile {
     status: Option<String>,
     #[serde(default)]
     entrypoint: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    job_id: Option<String>,
 }
 
 /// The process that a file of the folder `sessions` is about. `None` for other files.
@@ -422,12 +442,16 @@ pub fn running_session(process_id: u32, content: &str) -> Option<RunningSession>
         Some("idle") => RunningState::Idle,
         _ => RunningState::Unknown,
     };
+    let job_id = file
+        .job_id
+        .filter(|id| file.kind.as_deref() == Some("bg") && is_conversation_id(id));
     Some(RunningSession {
         session_id: file.session_id,
         process_id,
         started_at: file.started_at.and_then(DateTime::from_timestamp_millis),
         state,
         is_driven,
+        job_id,
     })
 }
 
@@ -801,6 +825,18 @@ mod tests {
         let driven = running(json!({ "status": "busy", "entrypoint": "sdk-ts" })).unwrap();
         assert!(driven.is_driven);
         assert_eq!(driven.state, RunningState::Unknown);
+
+        let job = |changes| running(changes).unwrap().job_id;
+        let in_background = json!({ "kind": "bg", "jobId": "671f77ee" });
+        assert_eq!(job(in_background).as_deref(), Some("671f77ee"));
+        assert_eq!(job(json!({ "jobId": "671f77ee" })), None);
+        assert_eq!(job(json!({ "kind": "bg" })), None);
+        // It goes onto a command line.
+        assert_eq!(job(json!({ "kind": "bg", "jobId": "--help" })), None);
+
+        let started = running(json!({})).unwrap();
+        assert!(started.is_of_process(1_772_000_000));
+        assert!(!started.is_of_process(1_772_000_000 + 3600));
 
         assert_eq!(running(json!({ "pid": 43 })), None);
         assert_eq!(running_session(42, "{\"pid\":42"), None);
