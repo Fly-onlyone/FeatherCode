@@ -338,6 +338,7 @@ pub struct TrayPopup {
     search: Option<Search>,
     /// The rows that the last drawing has made focusable, in their order.
     rows: Vec<page::Row>,
+    ide_texts: page::RowTexts,
     /// Of the list of the shown page. Only one of them is shown at a time.
     list_scroll: ScrollHandle,
     ide_is_running: bool,
@@ -397,6 +398,7 @@ impl TrayPopup {
             projects_folded: false,
             search: None,
             rows: Vec::new(),
+            ide_texts: page::RowTexts::default(),
             list_scroll: ScrollHandle::new(),
             ide_is_running: false,
             installed_version: Loadable::Loading,

@@ -4,7 +4,10 @@ use anyhow::anyhow;
 use feather_background::{BackgroundAgent, BackgroundAgentState, UNKNOWN_JOBS};
 use feather_update::{InstallerChecksum, Sha256Digest};
 use futures::{FutureExt as _, channel::mpsc::UnboundedSender, future::BoxFuture};
-use gpui::{Entity, KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
+use gpui::{
+    Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
+};
+use std::{cell::Cell, rc::Rc};
 
 use super::{
     page::{RowKey, note_of_roll_back, notes_while_waiting, state_in_words},
@@ -1344,4 +1347,69 @@ fn the_dot_follows_whether_the_ide_runs(cx: &mut TestAppContext) {
     backend.state().ide_is_running = true;
     pass_time(2, cx);
     popup.read_with(cx, |popup, _| assert!(popup.ide_is_running));
+}
+
+/// Where the texts of the rows stand, in their order.
+fn rows_with_texts(popup: &Entity<TrayPopup>, cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+    popup.read_with(cx, |popup, _| {
+        popup
+            .rows
+            .iter()
+            .map(|row| row.text_bounds())
+            .filter(|bounds| bounds.size.width > px(0.))
+            .collect()
+    })
+}
+
+fn move_pointer(position: Point<Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+}
+
+#[gpui::test]
+fn a_row_lights_up_as_soon_as_the_pointer_is_over_it(cx: &mut TestAppContext) {
+    let backend = backend_with_hidden_agents();
+    backend.state().more_recent = vec!["shop", "blog"];
+    let (popup, cx) = open_popup(&backend, Page::Projects, cx);
+    let drawings = Rc::new(Cell::new(0));
+    let _drawings = cx.update(|_, cx| {
+        let drawings = drawings.clone();
+        cx.observe(&popup, move |_, _| drawings.set(drawings.get() + 1))
+    });
+    for (page, count) in [(Page::Projects, 3), (Page::Tools, 2)] {
+        popup.update(cx, |popup, cx| popup.show_page(page, cx));
+        cx.run_until_parked();
+        let rows = rows_with_texts(&popup, cx);
+        assert_eq!(rows.len(), count);
+        for row in rows {
+            move_pointer(point(px(1.), px(1.)), cx);
+            let before = drawings.get();
+            // No time passes, so that no tip draws the window again.
+            move_pointer(row.center(), cx);
+            assert!(drawings.get() > before, "{page:?}: {row:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_tip_shows_only_texts_that_are_cut_off(cx: &mut TestAppContext) {
+    const LONG: &str =
+        "a project with a name that is much too long for the small window of the tray";
+    let backend = FakeBackend::new();
+    backend.state().more_recent = vec![LONG, "shop"];
+    let (popup, cx) = open_popup(&backend, Page::Projects, cx);
+    let rows = rows_with_texts(&popup, cx);
+    assert_eq!(rows.len(), 3);
+    for (row, has_tip) in rows.iter().zip([false, true, false]) {
+        move_pointer(row.center(), cx);
+        move_pointer(row.center() + point(px(1.), px(0.)), cx);
+        pass_time(1, cx);
+        let tip = cx.debug_bounds("whole-texts");
+        assert_eq!(tip.is_some(), has_tip, "{row:?}");
+        if let Some(tip) = tip {
+            assert!(
+                tip.contains(&row.origin),
+                "over its own row: {tip:?}, {row:?}"
+            );
+        }
+    }
 }

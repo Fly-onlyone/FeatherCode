@@ -1,13 +1,15 @@
 use feather_background::{BackgroundAgentState, BackgroundRequest, UNKNOWN_JOBS, is_limit_pause};
 use feather_update::AvailableRelease;
 use gpui::{
-    Action, Anchor, Entity, FocusHandle, FontWeight, Hsla, Role, Stateful, WeakEntity, img, point,
-    transparent_black,
+    Action, Anchor, AnyView, AvailableSpace, Bounds, Entity, FocusHandle, FontWeight, Hsla, Role,
+    Stateful, WeakEntity, anchored, canvas, img, point, size, transparent_black,
 };
 use semver::Version;
+use std::{cell::Cell, rc::Rc};
 use ui::{
     ButtonLike, ContextMenu, Metrics, PopoverMenu, PopoverMenuHandle, ProgressBar, Switch,
     ToggleState, Tooltip, WithScrollbar as _, focus_ring, hover_state_layer, prelude::*,
+    tooltip_container,
 };
 use util::ResultExt as _;
 
@@ -40,6 +42,7 @@ pub(super) struct Row {
     main: FocusHandle,
     more: FocusHandle,
     menu: PopoverMenuHandle<ContextMenu>,
+    texts: RowTexts,
     /// Its place in the list that scrolls, if it is in one.
     item: Option<usize>,
 }
@@ -52,6 +55,11 @@ impl Row {
 
     pub(super) fn focus_handle(&self) -> &FocusHandle {
         &self.main
+    }
+
+    #[cfg(test)]
+    pub(super) fn text_bounds(&self) -> Bounds<Pixels> {
+        self.texts.0.get().bounds
     }
 
     pub(super) fn is_focused_by(&self, focused: &FocusHandle) -> bool {
@@ -293,6 +301,7 @@ impl TrayPopup {
                 main: tab_stop(),
                 more: tab_stop(),
                 menu: PopoverMenuHandle::default(),
+                texts: RowTexts::default(),
                 item,
                 key,
             });
@@ -443,8 +452,8 @@ impl TrayPopup {
                         .tooltip(Tooltip::text("Feather is running")),
                 )
             });
-        let meta: SharedString = lines.join("\n").into();
-        let text = row_text(name_label("Feather".into()), lines);
+        let tip = self.ide_texts.tip("Feather".into(), lines.clone());
+        let text = self.ide_texts.render("Feather".into(), None, lines, None);
         let row = can_open.then(|| self.row(previous_rows, RowKey::Ide, None, cx));
         let main = match &row {
             Some(row) => {
@@ -460,7 +469,7 @@ impl TrayPopup {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open(OpenTarget::Ide, window, cx);
                     }))
-                    .tooltip(move |_, cx| Tooltip::with_meta("Feather", None, meta.clone(), cx))
+                    .when_some(tip, |this, tip| this.tooltip(tip))
                     .child(icon)
                     .child(text)
                     .into_any_element()
@@ -472,13 +481,13 @@ impl TrayPopup {
                 .gap_3()
                 .px_2()
                 .py_1()
-                .tooltip(move |_, cx| Tooltip::with_meta("Feather", None, meta.clone(), cx))
+                .when_some(tip, |this, tip| this.tooltip(tip))
                 .child(icon)
                 .child(text)
                 .into_any_element(),
         };
 
-        row_frame(cx)
+        row_frame("ide-frame", cx)
             .child(main)
             .when_some(newer_release, |this, release| {
                 let version = release.version.clone();
@@ -634,43 +643,30 @@ impl TrayPopup {
             "Open {}, {} in {}, {state}",
             agent.session, agent.agent, agent.project
         );
-        let mut meta = format!("{origin}\n{state}");
         if let Some(window_line) = &window_line {
             label.push_str(&format!(", {window_line}"));
-            meta.push_str(&format!("\n{window_line}"));
         }
-        let meta = SharedString::from(meta);
-        let lines = std::iter::once(origin).chain(window_line);
+        let lines = std::iter::once(origin)
+            .chain(window_line)
+            .collect::<Vec<_>>();
         let is_kept = matches!(&agent.state, BackgroundAgentState::CommandsLeft { kept, .. }
             if !kept.is_empty());
-        let title = h_flex()
-            .gap_1()
-            .min_w_0()
-            .child(div().min_w_0().child(name_label(session.clone())))
-            .when(is_kept, |this| {
-                this.child(
-                    Icon::new(IconName::Coffee)
-                        .size(IconSize::XSmall)
-                        .color(Color::Muted),
-                )
-            });
-        row_frame(cx)
+        let mut all_lines = lines.clone();
+        all_lines.push(state.clone());
+        let tip = row.texts.tip(session.clone(), all_lines);
+        row_frame(("agent-frame", id), cx)
             .child(
                 row_button(("background-agent", id), &row.main, label, cx)
-                    .tooltip(move |_, cx| {
-                        Tooltip::with_meta(session.clone(), None, meta.clone(), cx)
-                    })
+                    .when_some(tip, |this, tip| this.tooltip(tip))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.send_to_ide(BackgroundRequest::Open(id), cx);
                     }))
-                    .child(
-                        row_text(title, lines).child(
-                            Label::new(state)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .line_clamp(2),
-                        ),
-                    ),
+                    .child(row.texts.render(
+                        session,
+                        is_kept.then_some(IconName::Coffee),
+                        lines,
+                        Some(state),
+                    )),
             )
             .child(
                 Button::new(("stop-agent", id), "Stop")
@@ -708,11 +704,11 @@ impl TrayPopup {
                 let key = RowKey::OlderVersion(release.version.clone());
                 let row = self.row(previous_rows, key, Some(index), cx);
                 let label = format!("Go back to version {}", release.version);
-                row_frame(cx)
+                row_frame(("older-version-frame", index), cx)
                     .child(
                         row_button(("older-version", index), &row.main, label, cx)
                             .justify_between()
-                            .child(name_label(release.version.to_string().into()))
+                            .child(name_label(release.version.to_string().into()).truncate())
                             .child(Label::new("Go Back to This").color(Color::Accent))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.ask_to_change(release.clone(), window, cx);
@@ -877,28 +873,19 @@ impl TrayPopup {
         let pinned = if is_pinned { ", pinned" } else { "" };
         let label = format!("Open {name}{pinned}, {location}");
         let folders = project.folders.clone();
-        let title = h_flex()
-            .gap_1()
-            .min_w_0()
-            .child(div().min_w_0().child(name_label(name.clone())))
-            .when(is_pinned, |this| {
-                this.child(
-                    Icon::new(IconName::Pin)
-                        .size(IconSize::XSmall)
-                        .color(Color::Muted),
-                )
-            });
+        let tip = row.texts.tip(name.clone(), vec![location.clone()]);
         let main = row_button(("project", index), &row.main, label, cx)
-            .tooltip({
-                let name = name.clone();
-                let location = location.clone();
-                move |_, cx| Tooltip::with_meta(name.clone(), None, location.clone(), cx)
-            })
+            .when_some(tip, |this, tip| this.tooltip(tip))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open(OpenTarget::Project(folders.clone()), window, cx);
             }))
             .child(logo(36.))
-            .child(row_text(title, [location]));
+            .child(row.texts.render(
+                name.clone(),
+                is_pinned.then_some(IconName::Pin),
+                vec![location],
+                None,
+            ));
 
         let popup = cx.weak_entity();
         let menu = render_more(
@@ -908,7 +895,10 @@ impl TrayPopup {
             move |window, cx| build_project_menu(&project, &popup, window, cx),
             cx,
         );
-        row_frame(cx).child(main).child(menu).into_any_element()
+        row_frame(("project-frame", index), cx)
+            .child(main)
+            .child(menu)
+            .into_any_element()
     }
 
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1208,9 +1198,11 @@ fn logo(size: f32) -> impl IntoElement {
 }
 
 /// A row of a list. The pointer fills the whole of it, its buttons included.
-fn row_frame(cx: &App) -> Div {
+/// GPUI draws an element again for its hover color only when it has an id.
+fn row_frame(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
     let hover = hover_state_layer(card_color(cx), cx);
     h_flex()
+        .id(id)
         .w_full()
         .flex_none()
         .min_h(rems_from_px(ROW_HEIGHT))
@@ -1245,20 +1237,151 @@ fn row_button(
 }
 
 fn name_label(name: SharedString) -> Label {
-    Label::new(name).weight(FontWeight::BOLD).truncate()
+    Label::new(name).weight(FontWeight::BOLD)
 }
 
-fn row_text(title: impl IntoElement, lines: impl IntoIterator<Item = SharedString>) -> Div {
-    v_flex()
-        .flex_1()
-        .min_w_0()
-        .child(title)
-        .children(lines.into_iter().map(|line| {
-            Label::new(line)
-                .size(LabelSize::Small)
-                .color(Color::Muted)
-                .truncate()
-        }))
+fn line_label(line: SharedString) -> Label {
+    Label::new(line).size(LabelSize::Small).color(Color::Muted)
+}
+
+#[derive(Clone, Copy, Default)]
+struct DrawnTexts {
+    bounds: Bounds<Pixels>,
+    are_cut_off: bool,
+}
+
+/// The texts of a row as the last drawing left them, so that a tip shows only what the row cannot.
+#[derive(Clone, Default)]
+pub(super) struct RowTexts(Rc<Cell<DrawnTexts>>);
+
+impl RowTexts {
+    /// The name, with an icon behind it, and the lines below. The last one may wrap once.
+    fn render(
+        &self,
+        name: SharedString,
+        badge: Option<IconName>,
+        lines: Vec<SharedString>,
+        last_line: Option<SharedString>,
+    ) -> Div {
+        let texts = self.clone();
+        self.0.set(DrawnTexts::default());
+        v_flex()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        let drawn = texts.0.get();
+                        texts.0.set(DrawnTexts { bounds, ..drawn });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .min_w_0()
+                    .child(self.watched(1, move || name_label(name.clone())))
+                    .children(
+                        badge.map(|badge| {
+                            Icon::new(badge).size(IconSize::XSmall).color(Color::Muted)
+                        }),
+                    ),
+            )
+            .children(
+                lines
+                    .into_iter()
+                    .map(|line| self.watched(1, move || line_label(line.clone()))),
+            )
+            .children(last_line.map(|line| self.watched(2, move || line_label(line.clone()))))
+    }
+
+    /// Cuts the label off after some lines, and remembers that it was.
+    fn watched(&self, line_count: usize, label: impl Fn() -> Label + 'static) -> Div {
+        let texts = self.clone();
+        let shown = match line_count {
+            1 => label().truncate(),
+            _ => label().line_clamp(line_count),
+        };
+        div().relative().min_w_0().child(shown).child(
+            canvas(
+                move |bounds, window, cx| {
+                    let width = match line_count {
+                        1 => AvailableSpace::MaxContent,
+                        _ => AvailableSpace::Definite(bounds.size.width),
+                    };
+                    let whole = label().into_any_element().layout_as_root(
+                        size(width, AvailableSpace::MaxContent),
+                        window,
+                        cx,
+                    );
+                    // The sizes of the layout are rounded.
+                    if whole.width > bounds.size.width + px(1.)
+                        || whole.height > bounds.size.height + px(1.)
+                    {
+                        let drawn = texts.0.get();
+                        texts.0.set(DrawnTexts {
+                            are_cut_off: true,
+                            ..drawn
+                        });
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
+
+    /// The whole texts, when the last drawing has cut one off. To be called before `render`.
+    fn tip(
+        &self,
+        name: SharedString,
+        lines: Vec<SharedString>,
+    ) -> Option<impl Fn(&mut Window, &mut App) -> AnyView + 'static + use<>> {
+        let texts = self.clone();
+        self.0
+            .get()
+            .are_cut_off
+            .then_some(move |_: &mut Window, cx: &mut App| {
+                cx.new(|_| WholeTexts {
+                    name: name.clone(),
+                    lines: lines.clone(),
+                    bounds: texts.0.get().bounds,
+                })
+                .into()
+            })
+    }
+}
+
+/// Lies over the texts that it completes, so that the next row stays free.
+struct WholeTexts {
+    name: SharedString,
+    lines: Vec<SharedString>,
+    bounds: Bounds<Pixels>,
+}
+
+impl Render for WholeTexts {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // What `tooltip_container` leaves free around its content.
+        let rem = window.rem_size();
+        let corner = self.bounds.origin - point(rem, rem * 0.875);
+        let width = self.bounds.size.width + rem;
+        div().child(
+            anchored()
+                .position(corner)
+                .snap_to_window()
+                .child(tooltip_container(cx, |tip, _| {
+                    tip.debug_selector(|| "whole-texts".to_string())
+                        .w(width)
+                        .child(Label::new(self.name.clone()).weight(FontWeight::BOLD))
+                        .children(self.lines.iter().cloned().map(line_label))
+                })),
+        )
+    }
 }
 
 /// The button with three dots at the end of a row, and its menu.
